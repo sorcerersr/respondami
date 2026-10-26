@@ -108,6 +108,10 @@ pub struct App {
     /// across turns (the loop spans agent re-spawns, so it lives here, not in
     /// the agent loop). Fed at `Done(Ok)`; a turn with tool activity clears it.
     pub text_loop_detector: crate::agent::TextLoopDetector,
+    /// The active subagent (the `agent` tool's child run). `Some` while the
+    /// child is running: routes Esc to the child's cancel channel and holds
+    /// the card's `chat_messages` index. `None` when no subagent is active.
+    pub subagent: super::subagent_state::SubagentState,
 }
 
 impl App {
@@ -152,6 +156,7 @@ impl std::fmt::Debug for App {
             .field("loop_recovery_count", &self.loop_recovery_count)
             .field("loop_free_tool_calls", &self.loop_free_tool_calls)
             .field("text_loop_detector", &self.text_loop_detector)
+            .field("subagent", &self.subagent.active.is_some())
             .finish()
     }
 }
@@ -265,6 +270,7 @@ impl App {
             text_loop_detector: crate::agent::TextLoopDetector::new(
                 text_window, text_threshold,
             ),
+            subagent: super::subagent_state::SubagentState::new(),
         }
     }
 
@@ -494,6 +500,21 @@ impl App {
         )
     }
 
+    /// Locate the active subagent's card in `chat_messages`.
+    ///
+    /// Returns `None` when no subagent is active or its card was removed
+    /// (e.g. `clear_chat`).
+    pub fn subagent_card_mut(&mut self) -> Option<&mut super::messages::tool_call::SubagentToolCall> {
+        let idx = self.subagent.active.as_ref()?.card_index;
+        match self.chat.chat_messages.get_mut(idx) {
+            Some(ChatMessage::ToolCall(msg)) => match &mut msg.variant {
+                ToolCallVariant::Subagent(card) => Some(card),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Add a compaction message.
     pub fn add_compaction_message(&mut self, tokens_saved: u32, message_count: u32) {
         self.chat
@@ -608,7 +629,8 @@ impl App {
 
     /// Toggle expand/collapse state for all tool call output messages.
     /// Flips the global state and applies it to all completed tool calls.
-    /// Pending messages are skipped (not expandable).
+    /// Pending messages are skipped (not expandable). Subagent cards toggle
+    /// their transcript body (the status bar always stays visible).
     pub fn toggle_all_tool_output(&mut self) {
         self.config.tool_output_expanded = !self.config.tool_output_expanded;
         let expanded = self.config.tool_output_expanded;
@@ -619,6 +641,9 @@ impl App {
         for msg in &mut self.chat.chat_messages {
             if let ChatMessage::ToolCall(tool_msg) = msg {
                 match &mut tool_msg.variant {
+                    ToolCallVariant::Subagent(card) => {
+                        card.expanded = expanded;
+                    }
                     ToolCallVariant::Bash(m) => {
                         if m.content_lines().len() > MAX_CONTENT_LINES {
                             m.expanded = expanded;

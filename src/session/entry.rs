@@ -28,6 +28,11 @@ pub enum SessionEntry {
     Message {
         id: String,
         parent_id: Option<String>,
+        /// Subagent transcript tag: the parent `agent` tool call's
+        /// `tool_call_id`. `None` for main-conversation messages. `#[serde(default)]`
+        /// keeps old sessions (without the field) valid.
+        #[serde(default)]
+        subagent_id: Option<String>,
         timestamp: String,
         message: AgentMessage,
     },
@@ -35,6 +40,10 @@ pub enum SessionEntry {
     Compaction {
         id: String,
         parent_id: Option<String>,
+        /// Subagent transcript tag (see `Message::subagent_id`). `None` for
+        /// main-conversation compaction.
+        #[serde(default)]
+        subagent_id: Option<String>,
         timestamp: String,
         summary: String,
         first_kept_entry_id: String,
@@ -187,6 +196,24 @@ impl SessionEntry {
         SessionEntry::Message {
             id: uuid::Uuid::new_v4().to_string(),
             parent_id,
+            subagent_id: None,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            message,
+        }
+    }
+
+    /// Create a new subagent-transcript message entry (tagged with the parent
+    /// `agent` tool call's `tool_call_id`).
+    #[must_use]
+    pub fn new_subagent_message(
+        subagent_id: String,
+        parent_id: Option<String>,
+        message: AgentMessage,
+    ) -> Self {
+        SessionEntry::Message {
+            id: uuid::Uuid::new_v4().to_string(),
+            parent_id,
+            subagent_id: Some(subagent_id),
             timestamp: chrono::Utc::now().to_rfc3339(),
             message,
         }
@@ -203,6 +230,28 @@ impl SessionEntry {
         SessionEntry::Compaction {
             id: uuid::Uuid::new_v4().to_string(),
             parent_id,
+            subagent_id: None,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            summary,
+            first_kept_entry_id,
+            tokens_before,
+        }
+    }
+
+    /// Create a new subagent-transcript compaction entry (tagged with the
+    /// parent `agent` tool call's `tool_call_id`).
+    #[must_use]
+    pub fn new_subagent_compaction(
+        subagent_id: String,
+        parent_id: Option<String>,
+        summary: String,
+        first_kept_entry_id: String,
+        tokens_before: u32,
+    ) -> Self {
+        SessionEntry::Compaction {
+            id: uuid::Uuid::new_v4().to_string(),
+            parent_id,
+            subagent_id: Some(subagent_id),
             timestamp: chrono::Utc::now().to_rfc3339(),
             summary,
             first_kept_entry_id,
@@ -248,6 +297,19 @@ impl SessionEntry {
             SessionEntry::Message { parent_id, .. }
             | SessionEntry::Compaction { parent_id, .. }
             | SessionEntry::ModelChange { parent_id, .. } => parent_id.clone(),
+        }
+    }
+
+    /// Get the subagent transcript tag (the parent `agent` tool call's
+    /// `tool_call_id`). `None` for main-conversation entries and for variants
+    /// that carry no transcript (`Session`, `ModelChange`, `Custom`).
+    #[must_use]
+    pub fn subagent_id(&self) -> Option<&str> {
+        match self {
+            SessionEntry::Message { subagent_id, .. } | SessionEntry::Compaction { subagent_id, .. } => {
+                subagent_id.as_deref()
+            }
+            SessionEntry::Session { .. } | SessionEntry::ModelChange { .. } | SessionEntry::Custom { .. } => None,
         }
     }
 }

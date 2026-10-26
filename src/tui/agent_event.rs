@@ -34,10 +34,14 @@ pub enum AgentEvent {
     /// Reasoning text delta — hidden by default, counted for t/s.
     Reasoning(String),
     /// A tool call is about to be executed; show a pending message.
+    /// `cancel_tx` is the child's cancel channel for the `agent` tool
+    /// (the subagent's run); `None` for every other tool. The TUI stores it
+    /// in `App.subagent` so Esc routes to the child, not the parent.
     ToolCallStart {
         tool_call_id: String,
         tool_name: String,
         tool_args: serde_json::Value,
+        cancel_tx: Option<tokio::sync::watch::Sender<bool>>,
     },
     /// Incremental output from a running tool call; append to pending message.
     ToolOutput(String),
@@ -127,6 +131,16 @@ pub enum AgentEvent {
     },
     /// Skill activation — display a skill activation message and update `active_skills`.
     SkillActivation { skill_name: String },
+    /// A subagent (child agent loop) event, wrapped with the subagent's id
+    /// (the parent `agent` tool call's `tool_call_id`). The TUI unwraps it to
+    /// render the nested subagent card and to persist the inner save events
+    /// tagged with the id. The id drives persistence and card routing; the
+    /// inner event is otherwise identical to a main-conversation event.
+    /// `Box` breaks the enum's self-recursion (Rust enums can't be recursive).
+    Subagent { id: String, inner: Box<AgentEvent> },
+    /// The subagent's step budget was exhausted; the run ends with a partial
+    /// answer. (Only ever seen wrapped in `Subagent`.)
+    StepLimitReached,
 }
 
 /// Reason the agent run was aborted.

@@ -7,6 +7,7 @@
 
 mod loop_detector;
 mod prompts;
+pub mod subagents;
 mod streaming;
 pub mod token_estimation;
 
@@ -14,6 +15,8 @@ pub mod token_estimation;
 mod loop_detector_tests;
 #[cfg(test)]
 mod mod_tests;
+#[cfg(test)]
+mod subagents_tests;
 #[cfg(test)]
 mod streaming_tests;
 #[cfg(test)]
@@ -40,6 +43,7 @@ use crate::hooks::HookRegistry;
 use crate::session::{
     AgentMessage, CompactionEngine, ContentBlock, RequestTokenUsage, SessionStore, ToolCall,
 };
+use crate::provider::Provider;
 use crate::skills::Skill;
 use crate::tools::rtk::rewrite_command;
 use crate::tools::{CancelGuard, ToolRegistry};
@@ -50,6 +54,10 @@ use crate::tui::CompactionReason;
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
+
+use self::subagents::{
+    BUILT_IN_SUBAGENTS, SUBAGENT_MAX_STEPS, find_subagent, spawn_subagent, SubagentOutcome,
+};
 
 /// Build the system prompt with AGENTS.md appended (if available) and skills XML block.
 ///
@@ -145,13 +153,23 @@ pub async fn run_agent_with_snapshot(
     config: Config,
     cwd: PathBuf,
     tool_registry: ToolRegistry,
-    mut hook_registry: HookRegistry,
+    hook_registry: HookRegistry,
     skills: Vec<crate::skills::Skill>,
     tx: mpsc::Sender<AgentEvent>,
     cancel_rx: watch::Receiver<bool>,
     rtk_state: crate::tools::rtk::RtkState,
     history_guard: Arc<Mutex<HistoryGuard>>,
+    max_steps: Option<u32>,
 ) {
+    // Check for cancellation before doing any work (e.g. a cancel that
+    // arrived while the task was being scheduled).
+    if *cancel_rx.borrow() {
+        let _ = tx
+            .send(AgentEvent::Done(Err(AbortReason::UserCancelled)))
+            .await;
+        return;
+    }
+
     let provider = match build_provider(&config) {
         Ok(p) => p,
         Err(e) => {
@@ -164,6 +182,91 @@ pub async fn run_agent_with_snapshot(
         }
     };
 
+    run_agent_loop(
+        provider,
+        context_messages,
+        user_message,
+        config,
+        cwd,
+        tool_registry,
+        hook_registry,
+        skills,
+        tx,
+        cancel_rx,
+        rtk_state,
+        history_guard,
+        max_steps,
+    )
+    .await;
+}
+
+/// Test-only entry point: the agent loop with an injected provider (mocks
+/// can't be reached through `build_provider`, which builds from config).
+#[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test wrapper mirrors the public entry point plus the provider"
+)]
+pub(crate) async fn run_agent_with_snapshot_with_provider(
+    provider: Provider,
+    context_messages: Vec<AgentMessage>,
+    user_message: String,
+    config: Config,
+    cwd: PathBuf,
+    tool_registry: ToolRegistry,
+    hook_registry: HookRegistry,
+    skills: Vec<crate::skills::Skill>,
+    tx: mpsc::Sender<AgentEvent>,
+    cancel_rx: watch::Receiver<bool>,
+    rtk_state: crate::tools::rtk::RtkState,
+    history_guard: Arc<Mutex<HistoryGuard>>,
+    max_steps: Option<u32>,
+) {
+    if *cancel_rx.borrow() {
+        let _ = tx
+            .send(AgentEvent::Done(Err(AbortReason::UserCancelled)))
+            .await;
+        return;
+    }
+    run_agent_loop(
+        provider,
+        context_messages,
+        user_message,
+        config,
+        cwd,
+        tool_registry,
+        hook_registry,
+        skills,
+        tx,
+        cancel_rx,
+        rtk_state,
+        history_guard,
+        max_steps,
+    )
+    .await;
+}
+
+/// The agent loop body: stream → tools → repeat, with retry, compaction,
+/// step budget, and cooperative cancellation.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "loop takes the full turn context; a struct would hide the data flow"
+)]
+async fn run_agent_loop(
+    provider: Provider,
+    context_messages: Vec<AgentMessage>,
+    user_message: String,
+    config: Config,
+    cwd: PathBuf,
+    tool_registry: ToolRegistry,
+    mut hook_registry: HookRegistry,
+    skills: Vec<crate::skills::Skill>,
+    tx: mpsc::Sender<AgentEvent>,
+    cancel_rx: watch::Receiver<bool>,
+    rtk_state: crate::tools::rtk::RtkState,
+    history_guard: Arc<Mutex<HistoryGuard>>,
+    max_steps: Option<u32>,
+) {
     let compaction_engine = CompactionEngine::from_config(&config);
 
     // Build initial context from snapshot + user message.
@@ -193,7 +296,26 @@ pub async fn run_agent_with_snapshot(
     };
     let base_delay_ms = config.retry.base_delay_ms;
 
+    let mut steps = 0u32;
     loop {
+        // Step budget (subagents only; `None` = main agent, unlimited).
+        // On exhaustion: end with the partial answer so far plus a note.
+        if let Some(limit) = max_steps && steps >= limit {
+            let _ = tx.send(AgentEvent::StepLimitReached).await;
+            let _ = tx
+                .send(AgentEvent::SaveAssistantMessage {
+                    content: vec![ContentBlock::Text {
+                        text: "[Step limit reached — the subagent stopped here with a partial answer.]"
+                            .to_string(),
+                    }],
+                    usage: None,
+                })
+                .await;
+            let _ = tx.send(AgentEvent::Done(Ok(()))).await;
+            return;
+        }
+        steps += 1;
+
         // Check for cooperative cancellation at natural break point
         if *cancel_rx.borrow() {
             let _ = tx
@@ -653,6 +775,13 @@ async fn execute_tool_call(ctx: &mut ToolCallCtx<'_>, tc: &ToolCall) -> ToolCall
         return ToolCallOutcome::Continue;
     }
 
+    // Handle agent tool calls directly: spawn an isolated subagent, stream
+    // it live, and return its outcome as the tool result. Intercepted like
+    // `activate_skill` — the registry handler is never executed.
+    if tc.name == "agent" {
+        return execute_agent_tool(ctx, tc).await;
+    }
+
     // Run PreToolUse hooks: a blocked hook (exit 2) stops the tool; its
     // stderr is injected as the model's feedback. Successful hook stdout is
     // a side effect and never reaches the model.
@@ -675,6 +804,7 @@ async fn execute_tool_call(ctx: &mut ToolCallCtx<'_>, tc: &ToolCall) -> ToolCall
                 tool_call_id: tc.id.clone(),
                 tool_name: tc.name.clone(),
                 tool_args: tc.arguments.clone(),
+                cancel_tx: None,
             })
             .await;
         let _ = ctx
@@ -726,6 +856,7 @@ async fn execute_tool_call(ctx: &mut ToolCallCtx<'_>, tc: &ToolCall) -> ToolCall
             tool_call_id: tc.id.clone(),
             tool_name: tc.name.clone(),
             tool_args: tc.arguments.clone(),
+            cancel_tx: None,
         })
         .await;
 
@@ -965,6 +1096,219 @@ async fn strip_seen_images(
             })
             .await;
     }
+}
+
+/// Execute an `agent` tool call: look up the built-in, spawn the isolated
+/// subagent (its events stream live to the TUI wrapped in `Subagent`),
+/// block on the outcome, and persist the canonical assistant+tool pair with
+/// the outcome as the tool result.
+///
+/// The parent's cancel channel is untouched: an Esc routed to the active
+/// child cancels only the child, and the parent loop continues with the
+/// "subagent cancelled" result.
+async fn execute_agent_tool(ctx: &mut ToolCallCtx<'_>, tc: &ToolCall) -> ToolCallOutcome {
+    execute_agent_tool_inner(ctx, tc, None).await
+}
+
+/// `execute_agent_tool` with a provider override for the spawned child
+/// (tests inject a mock; production always passes `None`).
+#[cfg(test)]
+async fn execute_agent_tool_with_provider(
+    ctx: &mut ToolCallCtx<'_>,
+    tc: &ToolCall,
+    child_provider: Option<Provider>,
+) -> ToolCallOutcome {
+    execute_agent_tool_inner(ctx, tc, child_provider).await
+}
+
+async fn execute_agent_tool_inner(
+    ctx: &mut ToolCallCtx<'_>,
+    tc: &ToolCall,
+    child_provider: Option<Provider>,
+) -> ToolCallOutcome {
+    let agent_name = tc
+        .arguments
+        .get("agent")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let task = tc
+        .arguments
+        .get("task")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    // Invalid call (unknown agent or empty task) — no subagent is spawned;
+    // return an error tool result so the model can correct itself.
+    let error_result = match find_subagent(&agent_name) {
+        None => {
+            let valid: Vec<&str> = BUILT_IN_SUBAGENTS.iter().map(|s| s.name).collect();
+            format!(
+                "Error: unknown agent '{agent_name}'. Valid agents: {}",
+                valid.join(", ")
+            )
+        }
+        Some(_) if task.trim().is_empty() => "Error: task is required".to_string(),
+        Some(_) => {
+            return spawn_and_await_subagent(ctx, tc, agent_name, task, child_provider).await
+        }
+    };
+    push_persisted_context_pair(
+        ctx.current_context,
+        ctx.context_digests,
+        tc,
+        &error_result,
+    );
+    let _ = ctx
+        .tx
+        .send(AgentEvent::SaveAssistantMessage {
+            content: vec![ContentBlock::ToolCall {
+                tool_call: tc.clone(),
+            }],
+            usage: None,
+        })
+        .await;
+    let _ = ctx
+        .tx
+        .send(AgentEvent::SaveToolResult {
+            tool_call_id: tc.id.clone(),
+            tool_name: tc.name.clone(),
+            tool_args: tc.arguments.clone(),
+            result: error_result,
+            images: Vec::new(),
+        })
+        .await;
+    ToolCallOutcome::Continue
+}
+
+/// Spawn the subagent for a valid `agent` call and await its outcome.
+async fn spawn_and_await_subagent(
+    ctx: &mut ToolCallCtx<'_>,
+    tc: &ToolCall,
+    agent_name: String,
+    task: String,
+    child_provider: Option<Provider>,
+) -> ToolCallOutcome {
+    let subagent = find_subagent(&agent_name).expect("validated above");
+
+    // Spawn the child. Its events stream live to the TUI (wrapped in
+    // `Subagent { id, inner }`); the parent blocks on the outcome oneshot.
+    let handle = spawn_subagent(
+        subagent,
+        &task,
+        ctx.config.clone(),
+        ctx.cwd.to_path_buf(),
+        ctx.tool_registry,
+        ctx.skills.to_vec(),
+        ctx.tx.clone(),
+        ctx.rtk_state.clone(),
+        tc.id.clone(),
+        Some(SUBAGENT_MAX_STEPS),
+        child_provider,
+    );
+
+    // Signal TUI: tool call is starting (creates the subagent card). The
+    // child's cancel channel is carried on the event so the TUI can route
+    // Esc to the child (the parent's cancel channel stays untouched).
+    let _ = ctx
+        .tx
+        .send(AgentEvent::ToolCallStart {
+            tool_call_id: tc.id.clone(),
+            tool_name: tc.name.clone(),
+            tool_args: tc.arguments.clone(),
+            cancel_tx: Some(handle.cancel.clone()),
+        })
+        .await;
+
+    let outcome = handle
+        .outcome
+        .await
+        .unwrap_or(SubagentOutcome::Failed {
+            error: "subagent result was dropped".to_string(),
+        });
+    // The outcome resolves when the forwarder finishes; the joiner task is
+    // then complete (or about to be) — await for clean teardown.
+    let _ = handle.task.await;
+
+    let (result, has_error) = match outcome {
+        SubagentOutcome::Completed { text, step_limited } => {
+            let base = if text.trim().is_empty() {
+                "Subagent returned no output.".to_string()
+            } else {
+                text
+            };
+            let result = if step_limited {
+                format!(
+                    "{base}\n\n[Note: the subagent reached its step limit; this is a partial answer.]"
+                )
+            } else {
+                base
+            };
+            (result, false)
+        }
+        SubagentOutcome::Cancelled => (
+            "Subagent cancelled by user.".to_string(),
+            false,
+        ),
+        SubagentOutcome::Failed { error } => (
+            format!("Subagent failed: {error}"),
+            true,
+        ),
+    };
+
+    // Signal TUI: tool call finished (finalizes the subagent card).
+    let _ = ctx
+        .tx
+        .send(AgentEvent::ToolCallDone {
+            tool_call_id: tc.id.clone(),
+            result: result.clone(),
+            has_error,
+            cancelled: false,
+            rtk_original: None,
+        })
+        .await;
+
+    // Persist assistant+tool for the JSONL alternation pattern. First tool
+    // call carries the response's non-tool blocks; the same blocks are
+    // pushed to the live context (byte-identical, vLLM prefix stability).
+    let assistant_blocks = canonical_turn_blocks(&ctx.response.content, tc, ctx.first_tool_call);
+    let assistant_usage = if ctx.first_tool_call {
+        ctx.response.usage.clone()
+    } else {
+        None
+    };
+    ctx.first_tool_call = false;
+    let _ = ctx
+        .tx
+        .send(AgentEvent::SaveAssistantMessage {
+            content: assistant_blocks.clone(),
+            usage: assistant_usage.clone(),
+        })
+        .await;
+    let _ = ctx
+        .tx
+        .send(AgentEvent::SaveToolResult {
+            tool_call_id: tc.id.clone(),
+            tool_name: tc.name.clone(),
+            tool_args: tc.arguments.clone(),
+            result: result.clone(),
+            images: Vec::new(),
+        })
+        .await;
+
+    let assistant_msg = AgentMessage::assistant_with_blocks(assistant_blocks, assistant_usage);
+    let tool_msg = AgentMessage::tool(
+        tc.id.clone(),
+        tc.name.clone(),
+        tc.arguments.clone(),
+        result,
+        Vec::new(),
+    );
+    push_context_message(ctx.current_context, ctx.context_digests, assistant_msg);
+    push_context_message(ctx.current_context, ctx.context_digests, tool_msg);
+
+    ToolCallOutcome::Continue
 }
 
 /// Push the assistant+tool message pair for an already-persisted tool call

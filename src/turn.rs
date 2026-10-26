@@ -542,6 +542,8 @@ pub(crate) struct RestartedAgent {
     pub handle: tokio::task::JoinHandle<()>,
     /// The event receiver for the TUI event loop.
     pub rx: tokio::sync::mpsc::Receiver<AgentEvent>,
+    /// The event sender (for the subagent compaction restart path).
+    pub tx: tokio::sync::mpsc::Sender<AgentEvent>,
     /// The cancel sender (the agent task holds its own receiver clone).
     pub cancel_tx: tokio::sync::watch::Sender<bool>,
     /// The SSE capture guard, if capture is enabled.
@@ -620,12 +622,14 @@ pub(crate) fn restart_agent(
             agent_cancel_rx,
             rtk_state,
             history_guard,
+            None, // main agent: no step budget
         )
         .await;
     });
 
     RestartedAgent {
         handle: agent_handle,
+        tx,
         rx,
         cancel_tx,
         sse_guard: turn_capture_guard,
@@ -658,7 +662,7 @@ pub async fn launch_agent_turn(
     let agent = restart_agent(app, user_msg);
 
     // Process agent events while maintaining TUI responsiveness
-    process_agent_events(app, agent.handle, agent.cancel_tx, agent.rx, terminal).await;
+    process_agent_events(app, agent.handle, agent.cancel_tx, agent.rx, agent.tx, terminal).await;
 
     app.modal.state = AppState::Idle;
     Ok(false)

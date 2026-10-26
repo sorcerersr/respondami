@@ -14,8 +14,10 @@ use ratatui::backend::CrosstermBackend;
 use std::fmt;
 
 use crate::agent::build_provider;
-use crate::session::{CompactionEngine, CompactionPlan};
+use crate::session::{CompactionEngine, CompactionPlan, ContentBlock};
 use crate::tui::{AbortReason, AgentEvent, App, AppState, CompactionReason, Theme};
+use crate::tui::messages::tool_call::{NestedToolCall, SubagentStatus, SubagentToolCall};
+use crate::tui::messages::{ChatMessage, ToolCallMessage, ToolCallVariant};
 
 /// Pending auto-compaction task and associated metadata.
 ///
@@ -25,6 +27,25 @@ struct PendingCompaction {
     handle: tokio::task::JoinHandle<anyhow::Result<CompactionPlan>>,
     retry_user_message: Option<String>,
     reason: CompactionReason,
+}
+
+/// Pending subagent compaction task and associated metadata.
+///
+/// The child agent loop has ended (it sent `NeedsCompaction` and returned);
+/// the TUI runs the compaction on the subagent's grouped entries, applies it,
+/// and restarts the child with the same step budget. The parent's `agent`
+/// tool keeps blocking on its outcome oneshot, so no parent state changes.
+struct PendingSubagentCompaction {
+    handle: tokio::task::JoinHandle<anyhow::Result<CompactionPlan>>,
+    subagent_id: String,
+    subagent_name: String,
+    card_index: usize,
+    total_tokens: u32,
+    reason: CompactionReason,
+    /// The user message to retry after compaction ("Continue the current
+    /// task from where you left off." for threshold; the original task for
+    /// overflow).
+    retry_user_message: Option<String>,
 }
 
 impl fmt::Debug for PendingCompaction {
@@ -51,6 +72,7 @@ pub async fn process_agent_events(
     mut agent_handle: tokio::task::JoinHandle<()>,
     mut cancel_tx: tokio::sync::watch::Sender<bool>,
     mut rx: tokio::sync::mpsc::Receiver<AgentEvent>,
+    tx: tokio::sync::mpsc::Sender<AgentEvent>,
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
 ) {
     let mut done = false;
@@ -62,6 +84,9 @@ pub async fn process_agent_events(
     // creates it; held until the event loop ends so the provider can write
     // captures for every request of the turn).
     let mut sse_guard: Option<crate::sse_debug::TurnCaptureGuard> = None;
+    // Pending subagent compaction task (spawn-and-poll, same pattern as the
+    // main `pending_compaction`).
+    let mut pending_subagent_compaction: Option<PendingSubagentCompaction> = None;
     while !done {
         // Draw the frame
         if crate::event_loop::draw_frame(app, terminal, &theme).is_err() {
@@ -117,6 +142,90 @@ pub async fn process_agent_events(
             }
         }
 
+        // Poll in-flight subagent compaction task (spawn-and-poll, same
+        // pattern as the main `pending_compaction`). On success: apply the
+        // compaction to the subagent's grouped entries and restart the child
+        // with the same step budget. The parent's `agent` tool keeps blocking
+        // on its outcome oneshot, so no parent state changes.
+        if let Some(pending) = pending_subagent_compaction.as_ref()
+            && pending.handle.is_finished()
+        {
+            let pending = pending_subagent_compaction.take().unwrap();
+            let subagent_id = pending.subagent_id;
+            let subagent_name = pending.subagent_name;
+            let card_index = pending.card_index;
+            let total_tokens = pending.total_tokens;
+            let reason = pending.reason;
+            let retry_user_message = pending.retry_user_message;
+            let handle = pending.handle;
+
+            match handle.await {
+                Ok(Ok(plan)) => {
+                    if let Err(e) = app
+                        .session
+                        .session_store
+                        .apply_subagent_compaction(
+                            &subagent_id,
+                            plan.summary,
+                            plan.cut_index,
+                            plan.tokens_before,
+                        )
+                    {
+                        tracing::error!("Subagent {subagent_id} compaction failed to apply: {e}");
+                        app.add_system_message(&format!(
+                            "Subagent compaction failed: {e}"
+                        ));
+                    } else {
+                        // Restart the child with the same step budget. The
+                        // forwarder wraps events in `Subagent { id, .. }` and
+                        // reports the final outcome over the oneshot the
+                        // parent's `agent` tool is awaiting.
+                        let subagent = crate::agent::subagents::find_subagent(&subagent_name)
+                            .expect("subagent was valid at spawn");
+                        let handle = crate::agent::subagents::spawn_subagent(
+                            subagent,
+                            &retry_user_message
+                                .clone()
+                                .unwrap_or_else(|| "Continue the current task from where you left off.".to_string()),
+                            app.config.config.clone(),
+                            app.config.cwd.clone(),
+                            &app.tool_registry,
+                            app.config.skills.clone(),
+                            tx.clone(),
+                            app.config.rtk_state.clone(),
+                            subagent_id.clone(),
+                            Some(crate::agent::subagents::SUBAGENT_MAX_STEPS),
+                            None,
+                        );
+                        // The restart's cancel channel replaces the old one
+                        // (the old child is gone; its channel is dropped).
+                        if let Some(active) = app.subagent.active.as_mut()
+                            && active.id == subagent_id
+                        {
+                            active.cancel_tx = handle.cancel;
+                        }
+                        app.add_system_message(&format!(
+                            "Subagent {subagent_name} compacted; continuing..."
+                        ));
+                        app.maybe_auto_scroll();
+                    }
+                }
+                Ok(Err(e)) => {
+                    tracing::error!("Subagent {subagent_id} compaction failed: {e}");
+                    app.add_system_message(&format!(
+                        "Subagent compaction failed: {e}"
+                    ));
+                }
+                Err(e) => {
+                    tracing::error!("Subagent {subagent_id} compaction task panicked: {e}");
+                    app.add_system_message(&format!(
+                        "Subagent compaction task panicked: {e}"
+                    ));
+                }
+            }
+            let _ = (total_tokens, reason, card_index); // metadata for future use
+        }
+
         // Process agent events (non-blocking with short timeout)
         match tokio::time::timeout(Duration::from_millis(20), rx.recv()).await {
             Ok(Some(AgentEvent::Token(token))) => {
@@ -151,10 +260,48 @@ pub async fn process_agent_events(
                 tool_call_id,
                 tool_name,
                 tool_args,
+                cancel_tx,
             })) => {
                 app.modal.state = AppState::ToolExec;
-                app.add_pending_tool_call(&tool_call_id, &tool_name, &tool_args);
-                app.maybe_auto_scroll();
+                if tool_name == "agent" {
+                    // The `agent` tool: create the subagent card (pinned status
+                    // bar + nested transcript) and register the active
+                    // subagent (Esc routes to the child's cancel channel).
+                    let name = tool_args
+                        .get("agent")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                        .to_string();
+                    let task = tool_args
+                        .get("task")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let card_index = app.chat.chat_messages.len();
+                    app.chat.chat_messages.push(ChatMessage::ToolCall(ToolCallMessage {
+                        variant: ToolCallVariant::Subagent(SubagentToolCall::new(
+                            &name,
+                            &task,
+                            app.config.context_window,
+                        )),
+                    }));
+                    app.maybe_auto_scroll();
+                    // Register the active subagent with the child's cancel
+                    // channel (carried on the event). Esc routes to the child;
+                    // the parent's cancel channel stays untouched.
+                    app.subagent.set_active(
+                        tool_call_id.clone(),
+                        name.clone(),
+                        card_index,
+                        cancel_tx.unwrap_or_else(|| {
+                            let (tx, _rx) = tokio::sync::watch::channel(false);
+                            tx
+                        }),
+                    );
+                } else {
+                    app.add_pending_tool_call(&tool_call_id, &tool_name, &tool_args);
+                    app.maybe_auto_scroll();
+                }
             }
             Ok(Some(AgentEvent::ToolCallDone {
                 tool_call_id,
@@ -164,6 +311,25 @@ pub async fn process_agent_events(
                 rtk_original,
             })) => {
                 app.agent.tracker.pause_timing(); // Exclude tool exec time from streaming time
+                // The `agent` tool finalizes the subagent card (the id is the
+                // subagent's id, set by the `ToolCallStart` arm). Other tools
+                // go through the normal pending-tool-call path.
+                if app.subagent.active.as_ref().is_some_and(|a| a.id == tool_call_id) {
+                    if let Some(card) = app.subagent_card_mut() {
+                        card.status = if has_error {
+                            SubagentStatus::Error
+                        } else if cancelled {
+                            SubagentStatus::Cancelled
+                        } else {
+                            SubagentStatus::Done
+                        };
+                        card.result = Some(result.clone());
+                        card.expanded = false; // collapse by default when done
+                    }
+                    app.subagent.clear();
+                    app.maybe_auto_scroll();
+                    return;
+                }
                 app.update_tool_call_result(
                     &tool_call_id,
                     &result,
@@ -298,6 +464,248 @@ pub async fn process_agent_events(
             }
             Ok(Some(AgentEvent::SkillActivation { skill_name })) => {
                 handle_skill_activation_event(app, &skill_name);
+            }
+            Ok(Some(AgentEvent::Subagent { id, inner })) => {
+                // Subagent (child agent loop) event. The id is the parent
+                // `agent` tool call's tool_call_id; it drives persistence
+                // tagging and card routing. Save events persist the
+                // transcript tagged with the id; streaming events update the
+                // nested card; the result travels back to the parent tool via
+                // the oneshot (not the channel).
+                match *inner {
+                    AgentEvent::SaveAssistantMessage { content, usage } => {
+                        if app.session.session_store.has_active_session() {
+                            let parent_id = app.session.session_store.last_entry_id();
+                            if let Err(e) = app.session.session_store.append_subagent_message(
+                                &id,
+                                parent_id,
+                                crate::session::AgentMessage::assistant_with_blocks(
+                                    content.clone(),
+                                    usage.clone(),
+                                ),
+                            ) {
+                                tracing::error!("Failed to save subagent assistant message: {e}");
+                            }
+                        }
+                        // Update the card's streamed text (the child's visible
+                        // answer; the last text-bearing save wins).
+                        if let Some(card) = app.subagent_card_mut() {
+                            if let Some(text) = subagent_text(&content) {
+                                card.text = text;
+                            }
+                            if let Some(u) = &usage {
+                                card.prompt_tokens = u.prompt_tokens;
+                            }
+                        }
+                    }
+                    AgentEvent::SaveToolResult {
+                        tool_call_id,
+                        tool_name,
+                        tool_args,
+                        result,
+                        images,
+                    } => {
+                        if app.session.session_store.has_active_session() {
+                            let parent_id = app.session.session_store.last_entry_id();
+                            if let Err(e) = app.session.session_store.append_subagent_message(
+                                &id,
+                                parent_id,
+                                crate::session::AgentMessage::tool(
+                                    tool_call_id,
+                                    tool_name,
+                                    tool_args,
+                                    result.clone(),
+                                    images,
+                                ),
+                            ) {
+                                tracing::error!("Failed to save subagent tool result: {e}");
+                            }
+                        }
+                        // Mark the nested tool call as done (or errored).
+                        if let Some(card) = app.subagent_card_mut()
+                            && let Some(call) = card.nested_tool_calls.iter_mut().rev().find(|c| c.pending)
+                        {
+                            call.pending = false;
+                            call.has_error = result.starts_with("Error");
+                        }
+                    }
+                    AgentEvent::Token(text) => {
+                        if let Some(card) = app.subagent_card_mut() {
+                            card.text.push_str(&text);
+                        }
+                        app.maybe_auto_scroll();
+                    }
+                    AgentEvent::Reasoning(text) => {
+                        // Reasoning is hidden in the card (the transcript shows
+                        // visible text only); counted for nothing here.
+                        let _ = text;
+                    }
+                    AgentEvent::ToolCallStart {
+                        tool_name,
+                        tool_args,
+                        ..
+                    } => {
+                        if let Some(card) = app.subagent_card_mut() {
+                            card.nested_tool_calls.push(NestedToolCall::from_args(&tool_name, &tool_args));
+                        }
+                        app.maybe_auto_scroll();
+                    }
+                    AgentEvent::ToolOutput(text) => {
+                        // Nested tool output streams into the card's body
+                        // (appended to the last pending nested call's target
+                        // for now; the full output is shown on expand via the
+                        // persisted transcript on reload).
+                        if let Some(card) = app.subagent_card_mut()
+                            && let Some(call) = card.nested_tool_calls.iter_mut().rev().find(|c| c.pending)
+                        {
+                            let line: String = text.lines().next().unwrap_or("").to_string();
+                            if !line.is_empty() {
+                                call.target = line;
+                            }
+                        }
+                        app.maybe_auto_scroll();
+                    }
+                    AgentEvent::Usage(usage) => {
+                        if let Some(card) = app.subagent_card_mut() {
+                            card.prompt_tokens = usage.prompt_tokens;
+                        }
+                    }
+                    AgentEvent::StepLimitReached => {
+                        if let Some(card) = app.subagent_card_mut() {
+                            card.step_limited = true;
+                        }
+                    }
+                    AgentEvent::NeedsCompaction {
+                        total_tokens,
+                        reason,
+                        retry_user_message,
+                    } => {
+                        // The child loop has ended (it sent NeedsCompaction and
+                        // returned). The TUI orchestrates the compaction on the
+                        // subagent's grouped entries, applies it, and restarts
+                        // the child with the same step budget (the poll block
+                        // above handles the restart). Run PreCompact hooks first
+                        // (a blocked hook stops the subagent's run; the parent
+                        // tool will see a failed outcome).
+                        let (compaction_blocked, compaction_blocked_error, precompact_outputs) =
+                            crate::hooks::run_tui_hooks(
+                                app,
+                                crate::hooks::HookEvent::PreCompact,
+                                None,
+                                None,
+                            )
+                            .await;
+
+                        if compaction_blocked {
+                            app.add_system_message(&format!(
+                                "Subagent compaction blocked by hook: {compaction_blocked_error}"
+                            ));
+                            app.maybe_auto_scroll();
+                            if let Some(card) = app.subagent_card_mut() {
+                                card.status = SubagentStatus::Error;
+                                card.result = Some(format!(
+                                    "Subagent compaction blocked by hook: {compaction_blocked_error}"
+                                ));
+                            }
+                            app.subagent.clear();
+                            continue;
+                        }
+
+                        // Capture PreCompact hook stdout for the summary.
+                        let precompact_context = crate::hooks::format_hook_context(&precompact_outputs);
+                        if !precompact_context.is_empty() {
+                            app.pending_precompact_context = Some(precompact_context);
+                        }
+
+                        // Spawn the compaction on the subagent's grouped
+                        // entries (the group-relative cut is applied by
+                        // `apply_subagent_compaction`).
+                        let engine = CompactionEngine::from_config(&app.config.config);
+                        let provider = match build_provider(&app.config.config) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                app.add_system_message(&format!(
+                                    "Subagent compaction failed: Failed to build provider: {e}"
+                                ));
+                                app.maybe_auto_scroll();
+                                if let Some(card) = app.subagent_card_mut() {
+                                    card.status = SubagentStatus::Error;
+                                    card.result = Some(format!(
+                                        "Subagent compaction failed: Failed to build provider: {e}"
+                                    ));
+                                }
+                                app.subagent.clear();
+                                continue;
+                            }
+                        };
+                        let entries = app
+                            .session
+                            .session_store
+                            .subagent_entries(&id)
+                            .to_vec();
+                        let config = app.config.config.clone();
+                        let cwd = app.config.cwd.clone();
+                        let skills = app.config.skills.clone();
+
+                        let handle = tokio::spawn(async move {
+                            engine
+                                .compute_compaction(provider, config, entries, cwd, skills, None)
+                                .await
+                        });
+
+                        let card_index = app
+                            .subagent
+                            .active
+                            .as_ref()
+                            .map(|a| a.card_index)
+                            .unwrap_or(0);
+                        let subagent_name = app
+                            .subagent
+                            .active
+                            .as_ref()
+                            .map(|a| a.name.clone())
+                            .unwrap_or_default();
+
+                        pending_subagent_compaction = Some(PendingSubagentCompaction {
+                            handle,
+                            subagent_id: id.clone(),
+                            subagent_name,
+                            card_index,
+                            total_tokens,
+                            reason,
+                            retry_user_message,
+                        });
+                        if let Some(card) = app.subagent_card_mut() {
+                            card.result = Some("Compacting subagent context...".to_string());
+                        }
+                        continue;
+                    }
+                    AgentEvent::Done(Ok(())) => {
+                        // The child finished normally. The parent's `agent`
+                        // tool finalizes the card via its own `ToolCallDone`
+                        // event (which arrives after the oneshot resolves),
+                        // so only clear the active state here.
+                        tracing::info!("Subagent {id} finished");
+                        app.subagent.clear();
+                    }
+                    AgentEvent::Done(Err(reason)) => {
+                        // The child was cancelled or failed. The parent's
+                        // `agent` tool finalizes the card via its own
+                        // `ToolCallDone` event; clear the active state so the
+                        // next Esc routes to the parent (or the next subagent).
+                        tracing::info!("Subagent {id} aborted: {reason:?}");
+                        app.subagent.clear();
+                    }
+                    _ => {
+                        // Other events (hook messages, skill activations,
+                        // compaction progress) are not shown in the card.
+                    }
+                }
+            }
+            Ok(Some(AgentEvent::StepLimitReached)) => {
+                // Only ever sent wrapped in `Subagent` (the subagent's step
+                // budget). An unwrapped one is a bug — log and ignore.
+                tracing::warn!("StepLimitReached outside a subagent run");
             }
             Ok(Some(AgentEvent::NeedsCompaction {
                 reason,
@@ -508,9 +916,10 @@ pub async fn process_agent_events(
                 done = true;
             }
             Ok(None) => {
-                if pending_compaction.is_some() {
-                    // Agent channel closed but compaction task still running.
-                    // Sleep to avoid tight loop on closed channel, continue polling.
+                if pending_compaction.is_some() || pending_subagent_compaction.is_some() {
+                    // Agent channel closed but a compaction task is still
+                    // running. Sleep to avoid a tight loop on the closed
+                    // channel; continue polling.
                     tokio::time::sleep(Duration::from_millis(20)).await;
                     continue;
                 }
@@ -550,6 +959,24 @@ pub async fn process_agent_events(
                                 app.chat.auto_scroll = true;
                                 app.modal.state = AppState::Idle;
                                 done = true;
+                            }
+                            _ if app.subagent.active.is_some()
+                                && ((key.code == crossterm::event::KeyCode::Char('c')
+                                    && key
+                                        .modifiers
+                                        .contains(crossterm::event::KeyModifiers::CONTROL))
+                                    || key.code == crossterm::event::KeyCode::Esc) =>
+                            {
+                                // A subagent is active: route Esc to the child's
+                                // cancel channel. The parent's cancel channel is
+                                // untouched, so the parent turn stays live while
+                                // the subagent is cancelled (the `agent` tool
+                                // returns a "subagent cancelled" result).
+                                if let Some(active) = app.subagent.active.as_ref() {
+                                    let _ = active.cancel_tx.send(true);
+                                }
+                                app.add_system_message("Cancelling subagent...");
+                                app.chat.auto_scroll = true;
                             }
                             _ if app.is_working()
                                 && ((key.code == crossterm::event::KeyCode::Char('c')
@@ -783,4 +1210,25 @@ pub fn get_chat_visible_height(app: &App) -> usize {
     app.ui
         .terminal_height
         .saturating_sub(input_height + status_height)
+}
+
+/// Extract the visible text from an assistant message's content blocks, if
+/// any text block is present (the subagent card's streamed text).
+fn subagent_text(blocks: &[ContentBlock]) -> Option<String> {
+    let text: String = blocks
+        .iter()
+        .filter_map(|b| {
+            if let ContentBlock::Text { text } = b {
+                Some(text.as_str())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
 }

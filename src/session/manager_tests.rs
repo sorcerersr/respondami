@@ -972,7 +972,6 @@ use super::{
             other => panic!("expected a Custom marker, got {other:?}"),
         }
     }
-
     #[test]
     fn apply_loop_cut_preserves_pre_loop_work() {
         let dir = temp_dir();
@@ -1055,4 +1054,210 @@ use super::{
         manager.current_session_path = Some(dir.join("no-such-dir").join("session.jsonl"));
         let result = manager.apply_loop_cut(1, "bash", "x", 1);
         assert!(result.is_err(), "rewrite failure must propagate: {result:?}");
+    }
+    // Subagent transcript entries (display-only, excluded from main context)
+    // ---------------------------------------------------------------------------
+
+    fn store_with_main_and_subagent() -> (PathBuf, SessionStore) {
+        let dir = temp_dir();
+        let mut manager = SessionStore::new(&dir);
+        manager.create_session("llama3.2".to_string(), 32768, "/".to_string()).unwrap();
+        manager.append_message(None, AgentMessage::user("main question".to_string())).unwrap();
+        manager
+            .append_message(
+                None,
+                AgentMessage::assistant("main answer".to_string(), String::new(), Vec::new(), None),
+            )
+            .unwrap();
+        manager
+            .append_subagent_message("call-1", None, AgentMessage::user("subagent task".to_string()))
+            .unwrap();
+        manager
+            .append_subagent_message(
+                "call-1",
+                None,
+                AgentMessage::assistant("subagent answer".to_string(), String::new(), Vec::new(), None),
+            )
+            .unwrap();
+        (dir, manager)
+    }
+
+    #[test]
+    fn append_subagent_message_tags_entry_and_keeps_main_context() {
+        let (_, manager) = store_with_main_and_subagent();
+        let entries = manager.entries();
+        assert_eq!(entries.len(), 5); // header + 2 main + 2 subagent
+        assert_eq!(entries[2].subagent_id(), None);
+        assert_eq!(entries[3].subagent_id(), Some("call-1"));
+        assert_eq!(entries[4].subagent_id(), Some("call-1"));
+
+        // Main context excludes the subagent transcript (2 messages only).
+        let context = manager.build_context();
+        assert_eq!(context.len(), 2);
+    }
+
+    #[test]
+    fn build_context_from_entries_skips_subagent_entries() {
+        let (_, manager) = store_with_main_and_subagent();
+        let context = build_context_from_entries(manager.entries());
+        assert_eq!(context.len(), 2);
+        assert!(matches!(&context[0], AgentMessage::User { content } if content == "main question"));
+    }
+
+    #[test]
+    fn usage_walkers_separate_subagent_entries() {
+        let dir = temp_dir();
+        let mut manager = SessionStore::new(&dir);
+        manager.create_session("llama3.2".to_string(), 32768, "/".to_string()).unwrap();
+        manager
+            .append_message(
+                None,
+                AgentMessage::assistant(
+                    "main".to_string(),
+                    String::new(),
+                    Vec::new(),
+                    Some(Usage {
+                        prompt_tokens: 100,
+                        completion_tokens: 10,
+                        total_tokens: 110,
+                    }),
+                ),
+            )
+            .unwrap();
+        manager
+            .append_subagent_message(
+                "call-1",
+                None,
+                AgentMessage::assistant(
+                    "sub".to_string(),
+                    String::new(),
+                    Vec::new(),
+                    Some(Usage {
+                        prompt_tokens: 9999,
+                        completion_tokens: 999,
+                        total_tokens: 10998,
+                    }),
+                ),
+            )
+            .unwrap();
+
+        // The subagent's (larger) usage must not leak into the main context
+        // estimate or the last-request usage (separate context).
+        assert_eq!(manager.last_request_usage(), Some((100, 10)));
+        assert_eq!(manager.estimate_context_tokens(0), 100);
+        // But the session total includes the subagent's real cost (R-5):
+        // max prompt = 9999, summed completions = 10 + 999.
+        assert_eq!(manager.cumulative_usage(), (9999, 1009));
+    }
+
+    #[test]
+    fn subagent_entries_persist_and_reload() {
+        let (dir, manager) = store_with_main_and_subagent();
+        let path = manager.sessions_dir().join(format!("{}.jsonl", manager.session_id().unwrap()));
+        drop(manager);
+
+        let mut reloaded = SessionStore::new(&dir);
+        reloaded.load_session(&path).unwrap();
+        assert_eq!(reloaded.entries().len(), 5);
+        assert_eq!(reloaded.entries()[3].subagent_id(), Some("call-1"));
+        assert_eq!(reloaded.entries()[4].subagent_id(), Some("call-1"));
+        // Context rebuild still excludes subagent entries.
+        assert_eq!(reloaded.build_context().len(), 2);
+    }
+
+    #[test]
+    fn apply_subagent_compaction_replaces_block_only() {
+        let (_, mut manager) = store_with_main_and_subagent();
+        let main_before: Vec<String> = manager
+            .entries()
+            .iter()
+            .filter(|e| e.subagent_id().is_none())
+            .map(SessionEntry::id)
+            .collect();
+
+        let (tokens_before, tokens_after, removed) = manager
+            .apply_subagent_compaction("call-1", "Subagent summary".to_string(), 1, 5000)
+            .unwrap();
+        assert_eq!(tokens_before, 5000);
+        assert!(tokens_after <= 5000);
+        assert_eq!(removed, 1); // 2-entry group, cut at 1 → 1 kept + 1 compaction entry
+
+        let entries = manager.entries();
+        // Main entries untouched (same ids, same order).
+        let main_after: Vec<String> = entries
+            .iter()
+            .filter(|e| e.subagent_id().is_none())
+            .map(SessionEntry::id)
+            .collect();
+        assert_eq!(main_before, main_after);
+
+        // Subagent block = compaction entry + kept tail.
+        let sub: Vec<&SessionEntry> = entries.iter().filter(|e| e.subagent_id() == Some("call-1")).collect();
+        assert_eq!(sub.len(), 2);
+        assert!(matches!(sub[0], SessionEntry::Compaction { .. }));
+        assert!(matches!(sub[1], SessionEntry::Message { .. }));
+
+        // Main context unchanged by the subagent compaction.
+        assert_eq!(manager.build_context().len(), 2);
+    }
+
+    #[test]
+    fn apply_subagent_compaction_clears_kept_usage() {
+        let dir = temp_dir();
+        let mut manager = SessionStore::new(&dir);
+        manager.create_session("llama3.2".to_string(), 32768, "/".to_string()).unwrap();
+        manager
+            .append_subagent_message(
+                "call-1",
+                None,
+                AgentMessage::assistant(
+                    "cut".to_string(),
+                    String::new(),
+                    Vec::new(),
+                    Some(Usage {
+                        prompt_tokens: 7,
+                        completion_tokens: 1,
+                        total_tokens: 8,
+                    }),
+                ),
+            )
+            .unwrap();
+        manager
+            .append_subagent_message(
+                "call-1",
+                None,
+                AgentMessage::assistant(
+                    "kept".to_string(),
+                    String::new(),
+                    Vec::new(),
+                    Some(Usage {
+                        prompt_tokens: 42,
+                        completion_tokens: 1,
+                        total_tokens: 43,
+                    }),
+                ),
+            )
+            .unwrap();
+
+        manager
+            .apply_subagent_compaction("call-1", "s".to_string(), 1, 100)
+            .unwrap();
+        let kept = manager
+            .entries()
+            .iter()
+            .find(|e| matches!(e, SessionEntry::Message { .. }))
+            .unwrap();
+        if let SessionEntry::Message { message: AgentMessage::Assistant { usage, .. }, .. } = kept {
+            assert!(usage.is_none());
+        } else {
+            panic!("expected kept assistant message");
+        }
+    }
+    #[test]
+    fn apply_subagent_compaction_unknown_id_errors() {
+        let (_, mut manager) = store_with_main_and_subagent();
+        let err = manager
+            .apply_subagent_compaction("nope", "s".to_string(), 0, 100)
+            .unwrap_err();
+        assert!(err.to_string().contains("nope"));
     }

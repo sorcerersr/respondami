@@ -6,7 +6,7 @@
 
 use crate::hooks::HookEvent;
 use crate::session::{AgentMessage, SessionEntry};
-use crate::tui::messages::tool_call::build_tool_call_variant;
+use crate::tui::messages::tool_call::{build_tool_call_variant, SubagentStatus, SubagentToolCall};
 use crate::tui::messages::{
     AssistantMessage, ChatMessage, HookMessage, ToolCallMessage, UserMessage,
 };
@@ -37,11 +37,25 @@ impl SessionDisplayAdapter {
     ///
     /// Skips system messages (they are injected by the agent loop).
     /// Skips empty assistant messages.
+    /// Subagent entries (tagged with `subagent_id`) are grouped into a single
+    /// collapsed `SubagentToolCall` card (the transcript is not shown on
+    /// reload; the card shows the final result and status).
     #[must_use]
     pub fn build_messages(&self, entries: &[SessionEntry]) -> Vec<ChatMessage> {
         let mut messages = Vec::new();
+        let mut i = 0;
 
-        for entry in entries {
+        while i < entries.len() {
+            let entry = &entries[i];
+
+            // Group subagent entries into a single card.
+            if let SessionEntry::Message { subagent_id: Some(id), .. } = entry {
+                let (card, next_i) = self.build_subagent_card(entries, i, id);
+                messages.push(card);
+                i = next_i;
+                continue;
+            }
+
             if let SessionEntry::Message { message, .. } = entry {
                 match message {
                     AgentMessage::User { content, .. } => {
@@ -124,9 +138,100 @@ impl SessionDisplayAdapter {
                     }
                 }
             }
+
+            i += 1;
         }
 
         messages
+    }
+
+    /// Build a collapsed subagent card from a contiguous block of subagent
+    /// entries. Returns the card and the index of the first entry after the
+    /// block.
+    fn build_subagent_card(
+        &self,
+        entries: &[SessionEntry],
+        start: usize,
+        subagent_id: &str,
+    ) -> (ChatMessage, usize) {
+        // Walk the contiguous block of subagent entries.
+        let mut end = start;
+        while end < entries.len() {
+            if let SessionEntry::Message { subagent_id: sid, .. } = &entries[end]
+                && sid.as_deref() == Some(subagent_id)
+            {
+                end += 1;
+                continue;
+            }
+            break;
+        }
+
+        // Extract the task (first user message), the final result (last
+        // assistant text), and the context window (from the session header).
+        let mut task = String::new();
+        let mut result = String::new();
+        let mut prompt_tokens: u32 = 0;
+
+        for entry in &entries[start..end] {
+            if let SessionEntry::Message { message, .. } = entry {
+                match message {
+                    AgentMessage::User { content } if task.is_empty() => {
+                        task = content.clone();
+                    }
+                    AgentMessage::Assistant {
+                        content: blocks, usage, ..
+                    } => {
+                        if let Some(u) = usage {
+                            prompt_tokens = u.prompt_tokens;
+                        }
+                        for block in blocks {
+                            if let crate::session::ContentBlock::Text { text } = block
+                                && !text.is_empty()
+                            {
+                                result = text.clone();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // The context window comes from the session header (the subagent
+        // inherits the parent's window). Default to 0 when no header is
+        // present (the card shows 0% in that case).
+        let context_window = entries
+            .first()
+            .and_then(|e| {
+                if let SessionEntry::Session { context_window, .. } = e {
+                    Some(*context_window)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+
+        // The subagent name is not persisted in the transcript (it is in the
+        // parent's `agent` tool call args, which are in the main context). Use
+        // a generic label for the reloaded card.
+        let card = SubagentToolCall {
+            name: "subagent".to_string(),
+            task,
+            status: SubagentStatus::Done,
+            step_limited: false,
+            result: if result.trim().is_empty() {
+                None
+            } else {
+                Some(result)
+            },
+            prompt_tokens,
+            context_window,
+            nested_tool_calls: Vec::new(),
+            text: String::new(),
+            expanded: false, // collapsed by default on reload
+        };
+
+        (ChatMessage::ToolCall(ToolCallMessage { variant: crate::tui::messages::tool_call::ToolCallVariant::Subagent(card) }), end)
     }
 }
 

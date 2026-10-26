@@ -171,6 +171,7 @@ impl ToolRegistry {
         registry.register(plan_tools::PlanCheckTool);
         registry.register(plan_tools::PlanAttestTool);
         registry.register(plan_tools::PlanSetActiveTool);
+        registry.register(crate::agent::subagents::AgentTool);
         registry
     }
 

@@ -22,6 +22,7 @@ pub mod modal_state;
 pub mod mode;
 pub mod session_state;
 pub mod status_bar;
+pub mod subagent_state;
 pub mod thinking_display;
 pub mod theme;
 pub mod ui_state;

@@ -181,7 +181,13 @@ pub fn build_context_from_entries(entries: &[SessionEntry]) -> Vec<AgentMessage>
         }
         match entry {
             SessionEntry::Session { .. } => continue,
-            SessionEntry::Message { message, .. } => {
+            SessionEntry::Message { message, subagent_id, .. } => {
+                // Subagent transcripts are display-only: they are never part
+                // of the main LLM context (the subagent's result already lives
+                // in the main conversation as the `agent` tool result).
+                if subagent_id.is_some() {
+                    continue;
+                }
                 // Skip system messages from session history — the system
                 // prompt is injected by build_context_with_system() to
                 // avoid duplicate system messages that break templates
@@ -194,11 +200,14 @@ pub fn build_context_from_entries(entries: &[SessionEntry]) -> Vec<AgentMessage>
             SessionEntry::Compaction {
                 summary,
                 first_kept_entry_id,
+                subagent_id: None,
                 ..
             } => {
                 // Inject summary as user message (not system) to avoid
                 // breaking Jinja templates that require system messages
-                // at the beginning only.
+                // at the beginning only. Subagent compactions are skipped —
+                // the subagent transcript is display-only and never part of
+                // the main context.
                 messages.push(AgentMessage::user(format!(
                     "[Previous conversation summary]\n{summary}"
                 )));
@@ -208,6 +217,8 @@ pub fn build_context_from_entries(entries: &[SessionEntry]) -> Vec<AgentMessage>
                     Some(first_kept_entry_id.clone())
                 };
             }
+            // Subagent compaction: display-only, never part of the main context.
+            SessionEntry::Compaction { subagent_id: Some(..), .. } => {}
             SessionEntry::ModelChange { .. } => {
                 // Model changes are tracked but don't add messages
             }
@@ -376,6 +387,41 @@ impl SessionStore {
         Ok(id)
     }
 
+    /// Append a subagent-transcript message entry (tagged with the parent
+    /// `agent` tool call's `tool_call_id`).
+    ///
+    /// Subagent entries are display-only — they never enter the main LLM
+    /// context, so the context cache is unchanged by this append (the
+    /// `debug_assert` below verifies that).
+    ///
+    /// # Errors
+    ///
+    /// - File I/O errors when appending to the session file on disk.
+    pub fn append_subagent_message(
+        &mut self,
+        subagent_id: &str,
+        parent_id: Option<String>,
+        message: AgentMessage,
+    ) -> anyhow::Result<String> {
+        let entry = SessionEntry::new_subagent_message(subagent_id.to_string(), parent_id, message);
+        let id = entry.id();
+        self.entries.push(entry.clone());
+        self.recompute_context_cache();
+        if let Some(ref path) = self.current_session_path {
+            self.append_entry_to_disk(&entry, path)?;
+        }
+        #[cfg(debug_assertions)]
+        {
+            let fresh = build_context_from_entries(&self.entries);
+            debug_assert_eq!(
+                estimate_tokens_from_messages(&fresh, &self.cached_estimator),
+                self.cached_context_tokens,
+                "subagent entries must not change the main context cache"
+            );
+        };
+        Ok(id)
+    }
+
     /// Append any entry to the session.
     ///
     /// # Errors
@@ -523,12 +569,19 @@ impl SessionStore {
     /// Prefers actual LLM usage data from the last Assistant message (most accurate).
     /// Falls back to character estimates + `system_overhead_tokens`.
     ///
+    /// Subagent entries are excluded — the subagent's context is separate and
+    /// its usage must not leak into the main context percentage.
+    ///
     /// `system_overhead_tokens` should include system prompt, AGENTS.md, skills, etc.
     #[must_use]
     pub fn estimate_context_tokens(&self, system_overhead_tokens: u32) -> u32 {
         // Try to get actual usage from the last Assistant message
         for entry in self.entries.iter().rev() {
-            if let SessionEntry::Message { message: AgentMessage::Assistant { usage, .. }, .. } = entry
+            if let SessionEntry::Message {
+                message: AgentMessage::Assistant { usage, .. },
+                subagent_id: None,
+                ..
+            } = entry
                 && let Some(u) = usage.as_ref()
             {
                 // prompt_tokens from the LLM = actual context size
@@ -546,11 +599,16 @@ impl SessionStore {
     /// Returns `(prompt_tokens, completion_tokens)`. `prompt_tokens` is the
     /// actual context size at that request (see
     /// [`Self::estimate_context_tokens`]). Returns `None` when the session
-    /// has no Assistant message with recorded usage.
+    /// has no Assistant message with recorded usage. Subagent entries are
+    /// excluded (separate context).
     #[must_use]
     pub fn last_request_usage(&self) -> Option<(u32, u32)> {
         for entry in self.entries.iter().rev() {
-            if let SessionEntry::Message { message: AgentMessage::Assistant { usage, .. }, .. } = entry
+            if let SessionEntry::Message {
+                message: AgentMessage::Assistant { usage, .. },
+                subagent_id: None,
+                ..
+            } = entry
                 && let Some(u) = usage.as_ref()
             {
                 return Some((u.prompt_tokens, u.completion_tokens));
@@ -566,13 +624,17 @@ impl SessionStore {
     /// uses a max+delta pattern that converges to the largest prompt observed,
     /// implicitly assuming the provider's prompt cache serves the entire prior
     /// prefix. Restoring the raw sum on resume would show a many-times-larger
-    /// value than the pre-close counter.
+    /// value than the pre-close counter. Subagent entries are included: their
+    /// tokens are real cost even though they live in a separate context.
     #[must_use]
     pub fn cumulative_usage(&self) -> (u32, u32) {
         let mut input: u32 = 0;
         let mut output: u32 = 0;
         for entry in &self.entries {
-            if let SessionEntry::Message { message, .. } = entry
+            if let SessionEntry::Message {
+                message,
+                ..
+            } = entry
                 && let AgentMessage::Assistant { usage, .. } = message
                 && let Some(u) = usage.as_ref()
             {
@@ -901,6 +963,114 @@ impl SessionStore {
         } else {
             Ok(())
         }
+    }
+
+
+    /// Apply a subagent-transcript compaction: replace the subagent's entry
+    /// block with a tagged compaction entry plus the kept tail.
+    ///
+    /// `cut_index` is relative to the subagent's own entry group (the
+    /// contiguous block of entries tagged with `subagent_id`), not to the
+    /// whole session. The main context cache is unaffected (subagent entries
+    /// never enter it) but is recomputed for the `debug_assert` invariant.
+    ///
+    /// Returns (`tokens_before`, `tokens_after`, `messages_removed`) where
+    /// `tokens_after` is the subagent context estimate after compaction.
+    ///
+    /// # Errors
+    ///
+    /// - The subagent id is not present in the session entries.
+    /// - I/O errors when rewriting the session file to disk.
+    pub fn apply_subagent_compaction(
+        &mut self,
+        subagent_id: &str,
+        summary: String,
+        cut_index: usize,
+        tokens_before: u32,
+    ) -> anyhow::Result<(u32, u32, u32)> {
+        let (start, end) = self
+            .subagent_entry_range(subagent_id)
+            .with_context(|| format!("subagent {subagent_id} not found in session"))?;
+        let group = &self.entries[start..end];
+
+        // First kept entry id (sentinel when compact-all), relative to the group.
+        let first_kept_id = match group.get(cut_index) {
+            Some(e) => e.id(),
+            None => String::new(),
+        };
+
+        // Parent = the entry immediately before the subagent block (the main
+        // entry preceding the transcript), keeping the id chain valid.
+        let parent_id = self.entries.get(start.saturating_sub(1)).map(SessionEntry::id);
+        let compaction_entry = SessionEntry::new_subagent_compaction(
+            subagent_id.to_string(),
+            parent_id,
+            summary,
+            first_kept_id,
+            tokens_before,
+        );
+
+        // Keep the group's tail, clearing usage data from kept Assistant
+        // messages (same double-compaction guard as the main path).
+        let mut kept: Vec<SessionEntry> = Vec::with_capacity(group.len().saturating_sub(cut_index) + 1);
+        kept.push(compaction_entry);
+        for entry in group.iter().skip(cut_index) {
+            let mut entry = entry.clone();
+            if let SessionEntry::Message { message: AgentMessage::Assistant { usage, .. }, .. } = &mut entry {
+                *usage = None;
+            }
+            kept.push(entry);
+        }
+
+        let messages_removed = cut_index.min(group.len()) as u32;
+        let tokens_after = estimate_tokens_from_messages(
+            &build_context_from_entries(&kept),
+            &TokenEstimator::default(),
+        );
+
+        let mut new_entries = Vec::with_capacity(start + kept.len() + (self.entries.len().saturating_sub(end)));
+        new_entries.extend_from_slice(&self.entries[..start]);
+        new_entries.extend(kept);
+        new_entries.extend_from_slice(&self.entries[end..]);
+
+        self.entries = new_entries;
+        self.recompute_context_cache();
+        if let Some(ref path) = self.current_session_path {
+            self.rewrite_session_file(path)?;
+        }
+        Ok((tokens_before, tokens_after, messages_removed))
+    }
+
+    /// Get the subagent's grouped entries (the contiguous block tagged with
+    /// `subagent_id`). Used by the TUI to run the subagent's own compaction
+    /// on its transcript (the group-relative cut is applied by
+    /// [`Self::apply_subagent_compaction`]).
+    #[must_use]
+    pub fn subagent_entries(&self, subagent_id: &str) -> &[SessionEntry] {
+        match self.subagent_entry_range(subagent_id) {
+            Some((start, end)) => &self.entries[start..end],
+            None => &[],
+        }
+    }
+
+    /// Locate the contiguous entry block tagged with `subagent_id`.
+    ///
+    /// Returns `(start, end)` exclusive bounds into [`Self::entries`].
+    /// Subagent entries are appended sequentially during the subagent's run,
+    /// so they form one contiguous block; the first untagged entry after the
+    /// block's start ends it (a later second subagent block is never part of
+    /// the first).
+    fn subagent_entry_range(&self, subagent_id: &str) -> Option<(usize, usize)> {
+        let start = self
+            .entries
+            .iter()
+            .position(|e| e.subagent_id() == Some(subagent_id))?;
+        let end = self.entries[start..]
+            .iter()
+            .position(|e| e.subagent_id() != Some(subagent_id))
+            .map(|i| start + i)
+            .unwrap_or(self.entries.len());
+        Some((start, end))
     }
 
     /// Rewrite the entire session file from memory.

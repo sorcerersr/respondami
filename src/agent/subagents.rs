@@ -1,0 +1,362 @@
+//! Subagent definitions and the `agent` tool.
+//!
+//! Three built-in subagents (`explore`, `review`, `test-runner`) are defined
+//! as data: name, description, toolset, system prompt. The `agent` tool is
+//! registered in the main `ToolRegistry` (so the LLM sees it) but intercepted
+//! in `execute_tool_call` — the handler itself is never executed.
+//!
+//! A subagent is a second invocation of `run_agent_with_snapshot` on its own
+//! tokio task with a filtered toolset and a fresh cancel channel. Its events
+//! are wrapped in `AgentEvent::Subagent { id, inner }` by a forwarder task
+//! and streamed to the main channel; the forwarder also reports the final
+//! outcome (text / cancelled / failed) over a oneshot.
+//!
+//! Depth limit: no subagent toolset contains `agent`, so a subagent
+//! structurally cannot spawn a subagent.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use serde_json::json;
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::config::Config;
+use crate::history_guard::HistoryGuard;
+use crate::hooks::HookRegistry;
+use crate::session::{AgentMessage, ContentBlock};
+use crate::provider::Provider;
+use crate::skills::Skill;
+use crate::tools::rtk::RtkState;
+use crate::tools::{CancelGuard, ToolDefinition, ToolHandler, ToolOutput, ToolRegistry};
+use crate::tui::AbortReason;
+use crate::tui::AgentEvent;
+
+use super::run_agent_with_snapshot;
+
+#[cfg(test)]
+use super::run_agent_with_snapshot_with_provider;
+
+/// Maximum steps (provider requests) a subagent may take before it is
+/// ended with its partial answer.
+pub const SUBAGENT_MAX_STEPS: u32 = 25;
+
+/// A built-in subagent definition.
+#[derive(Debug, Clone, Copy)]
+pub struct Subagent {
+    /// Stable name (the `agent` tool's `agent` argument).
+    pub name: &'static str,
+    /// One-line purpose (shown in the TUI subagent card).
+    pub description: &'static str,
+    /// Tool names allowed in the child's filtered registry.
+    pub toolset: &'static [&'static str],
+    /// The child's system prompt.
+    pub system_prompt: &'static str,
+}
+
+/// The three built-in subagents.
+pub const BUILT_IN_SUBAGENTS: &[Subagent] = &[
+    Subagent {
+        name: "explore",
+        description: "Read-only codebase search and explanation",
+        toolset: &["read", "bash"],
+        system_prompt: "You are a codebase exploration agent. Read files and run \
+                        read-only shell commands (`ls`, `rg`, `find`, `git log`/`show`). \
+                        Never modify files. Investigate thoroughly, then return a concise, \
+                        structured answer citing file paths and line numbers; if large, \
+                        summarize and point to the key files.",
+    },
+    Subagent {
+        name: "review",
+        description: "Systematic code review; writes a report to docs/reviews/",
+        toolset: &["read", "bash", "write", "edit", "activate_skill"],
+        system_prompt: "You are a code review agent. Activate the `review` skill and run \
+                        it for the scope in the task, following its process exactly. You may \
+                        write only to the report file in `docs/reviews/` — never modify \
+                        source. On completion return a concise summary (severity counts + \
+                        top issues) and the report path.",
+    },
+    Subagent {
+        name: "test-runner",
+        description: "Runs the test suite and reports results",
+        toolset: &["read", "bash"],
+        system_prompt: "You are a test runner agent. Discover the test command from the \
+                        manifest/build files, run the suite, read the output. Return \
+                        pass/fail counts and, per failure, the test name, file, and a \
+                        one-line cause. Never modify files.",
+    },
+];
+
+/// Look up a built-in subagent by name.
+#[must_use]
+pub fn find_subagent(name: &str) -> Option<&'static Subagent> {
+    BUILT_IN_SUBAGENTS.iter().find(|s| s.name == name)
+}
+
+/// Build a `ToolRegistry` containing only the subagent's allowed tools.
+///
+/// Unknown tool names in the toolset are skipped (never an error) so a
+/// definition can reference a tool that is not registered in the parent.
+#[must_use]
+pub fn build_filtered_registry(full: &ToolRegistry, subagent: &Subagent) -> ToolRegistry {
+    let mut tools = HashMap::new();
+    let mut definitions = Vec::new();
+    for name in subagent.toolset {
+        if let Some(handler) = full.tools.get(*name) {
+            tools.insert((*name).to_string(), handler.clone());
+        }
+        if let Some(def) = full.definitions.iter().find(|d| &d.name == name) {
+            definitions.push(def.clone());
+        }
+    }
+    ToolRegistry {
+        tools,
+        definitions,
+    }
+}
+
+/// The `agent` tool.
+///
+/// Registered in the main registry so the LLM sees it in the tool list, but
+/// intercepted in `execute_tool_call` before registry execution — `execute`
+/// is never called.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AgentTool;
+
+#[async_trait]
+impl ToolHandler for AgentTool {
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _cwd: &Path,
+        _output_tx: Option<&mpsc::Sender<String>>,
+        _cancel: &CancelGuard,
+    ) -> anyhow::Result<ToolOutput> {
+        anyhow::bail!("agent tool is intercepted in the agent loop")
+    }
+}
+
+impl ToolDefinition for AgentTool {
+    fn definition(&self) -> (String, String, serde_json::Value) {
+        (
+            "agent".to_string(),
+            "Delegate a focused task to a subagent that runs in an isolated context and \
+             streams its work live into the conversation. `explore` — read-only codebase \
+             search/explanation. `review` — systematic code review via the review skill; \
+             writes a report to `docs/reviews/`. `test-runner` — runs the test suite and \
+             reports results. The subagent has no context beyond `task`."
+                .to_string(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "agent": {
+                        "type": "string",
+                        "enum": ["explore", "review", "test-runner"],
+                        "description": "Which built-in subagent to run"
+                    },
+                    "task": {
+                        "type": "string",
+                        "description": "The task for the subagent, with all context it needs"
+                    }
+                },
+                "required": ["agent", "task"]
+            }),
+        )
+    }
+}
+
+/// Outcome of a finished subagent run (reported over the oneshot).
+#[derive(Debug)]
+pub enum SubagentOutcome {
+    /// Completed; `text` is the final answer (may be empty for a
+    /// reasoning-only run). `step_limited` is `true` when the step budget
+    /// was exhausted (the text is a partial answer).
+    Completed { text: String, step_limited: bool },
+    /// Cancelled by the user (Esc routed to the child).
+    Cancelled,
+    /// Failed with an error message.
+    Failed { error: String },
+}
+
+/// Handle to a spawned subagent.
+#[derive(Debug)]
+pub struct SubagentHandle {
+    /// The child agent task (and its event forwarder).
+    pub task: tokio::task::JoinHandle<()>,
+    /// Resolves when the child finishes.
+    pub outcome: oneshot::Receiver<SubagentOutcome>,
+    /// The child's cancel channel. Esc is routed here by the TUI while the
+    /// subagent is active; the parent's cancel channel is untouched.
+    pub cancel: watch::Sender<bool>,
+}
+
+/// Spawn the child agent loop for a subagent.
+///
+/// The child runs `run_agent_with_snapshot` with:
+/// - a fresh context (its system prompt only) and `task` as the first user
+///   message,
+/// - a filtered `ToolRegistry` for its toolset,
+/// - a fresh `HookRegistry` (no directory or skill hooks),
+/// - its own cancel channel (returned in the handle).
+///
+/// A forwarder task wraps every child event in `AgentEvent::Subagent { id,
+/// inner }` and streams it to the main channel. It also tracks the last
+/// text-bearing `SaveAssistantMessage` and reports the outcome over the
+/// oneshot when the child's `Done` event arrives.
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "spawn takes the full child context; a struct would hide the data flow"
+)]
+pub fn spawn_subagent(
+    subagent: &Subagent,
+    task: &str,
+    config: Config,
+    cwd: std::path::PathBuf,
+    full_registry: &ToolRegistry,
+    skills: Vec<Skill>,
+    tx: mpsc::Sender<AgentEvent>,
+    rtk_state: RtkState,
+    subagent_id: String,
+    max_steps: Option<u32>,
+    // Test-only: inject a provider instead of building one from config.
+    #[cfg_attr(
+        not(test),
+        allow(unused_variables, reason = "production never injects a provider")
+    )]
+    provider_override: Option<Provider>,
+) -> SubagentHandle {
+    let registry = build_filtered_registry(full_registry, subagent);
+    let system_prompt = subagent.system_prompt.to_string();
+    let context = vec![AgentMessage::system(system_prompt)];
+    let task = task.to_string();
+    let (child_tx, mut child_rx) = mpsc::channel::<AgentEvent>(256);
+    let (cancel, cancel_rx) = watch::channel(false);
+    let (outcome_tx, outcome_rx) = oneshot::channel::<SubagentOutcome>();
+
+    // Forwarder: wrap child events, track the final text, report the outcome.
+    let forwarder_tx = tx;
+    let forwarder_id = subagent_id.clone();
+    let forwarder = tokio::spawn(async move {
+        let mut last_text = String::new();
+        let mut step_limited = false;
+        let mut skip_next_text = false;
+        let mut outcome: Option<SubagentOutcome> = None;
+        while let Some(event) = child_rx.recv().await {
+            if let AgentEvent::StepLimitReached = &event {
+                step_limited = true;
+                // The step-limit note that follows is transcript display,
+                // not the partial answer — don't let it overwrite it.
+                skip_next_text = true;
+            }
+            if let AgentEvent::SaveAssistantMessage { content, .. } = &event {
+                if skip_next_text {
+                    skip_next_text = false;
+                } else if let Some(text) = final_text(content) {
+                    last_text = text;
+                }
+            }
+            if let AgentEvent::Done(result) = &event {
+                outcome = Some(match result {
+                    Ok(()) => SubagentOutcome::Completed {
+                        text: last_text.clone(),
+                        step_limited,
+                    },
+                    Err(AbortReason::UserCancelled) => SubagentOutcome::Cancelled,
+                    Err(e) => SubagentOutcome::Failed {
+                        error: e.to_string(),
+                    },
+                });
+            }
+            let wrapped = AgentEvent::Subagent {
+                id: forwarder_id.clone(),
+                inner: Box::new(event),
+            };
+            if forwarder_tx.send(wrapped).await.is_err() {
+                break; // main channel closed (TUI shutdown)
+            }
+        }
+        let _ = outcome_tx.send(outcome.unwrap_or(SubagentOutcome::Failed {
+            error: "subagent exited without a result".to_string(),
+        }));
+    });
+
+    let agent_task = tokio::spawn(async move {
+        if let Some(provider) = provider_override {
+            #[cfg(test)]
+            run_agent_with_snapshot_with_provider(
+                provider,
+                context,
+                task,
+                config,
+                cwd,
+                registry,
+                HookRegistry::new(),
+                skills,
+                child_tx,
+                cancel_rx,
+                rtk_state,
+                Arc::new(Mutex::new(HistoryGuard::new())),
+                max_steps,
+            )
+            .await;
+            #[cfg(not(test))]
+            let _ = provider; // production never injects a provider
+            return;
+        }
+        run_agent_with_snapshot(
+            context,
+            task,
+            config,
+            cwd,
+            registry,
+            HookRegistry::new(),
+            skills,
+            child_tx,
+            cancel_rx,
+            rtk_state,
+            Arc::new(Mutex::new(HistoryGuard::new())),
+            max_steps,
+        )
+        .await;
+    });
+
+    // Join both: the forwarder must outlive the agent task (it drains the
+    // child channel to the close, including the final `Done`).
+    let task = tokio::spawn(async move {
+        if let Err(e) = agent_task.await {
+            tracing::error!(error = %e, "subagent task panicked");
+        }
+        if let Err(e) = forwarder.await {
+            tracing::error!(error = %e, "subagent forwarder panicked");
+        }
+    });
+
+    SubagentHandle {
+        task,
+        outcome: outcome_rx,
+        cancel,
+    }
+}
+
+/// Extract the visible text from an assistant message's content blocks, if
+/// any text block is present.
+pub(crate) fn final_text(blocks: &[ContentBlock]) -> Option<String> {
+    let text: String = blocks
+        .iter()
+        .filter_map(|b| {
+            if let ContentBlock::Text { text } = b {
+                Some(text.as_str())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}

@@ -261,3 +261,76 @@ use super::{SessionEntry, AgentMessage, ToolCall, Usage, RequestTokenUsage, Toke
         );
         assert_eq!(session.parent_id(), None);
     }
+
+    // ---------------------------------------------------------------------------
+    // Subagent transcript entries
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn subagent_message_roundtrip() {
+        let entry = SessionEntry::new_subagent_message(
+            "call-123".to_string(),
+            Some("parent-1".to_string()),
+            AgentMessage::user("task".to_string()),
+        );
+        let json = serde_json::to_string(&entry).unwrap();
+        assert!(json.contains("\"subagent_id\":\"call-123\""));
+        let decoded: SessionEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.id(), entry.id());
+        assert_eq!(decoded.subagent_id(), Some("call-123"));
+    }
+
+    #[test]
+    fn subagent_compaction_roundtrip() {
+        let entry = SessionEntry::new_subagent_compaction(
+            "call-123".to_string(),
+            Some("parent-1".to_string()),
+            "Summary".to_string(),
+            "first-kept".to_string(),
+            5000,
+        );
+        let json = serde_json::to_string(&entry).unwrap();
+        let decoded: SessionEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.subagent_id(), Some("call-123"));
+        assert_eq!(decoded.id(), entry.id());
+    }
+
+    #[test]
+    fn old_message_jsonl_without_subagent_id_deserializes() {
+        // Old sessions (pre-subagent) have no `subagent_id` field; the
+        // `#[serde(default)]` must keep them valid and yield `None`.
+        let json = r#"{"type":"message","id":"m1","parent_id":null,"timestamp":"2025-01-01T00:00:00Z","message":{"role":"user","content":"hello"}}"#;
+        let decoded: SessionEntry = serde_json::from_str(json).unwrap();
+        assert_eq!(decoded.subagent_id(), None);
+    }
+
+    #[test]
+    fn old_compaction_jsonl_without_subagent_id_deserializes() {
+        let json = r#"{"type":"compaction","id":"c1","parent_id":null,"timestamp":"2025-01-01T00:00:00Z","summary":"s","first_kept_entry_id":"f","tokens_before":100}"#;
+        let decoded: SessionEntry = serde_json::from_str(json).unwrap();
+        assert_eq!(decoded.subagent_id(), None);
+    }
+
+    #[test]
+    fn subagent_id_accessor_all_variants() {
+        let session = SessionEntry::new_session(
+            "sess-1".to_string(), "ts".to_string(), "/".to_string(), "model".to_string(), 4096,
+        );
+        assert_eq!(session.subagent_id(), None);
+
+        let main_msg = SessionEntry::new_message(None, AgentMessage::user("hi".to_string()));
+        assert_eq!(main_msg.subagent_id(), None);
+
+        let sub_msg = SessionEntry::new_subagent_message(
+            "call-1".to_string(), None, AgentMessage::user("hi".to_string()),
+        );
+        assert_eq!(sub_msg.subagent_id(), Some("call-1"));
+
+        let main_comp = SessionEntry::new_compaction(None, "s".to_string(), "f".to_string(), 100);
+        assert_eq!(main_comp.subagent_id(), None);
+
+        let sub_comp = SessionEntry::new_subagent_compaction(
+            "call-1".to_string(), None, "s".to_string(), "f".to_string(), 100,
+        );
+        assert_eq!(sub_comp.subagent_id(), Some("call-1"));
+    }

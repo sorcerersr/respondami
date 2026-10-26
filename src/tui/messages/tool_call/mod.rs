@@ -18,6 +18,7 @@ use crate::tui::theme::Theme;
 mod bash;
 mod edit;
 mod read;
+mod subagent;
 mod unknown;
 mod write;
 
@@ -30,6 +31,8 @@ pub use bash::BashToolCall;
 pub use edit::EditToolCall;
 #[doc(inline)]
 pub use read::ReadToolCall;
+#[doc(inline)]
+pub use subagent::{NestedToolCall, SubagentStatus, SubagentToolCall};
 #[doc(inline)]
 pub use unknown::UnknownToolCall;
 #[doc(inline)]
@@ -63,6 +66,9 @@ pub enum ToolCallVariant {
     Edit(EditToolCall),
     Bash(BashToolCall),
     Unknown(UnknownToolCall),
+    /// A subagent run (the `agent` tool): pinned status bar + nested
+    /// transcript, streamed live from the child agent loop.
+    Subagent(SubagentToolCall),
 }
 
 /// Build content lines for a non-pending tool call.
@@ -177,6 +183,21 @@ impl HeightAware for ToolCallMessage {
             return 4;
         }
 
+        // Subagent card: height is computed from the card's own body lines
+        // (the status bar is always visible; the body is collapsed when the
+        // run is finished and not expanded).
+        if let ToolCallVariant::Subagent(msg) = &self.variant {
+            let theme = Theme::gh_dark();
+            let content = if msg.expanded {
+                msg.content_lines(&theme)
+            } else {
+                msg.collapsed_lines(&theme)
+            };
+            let header = msg.header_text();
+            let widget = FilledHeaderBar::new(&header).content(content);
+            return widget.height(width);
+        }
+
         // Pending tool calls
         if let ToolCallVariant::Pending {
             output,
@@ -225,6 +246,7 @@ impl HeightAware for ToolCallMessage {
                 msg.is_expanded(),
                 None,
             ),
+            ToolCallVariant::Subagent(_) => unreachable!("subagent handled above"),
             ToolCallVariant::Pending { .. } => unreachable!(),
         };
 
@@ -245,6 +267,12 @@ impl HeightAware for ToolCallMessage {
 impl ToolCallMessage {
     pub fn render_into(&self, area: Rect, buf: &mut Buffer, theme: &Theme, rtk_active: bool) {
         if area.width == 0 || area.height == 0 {
+            return;
+        }
+
+        // Subagent card: pinned status bar + nested transcript.
+        if let ToolCallVariant::Subagent(msg) = &self.variant {
+            msg.render_into(area, buf, theme);
             return;
         }
 
@@ -330,6 +358,7 @@ impl ToolCallMessage {
                 msg.cancelled,
                 msg.is_expanded(),
             ),
+            ToolCallVariant::Subagent(_) => unreachable!("subagent handled above"),
             ToolCallVariant::Pending { .. } => unreachable!(),
         };
 
@@ -339,6 +368,7 @@ impl ToolCallMessage {
             ToolCallVariant::Edit(msg) => (msg.content_lines(), msg.is_expanded()),
             ToolCallVariant::Bash(msg) => (msg.content_lines(), msg.is_expanded()),
             ToolCallVariant::Unknown(msg) => (msg.content_lines(), msg.is_expanded()),
+            ToolCallVariant::Subagent(_) => unreachable!("subagent handled above"),
             ToolCallVariant::Pending { .. } => unreachable!(),
         };
 
