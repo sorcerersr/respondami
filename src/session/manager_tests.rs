@@ -1105,6 +1105,51 @@ use super::{
     }
 
     #[test]
+    fn total_usage_includes_subagent() {
+        let dir = temp_dir();
+        let mut manager = SessionStore::new(&dir);
+        manager.create_session("llama3.2".to_string(), 32768, "/".to_string()).unwrap();
+        manager
+            .append_message(
+                None,
+                AgentMessage::assistant(
+                    "main".to_string(),
+                    String::new(),
+                    Vec::new(),
+                    Some(Usage {
+                        prompt_tokens: 100,
+                        completion_tokens: 10,
+                        total_tokens: 110,
+                    }),
+                ),
+            )
+            .unwrap();
+        manager
+            .append_subagent_message(
+                "call-1",
+                None,
+                AgentMessage::assistant(
+                    "sub".to_string(),
+                    String::new(),
+                    Vec::new(),
+                    Some(Usage {
+                        prompt_tokens: 200,
+                        completion_tokens: 20,
+                        total_tokens: 220,
+                    }),
+                ),
+            )
+            .unwrap();
+
+        // R-5: the session total includes the subagent's real cost
+        // (max prompt = 200, summed completions = 10 + 20), while the main
+        // context estimate and last-request usage stay subagent-free.
+        assert_eq!(manager.cumulative_usage(), (200, 30));
+        assert_eq!(manager.last_request_usage(), Some((100, 10)));
+        assert_eq!(manager.estimate_context_tokens(0), 100);
+    }
+
+    #[test]
     fn usage_walkers_separate_subagent_entries() {
         let dir = temp_dir();
         let mut manager = SessionStore::new(&dir);

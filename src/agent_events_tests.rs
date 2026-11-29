@@ -481,3 +481,139 @@ fn text_loop_recovery_exhausted_stops_without_cut() {
         "no cut must be applied when exhausted"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Subagent self-compaction (R-6)
+// ---------------------------------------------------------------------------
+
+/// Build an app with a session and a subagent transcript tagged `call-1`
+/// (user task + assistant + tool + assistant = 4 entries, enough for VCC).
+fn app_with_subagent_transcript() -> (App, tempfile::TempDir) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf());
+    app.config.config.retry.enabled = false;
+    app.session
+        .session_store
+        .create_session("model".to_string(), 32768, "/".to_string())
+        .unwrap();
+    app.session
+        .session_store
+        .append_message(None, crate::session::AgentMessage::user("main task".into()))
+        .unwrap();
+    let store = &mut app.session.session_store;
+    store
+        .append_subagent_message(
+            "call-1",
+            None,
+            crate::session::AgentMessage::user("find the auth module".into()),
+        )
+        .unwrap();
+    store
+        .append_subagent_message(
+            "call-1",
+            None,
+            crate::session::AgentMessage::assistant(
+                String::new(),
+                String::new(),
+                vec![crate::session::ToolCall {
+                    id: "c1".to_string(),
+                    name: "bash".to_string(),
+                    arguments: serde_json::json!({ "command": "rg -n auth" }),
+                }],
+                None,
+            ),
+        )
+        .unwrap();
+    store
+        .append_subagent_message(
+            "call-1",
+            None,
+            crate::session::AgentMessage::tool(
+                "c1".into(),
+                "bash".into(),
+                serde_json::json!({ "command": "rg -n auth" }),
+                "src/auth.rs:1:fn auth()".into(),
+                vec![],
+            ),
+        )
+        .unwrap();
+    store
+        .append_subagent_message(
+            "call-1",
+            None,
+            crate::session::AgentMessage::assistant(
+                "The auth module is at src/auth.rs:1.".into(),
+                String::new(),
+                Vec::new(),
+                None,
+            ),
+        )
+        .unwrap();
+    // The active subagent (as the `agent` tool's ToolCallStart would set it).
+    let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(false);
+    app.subagent.set_active("call-1".to_string(), "research".to_string(), 0, cancel_tx);
+    (app, dir)
+}
+
+/// R-6: a child whose context crosses the threshold is compacted on its
+/// tagged group and restarted with the same step budget; the run continues.
+#[tokio::test]
+async fn subagent_compaction() {
+    let (mut app, _dir) = app_with_subagent_transcript();
+    let (tx, _rx) = tokio::sync::mpsc::channel::<AgentEvent>(256);
+
+    // The child sent `NeedsCompaction` and returned: the TUI spawns the
+    // compaction on the tagged group (VCC: no provider call).
+    let (handle, precompact_context) =
+        super::agent_events::handle_subagent_needs_compaction(&mut app, "call-1")
+            .await
+            .expect("compaction task must spawn");
+    assert!(precompact_context.is_none(), "no hooks → no captured context");
+
+    // The poll block applies the plan and restarts the child.
+    let pending = super::agent_events::PendingSubagentCompaction {
+        handle,
+        subagent_id: "call-1".to_string(),
+        subagent_name: "research".to_string(),
+        card_index: 0,
+        total_tokens: 30000,
+        reason: crate::tui::CompactionReason::Threshold,
+        retry_user_message: None,
+        precompact_context: None,
+    };
+    super::agent_events::poll_subagent_compaction(&mut app, pending, &tx).await;
+
+    // The tagged group was compacted: a Compaction entry replaced the cut
+    // entries, and the group's messages are fewer than before (4 → 1 summary
+    // + kept tail, with usage cleared on the kept tail).
+    let entries = app.session.session_store.entries();
+    let subagent_compactions = entries
+        .iter()
+        .filter(|e| matches!(e, crate::session::SessionEntry::Compaction { subagent_id, .. } if subagent_id.as_deref() == Some("call-1")))
+        .count();
+    assert_eq!(subagent_compactions, 1, "exactly one tagged compaction entry");
+    let subagent_msgs = app
+        .session
+        .session_store
+        .subagent_entries("call-1")
+        .iter()
+        .filter(|e| matches!(e, crate::session::SessionEntry::Message { .. }))
+        .count();
+    assert!(subagent_msgs < 4, "the cut must remove transcript messages: {subagent_msgs}");
+
+    // The child was restarted with the same step budget: the active
+    // subagent's cancel channel was replaced (the old one is dropped) and a
+    // system message was shown.
+    assert!(app.subagent.active.is_some(), "active subagent must survive");
+    assert!(
+        app.chat
+            .chat_messages
+            .iter()
+            .any(|m| matches!(m, crate::tui::ChatMessage::System(s) if s.content.contains("compacted"))),
+        "compaction system message must be shown"
+    );
+
+    // The main context is untouched (subagent entries are display-only).
+    let context = app.session.session_store.build_context();
+    assert_eq!(context.len(), 1, "main context keeps only the main task");
+}

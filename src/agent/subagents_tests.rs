@@ -47,6 +47,18 @@ fn toolsets_match_design() {
 }
 
 #[test]
+fn research_prompt_covers_design_sources() {
+    let research = find_subagent("research").unwrap();
+    let prompt = research.system_prompt.to_lowercase();
+    // The design's language-agnostic sources: registry caches and
+    // decompilation of binary artifacts, plus the read-only constraint.
+    assert!(prompt.contains("registry"), "must mention package registry caches");
+    assert!(prompt.contains("decompil"), "must mention decompiling binaries");
+    assert!(prompt.contains("read-only"), "must state the read-only constraint");
+    assert!(prompt.contains("version"), "must pin claims to versions");
+}
+
+#[test]
 fn depth_limit_agent_absent_from_all_toolsets() {
     // A subagent structurally cannot spawn a subagent.
     for s in BUILT_IN_SUBAGENTS {

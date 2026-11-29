@@ -206,3 +206,43 @@ fn embedded_skill_names() {
     assert!(names.contains(&"implement"));
     assert!(names.contains(&"commit"));
 }
+
+// R-7: the implement skill's Review Gate delegates to the `agent` tool with
+// the no-previous-findings rule, and the decision matrix routes research to
+// the `agent` tool's `research` subagent.
+#[test]
+fn implement_review_gate_delegates_to_agent_tool() {
+    let implement = embedded_skills()
+        .into_iter()
+        .find(|s| s.name == "implement")
+        .expect("implement skill");
+    let body = implement.body().expect("implement must have a body");
+
+    // Review Gate step 2: the `agent` tool with the `review` subagent.
+    let gate = body
+        .split("## Review Gate")
+        .nth(1)
+        .and_then(|rest| rest.split("## The 3-Strike Error Protocol").next())
+        .expect("Review Gate section");
+    assert!(gate.contains("`agent` tool"), "gate must use the agent tool");
+    assert!(gate.contains("`agent: review`"), "gate must name the review subagent");
+    assert!(
+        gate.contains("previous pass's findings"),
+        "gate must carry the no-previous-findings rule"
+    );
+
+    // Read vs Write Decision Matrix: the research row routes to `research`.
+    let matrix = body
+        .split("## Read vs Write Decision Matrix")
+        .nth(1)
+        .and_then(|rest| rest.split("## The 5-Question Reboot Test").next())
+        .expect("decision matrix section");
+    assert!(
+        matrix.contains("`research` subagent"),
+        "matrix must route research to the research subagent"
+    );
+    assert!(
+        matrix.contains("findings.md"),
+        "matrix research row must persist the answer to findings.md"
+    );
+}
