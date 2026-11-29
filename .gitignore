@@ -1,5 +1,7 @@
 target/
 target-container/
+.hook_state
+*.jsonl
 .respondami/sessions/
 .respondami/logs/
 .planning/

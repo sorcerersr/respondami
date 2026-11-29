@@ -166,8 +166,8 @@ Applies to the Acceptance phase. No design spec linked: mark Acceptance complete
 Applies to the Review phase of code tasks in a git repo. Non-git repo: mark Review complete with a note in `progress.md`; Delivery skips the commit.
 
 1. When the last implementation phase is complete, run `git add -A` and mark the Review phase `in_progress`.
-2. Invoke the `review` skill on the staged changes.
-3. Read the summary table of the report it wrote.
+2. Call the `agent` tool with `agent: review` and a task of the form "Review the staged changes" (the review skill's staged scope). **Do not include any previous pass's findings in the task** — each pass must be an independent review.
+3. Read the summary table of the report the subagent wrote (its result carries the report path).
 4. 0 Critical/High/Medium → mark Review `complete`, proceed to Delivery.
 5. ≥1 C/H/M → append a Fix phase after Review: one checkbox per finding, each citing the finding id (C-1, H-2, M-3). Mark it `in_progress`. Completion: every finding fixed and changes re-staged (`git add -A`).
 6. Fix phase complete → back to step 2 (a fresh report is written).
@@ -208,6 +208,7 @@ AFTER 3 FAILURES: Escalate to User
 | Starting new phase    | Read plan/findings      | Re-orient if context stale    |
 | Error occurred        | Read relevant file      | Need current state to fix     |
 | Resuming after gap    | Read all planning files | Recover state                 |
+| Third-party API verification | `research` subagent, then write the answer to `findings.md` | The research churn stays out of this context; the answer is persisted per the 2-Action Rule |
 
 ## The 5-Question Reboot Test
 
