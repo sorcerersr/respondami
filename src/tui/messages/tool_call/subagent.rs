@@ -92,7 +92,7 @@ impl NestedToolCall {
 /// A subagent card: pinned status bar + nested transcript body.
 #[derive(Debug, Clone)]
 pub struct SubagentToolCall {
-    /// Subagent name (`explore`, `review`, `test-runner`).
+    /// Subagent name (`review`, `research`).
     pub name: String,
     /// The task the subagent was given.
     pub task: String,

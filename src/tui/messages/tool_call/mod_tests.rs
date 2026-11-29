@@ -500,8 +500,8 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
     /// A new subagent card starts in the Running state, expanded, with 0% context.
     #[test]
     fn subagent_new_running() {
-        let card = SubagentToolCall::new("explore", "Find the auth module", 128000);
-        assert_eq!(card.name, "explore");
+        let card = SubagentToolCall::new("research", "Find the auth module", 128000);
+        assert_eq!(card.name, "research");
         assert_eq!(card.task, "Find the auth module");
         assert_eq!(card.status, SubagentStatus::Running);
         assert!(card.expanded);
@@ -513,7 +513,7 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
     /// The context percentage is computed from `prompt_tokens` / `context_window`.
     #[test]
     fn subagent_percent() {
-        let mut card = SubagentToolCall::new("explore", "task", 1000);
+        let mut card = SubagentToolCall::new("research", "task", 1000);
         card.prompt_tokens = 250;
         assert_eq!(card.percent(), 25);
         card.prompt_tokens = 1000;
@@ -525,7 +525,7 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
     /// A zero context window yields 0% (no division by zero).
     #[test]
     fn subagent_percent_zero_window() {
-        let mut card = SubagentToolCall::new("explore", "task", 0);
+        let mut card = SubagentToolCall::new("research", "task", 0);
         card.prompt_tokens = 500;
         assert_eq!(card.percent(), 0);
     }
@@ -533,9 +533,9 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
     /// The header text includes the name, status, and context window.
     #[test]
     fn subagent_header_text_running() {
-        let card = SubagentToolCall::new("explore", "task", 128000);
+        let card = SubagentToolCall::new("research", "task", 128000);
         let header = card.header_text();
-        assert!(header.contains("agent · explore"));
+        assert!(header.contains("agent · research"));
         assert!(header.contains("running"));
         assert!(header.contains("128.0k"));
     }
@@ -543,7 +543,7 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
     /// The header text includes the step-limit note when set.
     #[test]
     fn subagent_header_text_step_limited() {
-        let mut card = SubagentToolCall::new("test-runner", "task", 128000);
+        let mut card = SubagentToolCall::new("review", "task", 128000);
         card.step_limited = true;
         let header = card.header_text();
         assert!(header.contains("step limit"));
@@ -553,7 +553,7 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
     #[test]
     fn subagent_header_color() {
         let theme = Theme::gh_dark();
-        let mut card = SubagentToolCall::new("explore", "task", 1000);
+        let mut card = SubagentToolCall::new("research", "task", 1000);
         assert_eq!(card.header_color(&theme), theme.purple);
         card.status = SubagentStatus::Error;
         assert_eq!(card.header_color(&theme), theme.red);
@@ -565,7 +565,7 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
     #[test]
     fn subagent_content_lines() {
         let theme = Theme::gh_dark();
-        let mut card = SubagentToolCall::new("explore", "Find auth", 1000);
+        let mut card = SubagentToolCall::new("research", "Find auth", 1000);
         card.nested_tool_calls.push(NestedToolCall::from_args(
             "bash",
             &serde_json::json!({"command": "rg auth"}),
@@ -580,7 +580,7 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
     #[test]
     fn subagent_collapsed_lines() {
         let theme = Theme::gh_dark();
-        let mut card = SubagentToolCall::new("explore", "task", 1000);
+        let mut card = SubagentToolCall::new("research", "task", 1000);
         // Running, no result: placeholder
         let lines = card.collapsed_lines(&theme);
         assert_eq!(lines.len(), 1);
@@ -595,7 +595,7 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
     #[test]
     fn subagent_height() {
         let theme = Theme::gh_dark();
-        let card = SubagentToolCall::new("explore", "task", 1000);
+        let card = SubagentToolCall::new("research", "task", 1000);
         let msg = ToolCallMessage {
             variant: ToolCallVariant::Subagent(card),
         };
@@ -607,7 +607,7 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
     #[test]
     fn subagent_height_collapsed() {
         let theme = Theme::gh_dark();
-        let mut card = SubagentToolCall::new("explore", "task", 1000);
+        let mut card = SubagentToolCall::new("research", "task", 1000);
         card.expanded = false;
         card.status = SubagentStatus::Done;
         card.result = Some("done".to_string());

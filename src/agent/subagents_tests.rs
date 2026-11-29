@@ -26,7 +26,7 @@ use crate::tui::AgentEvent;
 #[test]
 fn built_ins_have_expected_names() {
     let names: Vec<&str> = BUILT_IN_SUBAGENTS.iter().map(|s| s.name).collect();
-    assert_eq!(names, vec!["explore", "review", "test-runner"]);
+    assert_eq!(names, vec!["review", "research"]);
 }
 
 #[test]
@@ -40,12 +40,10 @@ fn built_ins_have_non_empty_prompts_and_toolsets() {
 
 #[test]
 fn toolsets_match_design() {
-    let explore = find_subagent("explore").unwrap();
-    assert_eq!(explore.toolset, ["read", "bash"]);
+    let research = find_subagent("research").unwrap();
+    assert_eq!(research.toolset, ["read", "bash"]);
     let review = find_subagent("review").unwrap();
     assert_eq!(review.toolset, ["read", "bash", "write", "edit", "activate_skill"]);
-    let test_runner = find_subagent("test-runner").unwrap();
-    assert_eq!(test_runner.toolset, ["read", "bash"]);
 }
 
 #[test]
@@ -73,8 +71,8 @@ fn find_subagent_unknown_returns_none() {
 #[test]
 fn filtered_registry_contains_only_allowed_tools() {
     let full = ToolRegistry::new();
-    let explore = find_subagent("explore").unwrap();
-    let reg = build_filtered_registry(&full, explore);
+    let research = find_subagent("research").unwrap();
+    let reg = build_filtered_registry(&full, research);
     let names: Vec<&str> = reg.definitions.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(names, vec!["read", "bash"]);
     assert!(reg.tools.contains_key("read"));
@@ -117,9 +115,8 @@ fn filtered_registry_skips_unknown_tool_names() {
 fn agent_tool_definition_shape() {
     let (name, description, schema) = AgentTool.definition();
     assert_eq!(name, "agent");
-    assert!(description.contains("explore"));
     assert!(description.contains("review"));
-    assert!(description.contains("test-runner"));
+    assert!(description.contains("research"));
 
     let required: Vec<String> = schema["required"]
         .as_array()
@@ -135,7 +132,7 @@ fn agent_tool_definition_shape() {
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    assert_eq!(enum_values, vec!["explore", "review", "test-runner"]);
+    assert_eq!(enum_values, vec!["review", "research"]);
 }
 
 #[tokio::test]
@@ -383,7 +380,7 @@ async fn agent_tool_unknown_agent_returns_error_result() {
             AgentEvent::SaveToolResult { result, .. } => {
                 saw_tool_result = true;
                 assert!(result.contains("unknown agent 'nope'"));
-                assert!(result.contains("explore"));
+                assert!(result.contains("research"));
             }
             AgentEvent::ToolCallStart { .. } | AgentEvent::ToolCallDone { .. } => {
                 panic!("no card events for an invalid agent call")
@@ -402,7 +399,7 @@ async fn agent_tool_unknown_agent_returns_error_result() {
 async fn agent_tool_empty_task_returns_error_result() {
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
     let config = Config::default();
-    let tc = agent_tool_call("explore", "   ");
+    let tc = agent_tool_call("research", "   ");
     let mut context = Vec::new();
     let mut digests = Vec::new();
     let mut locals = ctx_locals();
@@ -436,7 +433,7 @@ async fn agent_tool_empty_task_returns_error_result() {
 async fn subagent_end_to_end_tool_call_then_answer() {
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
     let config = Config::default();
-    let tc = agent_tool_call("explore", "run the command");
+    let tc = agent_tool_call("research", "run the command");
     let mut context = Vec::new();
     let mut digests = Vec::new();
     let mut locals = ctx_locals();
@@ -526,9 +523,9 @@ async fn subagent_step_limit_returns_partial_answer() {
         "bash",
         r#"{"command":"echo spin"}"#,
     )]);
-    let explore = find_subagent("explore").unwrap();
+    let research = find_subagent("research").unwrap();
     let handle = spawn_subagent(
-        explore,
+        research,
         "loop forever",
         config.clone(),
         PathBuf::from("."),
@@ -581,7 +578,7 @@ async fn subagent_step_limit_returns_partial_answer() {
 async fn subagent_cancel_during_tool_reports_cancelled() {
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
     let config = Config::default();
-    let explore = find_subagent("explore").unwrap();
+    let research = find_subagent("research").unwrap();
 
     // Child runs a slow bash command; the cancel lands mid-tool.
     let child = provider(vec![tool_call_chunks(
@@ -590,7 +587,7 @@ async fn subagent_cancel_during_tool_reports_cancelled() {
         r#"{"command":"sleep 30"}"#,
     )]);
     let handle = spawn_subagent(
-        explore,
+        research,
         "sleep",
         config,
         PathBuf::from("."),
@@ -632,7 +629,7 @@ async fn subagent_cancel_during_tool_reports_cancelled() {
 async fn subagent_without_text_reports_empty() {
     let (tx, _rx) = mpsc::channel::<AgentEvent>(256);
     let config = Config::default();
-    let explore = find_subagent("explore").unwrap();
+    let research = find_subagent("research").unwrap();
 
     // Child answers with only a thinking block: no text blocks.
     let child = provider(vec![vec![
@@ -641,7 +638,7 @@ async fn subagent_without_text_reports_empty() {
         ChatChunk::Thinking(false),
     ]]);
     let handle = spawn_subagent(
-        explore,
+        research,
         "think only",
         config,
         PathBuf::from("."),
@@ -674,9 +671,9 @@ async fn subagent_without_text_reports_empty() {
 #[tokio::test]
 async fn spawn_wraps_child_events_and_reports_failure() {
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
-    let explore = find_subagent("explore").unwrap();
+    let research = find_subagent("research").unwrap();
     let handle = spawn_subagent(
-        explore,
+        research,
         "do nothing",
         fast_fail_config(),
         PathBuf::from("."),
@@ -729,9 +726,9 @@ async fn spawn_wraps_child_events_and_reports_failure() {
 #[tokio::test]
 async fn spawn_cancel_before_start_reports_cancelled() {
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
-    let explore = find_subagent("explore").unwrap();
+    let research = find_subagent("research").unwrap();
     let handle = spawn_subagent(
-        explore,
+        research,
         "do nothing",
         fast_fail_config(),
         PathBuf::from("."),
@@ -772,11 +769,11 @@ async fn spawn_cancel_before_start_reports_cancelled() {
 async fn spawn_cancel_channel_is_independent_of_parent() {
     // The child gets its own cancel channel; the parent's is untouched.
     let (tx, _rx) = mpsc::channel::<AgentEvent>(256);
-    let explore = find_subagent("explore").unwrap();
+    let research = find_subagent("research").unwrap();
     let (parent_cancel, _parent_rx) = watch::channel(false);
     let _ = parent_cancel; // parent channel is the TUI's, not the child's
     let handle = spawn_subagent(
-        explore,
+        research,
         "do nothing",
         fast_fail_config(),
         PathBuf::from("."),

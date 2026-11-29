@@ -1,9 +1,9 @@
 //! Subagent definitions and the `agent` tool.
 //!
-//! Three built-in subagents (`explore`, `review`, `test-runner`) are defined
-//! as data: name, description, toolset, system prompt. The `agent` tool is
-//! registered in the main `ToolRegistry` (so the LLM sees it) but intercepted
-//! in `execute_tool_call` — the handler itself is never executed.
+//! Two built-in subagents (`review`, `research`) are defined as data: name,
+//! description, toolset, system prompt. The `agent` tool is registered in the
+//! main `ToolRegistry` (so the LLM sees it) but intercepted in
+//! `execute_tool_call` — the handler itself is never executed.
 //!
 //! A subagent is a second invocation of `run_agent_with_snapshot` on its own
 //! tokio task with a filtered toolset and a fresh cancel channel. Its events
@@ -55,18 +55,8 @@ pub struct Subagent {
     pub system_prompt: &'static str,
 }
 
-/// The three built-in subagents.
+/// The two built-in subagents.
 pub const BUILT_IN_SUBAGENTS: &[Subagent] = &[
-    Subagent {
-        name: "explore",
-        description: "Read-only codebase search and explanation",
-        toolset: &["read", "bash"],
-        system_prompt: "You are a codebase exploration agent. Read files and run \
-                        read-only shell commands (`ls`, `rg`, `find`, `git log`/`show`). \
-                        Never modify files. Investigate thoroughly, then return a concise, \
-                        structured answer citing file paths and line numbers; if large, \
-                        summarize and point to the key files.",
-    },
     Subagent {
         name: "review",
         description: "Systematic code review; writes a report to docs/reviews/",
@@ -78,13 +68,22 @@ pub const BUILT_IN_SUBAGENTS: &[Subagent] = &[
                         top issues) and the report path.",
     },
     Subagent {
-        name: "test-runner",
-        description: "Runs the test suite and reports results",
+        name: "research",
+        description: "Third-party API verification and codebase how/where questions",
         toolset: &["read", "bash"],
-        system_prompt: "You are a test runner agent. Discover the test command from the \
-                        manifest/build files, run the suite, read the output. Return \
-                        pass/fail counts and, per failure, the test name, file, and a \
-                        one-line cause. Never modify files.",
+        system_prompt: "You are a dependency-research agent. Verify third-party API \
+                        questions by reading the actual source: package registry caches and \
+                        local repos (e.g. the cargo registry `src` cache, the Maven `.m2` \
+                        repository, the npm cache), and inspecting or decompiling binary \
+                        artifacts (jars, class files) when source is unavailable. Pin every \
+                        claim to the exact version in the project's manifest/lockfile. Also \
+                        answer codebase how/where questions by reading files and running \
+                        read-only shell commands (`ls`, `rg`, `find`, `git log`/`show`). \
+                        Never modify files. Return a concise, structured answer: the API \
+                        signatures or behavior found, the version and source location they \
+                        were verified against, and any caveat (version drift, deprecation, \
+                        platform differences). If the artifact is not in the local cache, \
+                        say so and state what you checked.",
     },
 ];
 
@@ -142,17 +141,17 @@ impl ToolDefinition for AgentTool {
         (
             "agent".to_string(),
             "Delegate a focused task to a subagent that runs in an isolated context and \
-             streams its work live into the conversation. `explore` — read-only codebase \
-             search/explanation. `review` — systematic code review via the review skill; \
-             writes a report to `docs/reviews/`. `test-runner` — runs the test suite and \
-             reports results. The subagent has no context beyond `task`."
+             streams its work live into the conversation. `review` — systematic code review \
+             via the review skill; writes a report to `docs/reviews/`. `research` — \
+             third-party API verification (registry caches, decompilation) and codebase \
+             how/where questions; read-only. The subagent has no context beyond `task`."
                 .to_string(),
             json!({
                 "type": "object",
                 "properties": {
                     "agent": {
                         "type": "string",
-                        "enum": ["explore", "review", "test-runner"],
+                        "enum": ["review", "research"],
                         "description": "Which built-in subagent to run"
                     },
                     "task": {

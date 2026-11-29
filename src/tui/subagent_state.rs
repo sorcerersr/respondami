@@ -14,7 +14,7 @@ use tokio::sync::watch;
 pub struct ActiveSubagent {
     /// The subagent's id (the parent `agent` tool call's `tool_call_id`).
     pub id: String,
-    /// The subagent's name (`explore`, `review`, `test-runner`).
+    /// The subagent's name (`review`, `research`).
     pub name: String,
     /// The card's index in `chat.chat_messages`.
     pub card_index: usize,
