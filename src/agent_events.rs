@@ -259,6 +259,7 @@ pub async fn process_agent_events(
                         card.result = Some(result.clone());
                         card.expanded = false; // collapse by default when done
                     }
+                    app.invalidate_subagent_card();
                     app.subagent.clear();
                     app.maybe_auto_scroll();
                     return;
@@ -430,6 +431,7 @@ pub async fn process_agent_events(
                                 card.prompt_tokens = u.prompt_tokens;
                             }
                         }
+                        app.invalidate_subagent_card();
                     }
                     AgentEvent::SaveToolResult {
                         tool_call_id,
@@ -461,11 +463,13 @@ pub async fn process_agent_events(
                             call.pending = false;
                             call.has_error = result.starts_with("Error");
                         }
+                        app.invalidate_subagent_card();
                     }
                     AgentEvent::Token(text) => {
                         if let Some(card) = app.subagent_card_mut() {
                             card.text.push_str(&text);
                         }
+                        app.invalidate_subagent_card();
                         app.maybe_auto_scroll();
                     }
                     AgentEvent::Reasoning(text) => {
@@ -481,6 +485,7 @@ pub async fn process_agent_events(
                         if let Some(card) = app.subagent_card_mut() {
                             card.nested_tool_calls.push(NestedToolCall::from_args(&tool_name, &tool_args));
                         }
+                        app.invalidate_subagent_card();
                         app.maybe_auto_scroll();
                     }
                     AgentEvent::ToolOutput(text) => {
@@ -496,17 +501,20 @@ pub async fn process_agent_events(
                                 call.target = line;
                             }
                         }
+                        app.invalidate_subagent_card();
                         app.maybe_auto_scroll();
                     }
                     AgentEvent::Usage(usage) => {
                         if let Some(card) = app.subagent_card_mut() {
                             card.prompt_tokens = usage.prompt_tokens;
                         }
+                        app.invalidate_subagent_card();
                     }
                     AgentEvent::StepLimitReached => {
                         if let Some(card) = app.subagent_card_mut() {
                             card.step_limited = true;
                         }
+                        app.invalidate_subagent_card();
                     }
                     AgentEvent::NeedsCompaction {
                         total_tokens,
@@ -546,6 +554,7 @@ pub async fn process_agent_events(
                             if let Some(card) = app.subagent_card_mut() {
                                 card.result = Some("Compacting subagent context...".to_string());
                             }
+                            app.invalidate_subagent_card();
                         }
                         continue;
                     }
@@ -929,6 +938,7 @@ pub(crate) async fn handle_subagent_needs_compaction(
                 "Subagent compaction blocked by hook: {compaction_blocked_error}"
             ));
         }
+        app.invalidate_subagent_card();
         app.subagent.clear();
         return None;
     }
@@ -955,6 +965,7 @@ pub(crate) async fn handle_subagent_needs_compaction(
                     "Subagent compaction failed: Failed to build provider: {e}"
                 ));
             }
+            app.invalidate_subagent_card();
             app.subagent.clear();
             return None;
         }

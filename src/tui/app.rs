@@ -515,6 +515,19 @@ impl App {
         }
     }
 
+    /// Invalidate the active subagent card's cached height.
+    ///
+    /// The card is mutated in place by the subagent event paths (nested tool
+    /// rows, streamed text, context %). The `HeightCache` only recomputes
+    /// stale entries, so every such mutation must mark the card's entry
+    /// stale or the card's height stays frozen at its initial value and the
+    /// newest work renders below the fold (the live view never grows).
+    pub fn invalidate_subagent_card(&mut self) {
+        if let Some(idx) = self.subagent.active.as_ref().map(|a| a.card_index) {
+            self.chat.heights.invalidate(idx);
+        }
+    }
+
     /// Add a compaction message.
     pub fn add_compaction_message(&mut self, tokens_saved: u32, message_count: u32) {
         self.chat
