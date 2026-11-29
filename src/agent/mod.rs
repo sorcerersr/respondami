@@ -1231,7 +1231,7 @@ async fn spawn_and_await_subagent(
     // then complete (or about to be) — await for clean teardown.
     let _ = handle.task.await;
 
-    let (result, has_error) = match outcome {
+    let (result, has_error, cancelled) = match outcome {
         SubagentOutcome::Completed { text, step_limited } => {
             let base = if text.trim().is_empty() {
                 "Subagent returned no output.".to_string()
@@ -1245,26 +1245,29 @@ async fn spawn_and_await_subagent(
             } else {
                 base
             };
-            (result, false)
+            (result, false, false)
         }
         SubagentOutcome::Cancelled => (
             "Subagent cancelled by user.".to_string(),
             false,
+            true,
         ),
         SubagentOutcome::Failed { error } => (
             format!("Subagent failed: {error}"),
             true,
+            false,
         ),
     };
 
-    // Signal TUI: tool call finished (finalizes the subagent card).
+    // Signal TUI: tool call finished (finalizes the subagent card). `cancelled`
+    // is true only for a user Esc, so the card shows `Cancelled` (not `Done`).
     let _ = ctx
         .tx
         .send(AgentEvent::ToolCallDone {
             tool_call_id: tc.id.clone(),
             result: result.clone(),
             has_error,
-            cancelled: false,
+            cancelled,
             rtk_original: None,
         })
         .await;
