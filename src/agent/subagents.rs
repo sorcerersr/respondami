@@ -39,8 +39,11 @@ use super::run_agent_with_snapshot;
 use super::run_agent_with_snapshot_with_provider;
 
 /// Maximum steps (provider requests) a subagent may take before it is
-/// ended with its partial answer.
-pub const SUBAGENT_MAX_STEPS: u32 = 25;
+/// ended with its partial answer. Sized for the heaviest built-in workload:
+/// a five-file staged review is ~25 steps (`activate_skill`, Pass 0 probes,
+/// Pass 1-2 file reads, Pass 4 guideline loads) plus report writes; 50
+/// leaves headroom for larger changesets without capping a full pass.
+pub const SUBAGENT_MAX_STEPS: u32 = 50;
 
 /// A built-in subagent definition.
 #[derive(Debug, Clone, Copy)]

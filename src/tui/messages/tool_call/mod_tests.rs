@@ -576,6 +576,36 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         assert_eq!(lines.len(), 5);
     }
 
+    /// The live view follows the tail: when the transcript outgrows the body
+    /// budget, the task header stays and the newest lines are shown (oldest
+    /// scroll out of the top with a marker).
+    #[test]
+    fn subagent_content_lines_bottom_follows() {
+        let theme = Theme::gh_dark();
+        let mut card = SubagentToolCall::new("review", "Review the staged changes", 1000);
+        // 15 nested rows + 5 text lines = 21 body lines; the budget is
+        // MAX_CONTENT_LINES - 2 (task + blank) = 8.
+        for i in 0..15 {
+            card.nested_tool_calls.push(NestedToolCall::from_args(
+                "read",
+                &serde_json::json!({"path": format!("src/f{i}.rs")}),
+            ));
+        }
+        card.text = (1..=5).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+
+        let lines = card.content_lines(&theme);
+        // Task + blank + marker + 8 newest body lines = 11 total.
+        assert_eq!(lines.len(), 11);
+        // The task header survives.
+        assert!(lines[0].to_string().contains("Review the staged changes"));
+        // The marker reports how many lines scrolled out (21 - 8 = 13).
+        assert!(lines[2].to_string().contains("13 lines above"));
+        // The newest lines are visible (the last text line is the final line).
+        assert!(lines.last().unwrap().to_string().contains("line 5"));
+        // An early line scrolled out of the top.
+        assert!(!lines.iter().any(|l| l.to_string().contains("src/f0.rs")));
+    }
+
     /// The collapsed lines show the result (or a placeholder when running).
     #[test]
     fn subagent_collapsed_lines() {

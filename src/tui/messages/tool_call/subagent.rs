@@ -179,19 +179,29 @@ impl SubagentToolCall {
         self.expanded
     }
 
-    /// The content lines of the transcript body (task, nested rows, text).
+    /// The content lines of the transcript body (task header, then the
+    /// newest nested rows + streamed text). The live view follows the tail:
+    /// the task stays as a header, and when the transcript outgrows the
+    /// body the oldest lines scroll out of the top so the newest work is
+    /// always visible (a fixed top window would freeze on the task's first
+    /// lines while the subagent works below the fold).
     #[must_use]
     pub fn content_lines(&self, theme: &Theme) -> Vec<Line<'static>> {
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        // Task line (dimmed, indented)
-        for line in self.task.lines() {
-            lines.push(Line::from(Span::styled(
-                format!("  {line}"),
-                theme.text_dim_style(),
-            )));
-        }
-        lines.push(Line::from(""));
-        // Nested tool-call rows
+        // Task header (dimmed, indented) — always kept.
+        let header_lines: Vec<Line<'static>> = self
+            .task
+            .lines()
+            .map(|line| {
+                Line::from(Span::styled(
+                    format!("  {line}"),
+                    theme.text_dim_style(),
+                ))
+            })
+            .chain(std::iter::once(Line::from("")))
+            .collect();
+
+        // Transcript: nested tool-call rows, then the streamed text.
+        let mut body: Vec<Line<'static>> = Vec::new();
         for call in &self.nested_tool_calls {
             let marker = if call.pending {
                 "⋯"
@@ -222,35 +232,30 @@ impl SubagentToolCall {
             let pad = 52usize.saturating_sub(used);
             spans.push(Span::styled(" ".repeat(pad), Style::default()));
             spans.push(Span::styled(marker.to_string(), marker_style));
-            lines.push(Line::from(spans));
+            body.push(Line::from(spans));
         }
         if !self.nested_tool_calls.is_empty() {
-            lines.push(Line::from(""));
+            body.push(Line::from(""));
         }
-        // Streamed text (tail-truncated when the body overflows)
-        let text_lines: Vec<String> = self.text.lines().map(std::string::ToString::to_string).collect();
-        if !text_lines.is_empty() {
-            let total = text_lines.len();
-            if total > MAX_CONTENT_LINES {
-                let above = total - MAX_CONTENT_LINES;
-                lines.push(Line::from(Span::styled(
-                    format!("  ... ({above} lines above)"),
-                    theme.tool_truncated_style(),
-                )));
-                for line in &text_lines[total - MAX_CONTENT_LINES..] {
-                    lines.push(Line::from(Span::styled(
-                        format!("  {line}"),
-                        theme.tool_content_style(),
-                    )));
-                }
-            } else {
-                for line in &text_lines {
-                    lines.push(Line::from(Span::styled(
-                        format!("  {line}"),
-                        theme.tool_content_style(),
-                    )));
-                }
-            }
+        for line in self.text.lines() {
+            body.push(Line::from(Span::styled(
+                format!("  {line}"),
+                theme.tool_content_style(),
+            )));
+        }
+
+        // Bottom-follow: keep the task header, then the newest body lines.
+        let budget = MAX_CONTENT_LINES.saturating_sub(header_lines.len());
+        let mut lines = header_lines;
+        if body.len() > budget {
+            let above = body.len() - budget;
+            lines.push(Line::from(Span::styled(
+                format!("  ... ({above} lines above)"),
+                theme.tool_truncated_style(),
+            )));
+            lines.extend(body[body.len() - budget..].to_vec());
+        } else {
+            lines.extend(body);
         }
         lines
     }
