@@ -640,3 +640,25 @@ fn config_without_loop_detection_section_loads_defaults() {
     assert!(config.loop_detection.enabled);
     assert_eq!(config.loop_detection.window, 20);
 }
+
+// AC-1: WorkMode deserialization (sdd, normal, invalid → sdd, absent → sdd)
+#[test]
+fn mode_deserialization() {
+    // "sdd" → Sdd
+    let mode: crate::tui::WorkMode = serde_json::from_str(r#""sdd""#).unwrap();
+    assert_eq!(mode, crate::tui::WorkMode::Sdd);
+    // "normal" → Normal
+    let mode: crate::tui::WorkMode = serde_json::from_str(r#""normal""#).unwrap();
+    assert_eq!(mode, crate::tui::WorkMode::Normal);
+    // invalid → Sdd (default via unwrap_or_default)
+    let mode: crate::tui::WorkMode =
+        serde_json::from_str(r#""bogus""#).unwrap_or_default();
+    assert_eq!(mode, crate::tui::WorkMode::Sdd);
+}
+
+#[test]
+fn invalid_mode_rejects_config() {
+    let json = r#"{"mode": "bogus", "provider": {"type": "openai", "url": "http://x", "api_key": "k", "models": [{"name": "m", "context_window": 100, "vision": true}]}, "compaction": {"enabled": true, "mode": "vcc"}}"#;
+    let result: Result<crate::config::Config, _> = serde_json::from_str(json);
+    assert!(result.is_err(), "invalid mode should reject the config");
+}

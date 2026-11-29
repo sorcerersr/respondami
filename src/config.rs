@@ -11,7 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::provider::{LlamaCppSettings, OpenAISettings, ProviderSettings};
-use crate::tui::{HookDisplay, ThinkingDisplay};
+use crate::tui::{HookDisplay, ThinkingDisplay, WorkMode};
 
 /// Per-model configuration: the model name plus its context window and
 /// vision support. A provider can expose many models; each carries its own
@@ -517,6 +517,10 @@ impl Default for LoopDetectionConfig {
 /// Full application configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
+    /// Work mode: `sdd` (workflow default) or `normal` (free-form).
+    /// Defaults to `sdd` when absent; an invalid value is a config error.
+    #[serde(default = "default_work_mode")]
+    pub mode: WorkMode,
     pub provider: ProviderConfig,
     pub compaction: CompactionConfig,
     #[serde(default)]
@@ -531,6 +535,10 @@ pub struct Config {
 
 fn default_compaction_enabled() -> bool {
     true
+}
+
+fn default_work_mode() -> WorkMode {
+    WorkMode::Sdd
 }
 
 fn default_compaction_mode() -> CompactionMode {
@@ -556,6 +564,7 @@ fn default_keep_recent_tokens() -> u32 {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            mode: default_work_mode(),
             provider: ProviderConfig {
                 settings: ProviderSettings::OpenAI(OpenAISettings {
                     url: "http://localhost:8080".to_string(),
@@ -632,6 +641,7 @@ impl Config {
         let needs_migration = raw.get("ui").is_none()
             || raw.get("rtk").is_none()
             || raw.get("loop_detection").is_none()
+            || raw.get("mode").is_none()
             || raw.get("provider").and_then(|p| p.get("models")).is_none()
             || raw
                 .get("provider")

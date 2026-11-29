@@ -296,7 +296,11 @@ fn load_skills_no_collision() {
     .unwrap();
 
     let (skills, diagnostics) = load_skills(config_dir.path(), cwd.path());
-    assert_eq!(skills.len(), 2);
+    // 2 created + 4 embedded workflow skills (refine, implement, review, commit).
+    assert_eq!(skills.len(), 6);
+    let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
+    assert!(names.contains(&"global-only"));
+    assert!(names.contains(&"project-only"));
     let collisions: Vec<&SkillDiagnostic> = diagnostics
         .iter()
         .filter(|d| d.level == DiagnosticLevel::Collision)
@@ -324,6 +328,7 @@ fn format_skills_for_prompt_single() {
         file_path: PathBuf::from("/home/user/.config/respondami/skills/pdf/SKILL.md"),
         base_dir: PathBuf::from("/home/user/.config/respondami/skills/pdf"),
         source: SkillSource::Global,
+        embedded_body: None,
     }];
 
     let xml = format_skills_for_prompt(&skills);
@@ -344,6 +349,7 @@ fn format_skills_for_prompt_escapes_xml() {
         file_path: PathBuf::from("/skills/test/SKILL.md"),
         base_dir: PathBuf::from("/skills/test"),
         source: SkillSource::Global,
+        embedded_body: None,
     }];
 
     let xml = format_skills_for_prompt(&skills);

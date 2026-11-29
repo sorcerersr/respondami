@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::hooks::{HookEvent, HookRegistry};
+use crate::hooks::{HookEvent, HookKind, HookRegistry};
 use crate::skills::{Skill, SkillHook, SkillSource};
 
 fn make_skill() -> Skill {
@@ -25,16 +25,23 @@ fn make_skill() -> Skill {
                 event: HookEvent::PreToolUse,
                 command: "echo pre".to_string(),
                 matcher: Some("Read|Write|Edit|Bash".to_string()),
+                kind: HookKind::Command,
+                native_fn: None,
+                native_args: Vec::new(),
             },
             SkillHook {
                 event: HookEvent::PostToolUse,
                 command: "echo post".to_string(),
                 matcher: Some("Write|Edit".to_string()),
+                kind: HookKind::Command,
+                native_fn: None,
+                native_args: Vec::new(),
             },
         ],
         file_path: PathBuf::from("/test/SKILL.md"),
         base_dir: PathBuf::from("/test"),
         source: SkillSource::Global,
+        embedded_body: None,
     }
 }
 

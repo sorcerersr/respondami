@@ -1,0 +1,166 @@
+//! Tests for `check_complete` / `parse_status_counts` / `status_summary`.
+//!
+//! Covers the `**Status:**` counting, the inline `[status]` fallback,
+//! `stoppable()` rules, and the no-plan zero case.
+
+use tempfile::TempDir;
+
+use crate::planning::check::{check_complete, parse_status_counts, status_summary, StatusCounts};
+use crate::planning::state::{planning_root, ResolvedPlan, PLAN_FILE};
+
+// ---- parse_status_counts: **Status:** lines ----
+
+#[test]
+fn parse_counts_status_lines() {
+    let content = "\
+### Phase 1: A
+- [x] done
+- **Status:** complete
+
+### Phase 2: B
+- [ ] todo
+- **Status:** in_progress
+
+### Phase 3: C
+- [ ] todo
+- **Status:** pending
+
+### Phase 4: D
+- [ ] todo
+- **Status:** blocked
+";
+    let counts = parse_status_counts(content);
+    assert_eq!(counts.total, 4);
+    assert_eq!(counts.complete, 1);
+    assert_eq!(counts.in_progress, 1);
+    assert_eq!(counts.pending, 1);
+    assert_eq!(counts.blocked, 1);
+}
+
+#[test]
+fn parse_counts_no_phases_is_zero() {
+    let counts = parse_status_counts("no phases here");
+    assert_eq!(counts, StatusCounts::default());
+}
+
+// ---- parse_status_counts: inline fallback ----
+
+#[test]
+fn parse_counts_inline_fallback() {
+    // No `**Status:**` lines → fall back to inline `[status]` markers.
+    let content = "\
+### Phase 1: A [complete]
+### Phase 2: B [in_progress]
+";
+    let counts = parse_status_counts(content);
+    assert_eq!(counts.total, 2);
+    assert_eq!(counts.complete, 1);
+    assert_eq!(counts.in_progress, 1);
+}
+
+#[test]
+fn parse_counts_status_lines_win_over_inline() {
+    // `**Status:**` lines present → no inline fallback.
+    let content = "\
+### Phase 1: A [complete]
+- **Status:** in_progress
+";
+    let counts = parse_status_counts(content);
+    assert_eq!(counts.total, 1);
+    assert_eq!(counts.complete, 0);
+    assert_eq!(counts.in_progress, 1);
+}
+
+// ---- stoppable() ----
+
+#[test]
+fn stoppable_all_complete() {
+    let counts = StatusCounts {
+        total: 2,
+        complete: 2,
+        in_progress: 0,
+        pending: 0,
+        blocked: 0,
+    };
+    assert!(counts.stoppable());
+}
+
+#[test]
+fn stoppable_blocked_no_in_progress() {
+    let counts = StatusCounts {
+        total: 3,
+        complete: 1,
+        in_progress: 0,
+        pending: 1,
+        blocked: 1,
+    };
+    assert!(counts.stoppable());
+}
+
+#[test]
+fn not_stoppable_in_progress() {
+    let counts = StatusCounts {
+        total: 3,
+        complete: 1,
+        in_progress: 1,
+        pending: 1,
+        blocked: 0,
+    };
+    assert!(!counts.stoppable());
+}
+
+#[test]
+fn not_stoppable_zero_total() {
+    let counts = StatusCounts::default();
+    assert!(!counts.stoppable());
+}
+
+// ---- status_summary ----
+
+#[test]
+fn status_summary_text() {
+    let counts = StatusCounts {
+        total: 5,
+        complete: 2,
+        in_progress: 1,
+        pending: 2,
+        blocked: 0,
+    };
+    assert_eq!(
+        status_summary(&counts),
+        "2 phases complete (1 in progress, 2 pending)"
+    );
+}
+
+// ---- check_complete (file-based) ----
+
+#[test]
+fn check_complete_missing_file_is_zero() {
+    let dir = TempDir::new().unwrap();
+    let plan = ResolvedPlan {
+        dir: planning_root(dir.path()).join("2026-11-29-x"),
+        scoped: true,
+    };
+    assert_eq!(check_complete(&plan), StatusCounts::default());
+}
+
+#[test]
+fn check_complete_reads_file() {
+    let dir = TempDir::new().unwrap();
+    let root = planning_root(dir.path());
+    let plan_dir = root.join("2026-11-29-x");
+    std::fs::create_dir_all(&plan_dir).unwrap();
+    std::fs::write(
+        plan_dir.join(PLAN_FILE),
+        "### Phase 1: A\n- **Status:** complete\n### Phase 2: B\n- **Status:** in_progress\n",
+    )
+    .unwrap();
+    let plan = ResolvedPlan {
+        dir: plan_dir,
+        scoped: true,
+    };
+    let counts = check_complete(&plan);
+    assert_eq!(counts.total, 2);
+    assert_eq!(counts.complete, 1);
+    assert_eq!(counts.in_progress, 1);
+}

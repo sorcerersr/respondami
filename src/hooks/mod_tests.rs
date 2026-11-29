@@ -17,6 +17,7 @@ fn make_skill(name: &str, hooks: Vec<SkillHook>) -> Skill {
         file_path: PathBuf::from(format!("/skills/{name}/SKILL.md")),
         base_dir: PathBuf::from(format!("/skills/{name}")),
         source: SkillSource::Global,
+        embedded_body: None,
     }
 }
 
@@ -41,6 +42,9 @@ fn register_skill_hooks_tags_name_with_skill() {
             event: HookEvent::PreToolUse,
             command: "sh /skills/planning/scripts/inject-plan.sh".to_string(),
             matcher: Some("Write".to_string()),
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
     );
     register_skill_hooks(&mut registry, &skill);
@@ -61,6 +65,9 @@ fn register_skill_hooks_matcher_all_when_none() {
             event: HookEvent::Stop,
             command: "echo done".to_string(),
             matcher: None,
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
     );
     register_skill_hooks(&mut registry, &skill);
@@ -79,6 +86,9 @@ fn register_skill_hooks_matcher_all_when_star() {
             event: HookEvent::PreToolUse,
             command: "echo x".to_string(),
             matcher: Some("*".to_string()),
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
     );
     register_skill_hooks(&mut registry, &skill);
@@ -97,6 +107,9 @@ fn register_skill_hooks_matcher_never_when_invalid_regex() {
             event: HookEvent::PreToolUse,
             command: "echo x".to_string(),
             matcher: Some("[unclosed".to_string()),
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
     );
     register_skill_hooks(&mut registry, &skill);
@@ -115,6 +128,9 @@ fn register_skill_hooks_matcher_compiles_valid_regex() {
             event: HookEvent::PreToolUse,
             command: "echo x".to_string(),
             matcher: Some("Write|Edit".to_string()),
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
     );
     register_skill_hooks(&mut registry, &skill);
@@ -134,11 +150,17 @@ fn register_skill_hooks_idempotent_double_register() {
                 event: HookEvent::PreToolUse,
                 command: "sh /skills/planning/scripts/a.sh".to_string(),
                 matcher: None,
+kind: HookKind::Command,
+                native_fn: None,
+                native_args: Vec::new(),
             },
             SkillHook {
                 event: HookEvent::Stop,
                 command: "sh /skills/planning/scripts/b.sh".to_string(),
                 matcher: None,
+kind: HookKind::Command,
+                native_fn: None,
+                native_args: Vec::new(),
             },
         ],
     );
@@ -159,6 +181,9 @@ fn register_skill_hooks_re_register_refreshes_command() {
             event: HookEvent::Stop,
             command: "echo v1".to_string(),
             matcher: None,
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
     );
     register_skill_hooks(&mut registry, &skill);
@@ -178,6 +203,9 @@ fn register_skill_hooks_re_register_does_not_touch_other_skills() {
             event: HookEvent::Stop,
             command: "echo a".to_string(),
             matcher: None,
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
     );
     let b = make_skill(
@@ -186,6 +214,9 @@ fn register_skill_hooks_re_register_does_not_touch_other_skills() {
             event: HookEvent::Stop,
             command: "echo b".to_string(),
             matcher: None,
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
     );
     register_skill_hooks(&mut registry, &a);
@@ -216,6 +247,9 @@ fn rebuild_hook_registry_includes_active_skill_hooks() {
             event: HookEvent::Stop,
             command: "echo bye".to_string(),
             matcher: None,
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
     );
     let inactive = make_skill(
@@ -224,6 +258,9 @@ fn rebuild_hook_registry_includes_active_skill_hooks() {
             event: HookEvent::Stop,
             command: "echo no".to_string(),
             matcher: None,
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
     );
     let skills = vec![skill, inactive];
@@ -245,6 +282,9 @@ fn rebuild_hook_registry_empty_active_set() {
             event: HookEvent::Stop,
             command: "echo x".to_string(),
             matcher: None,
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
     );
     let active: HashSet<String> = HashSet::new();
@@ -271,6 +311,9 @@ fn rebuild_hook_registry_merges_directory_hooks() {
             event: HookEvent::Stop,
             command: "echo x".to_string(),
             matcher: None,
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
     );
     let active: HashSet<String> = HashSet::from(["s".to_string()]);
@@ -382,6 +425,9 @@ async fn run_tool_hooks_carries_real_stderr() {
         skill_name: None,
         skill_dir: None,
         matcher: ToolMatcher::All,
+        kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     });
 
     let (blocked, error, results) = run_tool_hooks(

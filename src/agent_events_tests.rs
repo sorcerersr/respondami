@@ -1,6 +1,7 @@
 use crate::tui::AgentEvent;
 use crate::session::Usage;
 use crate::skills::{Skill, SkillHook, SkillSource};
+use crate::hooks::HookKind;
 use crate::tui::App;
 
 fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
@@ -20,6 +21,7 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         file_path: std::path::PathBuf::from(format!("/skills/{name}/SKILL.md")),
         base_dir: std::path::PathBuf::from(format!("/skills/{name}")),
         source: SkillSource::Global,
+        embedded_body: None,
     }];
     app
 }
@@ -34,6 +36,9 @@ fn skill_activation_registers_hooks_on_first_activation() {
             event: crate::hooks::HookEvent::PreToolUse,
             command: "sh /skills/planning/scripts/enforce.sh".to_string(),
             matcher: None,
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
     );
 
@@ -61,6 +66,9 @@ fn skill_activation_reactivation_keeps_single_copy() {
             event: crate::hooks::HookEvent::PreToolUse,
             command: "sh /skills/planning/scripts/enforce.sh".to_string(),
             matcher: None,
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
     );
 

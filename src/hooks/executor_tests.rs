@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use super::executor::{MAX_OUTPUT_BYTES, process_output};
 use super::{HookContext, execute_hook};
-use crate::hooks::loader::{Hook, HookEvent, HookSource};
+use crate::hooks::loader::{Hook, HookEvent, HookKind, HookSource};
 
 #[tokio::test]
 async fn execute_hook_success() {
@@ -17,6 +17,9 @@ async fn execute_hook_success() {
         skill_name: None,
         skill_dir: None,
         matcher: super::loader::ToolMatcher::All,
+        kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     };
     let context = HookContext {
         event: HookEvent::PreToolUse,
@@ -47,6 +50,9 @@ async fn execute_hook_blocking() {
         skill_name: None,
         skill_dir: None,
         matcher: super::loader::ToolMatcher::All,
+        kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     };
     let context = HookContext {
         event: HookEvent::PreToolUse,
@@ -76,6 +82,9 @@ async fn execute_hook_non_blocking_error() {
         skill_name: None,
         skill_dir: None,
         matcher: super::loader::ToolMatcher::All,
+        kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     };
     let context = HookContext {
         event: HookEvent::PostToolUse,
@@ -106,6 +115,9 @@ async fn execute_hook_environment_variables() {
         skill_name: None,
         skill_dir: None,
         matcher: super::loader::ToolMatcher::All,
+        kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     };
     let context = HookContext {
         event: HookEvent::UserPromptSubmit,
@@ -136,6 +148,9 @@ async fn execute_hook_timeout() {
         skill_name: None,
         skill_dir: None,
         matcher: super::loader::ToolMatcher::All,
+        kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     };
     let context = HookContext {
         event: HookEvent::PreToolUse,
@@ -167,6 +182,9 @@ async fn execute_hook_output_truncation() {
         skill_name: None,
         skill_dir: None,
         matcher: super::loader::ToolMatcher::All,
+        kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     };
     let context = HookContext {
         event: HookEvent::Stop,
@@ -196,6 +214,9 @@ async fn execute_hook_skill_env_vars() {
         skill_name: Some("planning".to_string()),
         skill_dir: Some(PathBuf::from("/skills/planning")),
         matcher: super::loader::ToolMatcher::All,
+        kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     };
     let context = HookContext {
         event: HookEvent::PreToolUse,
@@ -225,6 +246,9 @@ async fn execute_hook_no_skill_env_vars_for_directory_hook() {
         skill_name: None,
         skill_dir: None,
         matcher: super::loader::ToolMatcher::All,
+        kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     };
     let context = HookContext {
         event: HookEvent::PreToolUse,
@@ -263,6 +287,9 @@ async fn execute_hook_script_path_with_space_and_quote() {
         skill_name: None,
         skill_dir: None,
         matcher: super::loader::ToolMatcher::All,
+        kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     };
     let context = HookContext {
         event: HookEvent::PreToolUse,

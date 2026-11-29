@@ -124,6 +124,9 @@ fn hook_registry_add_and_get() {
         skill_name: None,
         skill_dir: None,
         matcher: ToolMatcher::All,
+        kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     });
     assert!(registry.has_hooks(HookEvent::PreToolUse));
     assert_eq!(registry.hooks(HookEvent::PreToolUse).len(), 1);
@@ -140,6 +143,9 @@ fn skill_hook(event: HookEvent, name: &str, skill: &str) -> Hook {
         skill_name: Some(skill.to_string()),
         skill_dir: Some(std::path::PathBuf::from(format!("/skills/{skill}"))),
         matcher: ToolMatcher::All,
+kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     }
 }
 
@@ -158,6 +164,9 @@ fn remove_skill_hooks_removes_only_that_skill() {
         skill_name: None,
         skill_dir: None,
         matcher: ToolMatcher::All,
+        kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     });
 
     registry.remove_skill_hooks("planning");

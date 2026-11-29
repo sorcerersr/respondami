@@ -35,7 +35,7 @@ pub use app::App;
 #[doc(inline)]
 pub use hook_display::HookDisplay;
 #[doc(inline)]
-pub use mode::{AppState, AutocompleteMode};
+pub use mode::{AppState, AutocompleteMode, WorkMode};
 #[doc(inline)]
 pub use thinking_display::ThinkingDisplay;
 #[doc(inline)]

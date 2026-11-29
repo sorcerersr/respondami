@@ -9,10 +9,10 @@ use ratatui::layout::Rect;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use crate::config::Config;
-use crate::hooks::{Hook, HookEvent, HookSource, ToolMatcher};
+use crate::hooks::{Hook, HookEvent, HookKind, HookSource, ToolMatcher};
 use crate::session::{CompactionPlan, SessionStore};
 use crate::skills::{Skill, SkillHook, SkillSource};
-use crate::tui::{App, AppState, ChatMessage, HookDisplay};
+use crate::tui::{App, AppState, ChatMessage, HookDisplay, WorkMode};
 use crate::turn::{
     PendingTurn, restart_agent, rollback_pending_turn, run_turn_with_input, start_turn,
     undo_turn_setup,
@@ -76,6 +76,9 @@ fn make_hook(event: HookEvent, name: &str, command: &str) -> Hook {
         skill_name: None,
         skill_dir: None,
         matcher: ToolMatcher::All,
+kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     }
 }
 
@@ -478,6 +481,7 @@ async fn skill_activation_persists_to_session_header() {
         file_path: skill_path,
         base_dir: skill_dir,
         source: SkillSource::Global,
+        embedded_body: None,
     }];
     // Existing session: the header must receive the activation.
     app.session
@@ -648,10 +652,14 @@ fn app_with_hooked_skill() -> App {
             event: HookEvent::PreToolUse,
             command: "sh /skills/refine/scripts/enforce.sh".to_string(),
             matcher: None,
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
         file_path: PathBuf::from("/skills/refine/SKILL.md"),
         base_dir: PathBuf::from("/skills/refine"),
         source: SkillSource::Global,
+        embedded_body: None,
     }];
     app
 }
@@ -734,6 +742,125 @@ fn skillname_activation_then_reactivation_survives_agent_restart() {
 }
 
 // ---- PendingTurn ----
+
+// ---- SDD first-prompt refine prepend (R-5) ----
+
+/// An app in SDD mode with a `refine` skill that has a body and a config that
+/// forces the pre-prompt compaction deferral (so the model input is captured in
+/// `pending_turn` without launching the agent).
+fn sdd_app_with_refine() -> App {
+    let dir = tempfile::tempdir().unwrap().keep();
+    let mut app = App::new(deferral_config(), PathBuf::from("."));
+    app.session.session_store = SessionStore::new(&dir);
+    app.config.skills = vec![Skill {
+        name: "refine".to_string(),
+        description: "test".to_string(),
+        license: None,
+        metadata: std::collections::HashMap::new(),
+        hooks: Vec::new(),
+        file_path: PathBuf::from("/skills/refine/SKILL.md"),
+        base_dir: PathBuf::from("/skills/refine"),
+        source: SkillSource::Embedded,
+        embedded_body: Some("Refine skill body.".to_string()),
+    }];
+    app.mode = WorkMode::Sdd;
+    app
+}
+
+#[tokio::test]
+async fn sdd_first_prompt_prepend() {
+    let mut app = sdd_app_with_refine();
+    app.editor.input_buffer = "do the thing".to_string();
+    let mut terminal = make_terminal();
+
+    let quit = start_turn(&mut app, &mut terminal)
+        .await
+        .expect("start_turn");
+
+    assert!(!quit);
+    let pending = app.pending_turn.take().expect("pending turn captured");
+
+    // The model input is the refine body prepended to the raw prompt (the
+    // same shape as `/refine <prompt>`).
+    assert!(
+        pending.input.starts_with("Skill: refine\n\nRefine skill body."),
+        "model input must prepend the refine body: {}",
+        pending.input
+    );
+    assert!(
+        pending.input.ends_with("\n\nUser: do the thing"),
+        "raw prompt must follow the body: {}",
+        pending.input
+    );
+
+    // The chat shows the raw prompt (not the injected prompt).
+    assert!(
+        app.chat
+            .chat_messages
+            .iter()
+            .any(|m| matches!(m, ChatMessage::User(u) if u.content == "do the thing")),
+        "display must be the raw prompt"
+    );
+
+    // Refine is marked active.
+    assert!(app.active_skills.contains("refine"));
+
+    if let Some(task) = app.compaction_task.take() {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn sdd_second_prompt_no_reprepend() {
+    let mut app = sdd_app_with_refine();
+    // An existing session with a prior message = not the first prompt.
+    app.session
+        .session_store
+        .create_session("model".to_string(), 32768, ".".to_string())
+        .unwrap();
+    let parent = app.session.session_store.last_entry_id();
+    app.session
+        .session_store
+        .append_message(parent, crate::session::AgentMessage::user("earlier".to_string()))
+        .unwrap();
+
+    app.editor.input_buffer = "second prompt".to_string();
+    let mut terminal = make_terminal();
+
+    let quit = start_turn(&mut app, &mut terminal)
+        .await
+        .expect("start_turn");
+
+    assert!(!quit);
+    let pending = app.pending_turn.take().expect("pending turn captured");
+    assert_eq!(pending.input, "second prompt", "second prompt must not re-prepend");
+    assert!(!app.active_skills.contains("refine"));
+
+    if let Some(task) = app.compaction_task.take() {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn normal_mode_never_prepends() {
+    let mut app = sdd_app_with_refine();
+    app.mode = WorkMode::Normal;
+    app.editor.input_buffer = "hello".to_string();
+    let mut terminal = make_terminal();
+
+    let quit = start_turn(&mut app, &mut terminal)
+        .await
+        .expect("start_turn");
+
+    assert!(!quit);
+    let pending = app.pending_turn.take().expect("pending turn captured");
+    assert_eq!(pending.input, "hello", "normal mode must never prepend");
+    assert!(!app.active_skills.contains("refine"));
+
+    if let Some(task) = app.compaction_task.take() {
+        task.abort();
+    }
+}
 
 #[test]
 fn pending_turn_derives_debug() {

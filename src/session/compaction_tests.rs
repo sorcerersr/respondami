@@ -579,6 +579,7 @@ fn make_test_skill_file(tmp: &TempDir, name: &str, body: &str) -> (Skill, std::p
             file_path: path.clone(),
             base_dir: dir,
             source: SkillSource::Global,
+            embedded_body: None,
         },
         path,
     )
@@ -606,6 +607,7 @@ fn format_active_skills_skips_missing_and_unreadable() {
         file_path: tmp.path().join("gone").join("SKILL.md"),
         base_dir: tmp.path().join("gone"),
         source: SkillSource::Global,
+        embedded_body: None,
     };
     let skills = vec![found, gone];
     // "missing" is not in the skills vec at all.

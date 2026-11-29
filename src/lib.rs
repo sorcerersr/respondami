@@ -17,6 +17,7 @@ pub mod image;
 pub mod key_handler;
 pub mod logging;
 pub mod mouse;
+pub mod planning;
 pub mod project_dir;
 pub mod provider;
 pub mod session;
@@ -40,6 +41,8 @@ mod event_loop_tests;
 mod history_guard_tests;
 #[cfg(test)]
 mod image_tests;
+#[cfg(test)]
+mod embedded_skills_tests;
 #[cfg(test)]
 mod logging_tests;
 #[cfg(test)]

@@ -234,7 +234,7 @@ pub(crate) fn format_active_skills(active: &[String], skills: &[Skill]) -> Strin
         let Some(skill) = skills.iter().find(|s| &s.name == name) else {
             continue;
         };
-        let Some(body) = crate::skills::skill_body(&skill.file_path) else {
+        let Some(body) = skill.body() else {
             continue;
         };
         blocks.push(format!(

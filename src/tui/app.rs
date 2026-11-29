@@ -19,6 +19,7 @@ use super::messages::{
     ToolCallMessage, ToolCallVariant, UserMessage,
 };
 use super::modal_state::ModalState;
+use super::mode::WorkMode;
 use super::session_state::SessionState;
 use super::ui_state::UIState;
 use crate::config::Config;
@@ -52,6 +53,10 @@ pub struct App {
     pub config: ConfigState,
     pub ui: UIState,
     pub tool_registry: ToolRegistry,
+    /// Work mode (`sdd`/`normal`). Live state, mirrored to `config.config.mode`
+    /// on toggle so `save_config()` persists it. A policy for future turns —
+    /// it never activates or deactivates a currently-active skill.
+    pub mode: WorkMode,
     /// Set of skill names that have been activated (by user command or model tool call).
     /// Only activated skills have their hooks fire.
     pub active_skills: HashSet<String>,
@@ -132,6 +137,7 @@ impl std::fmt::Debug for App {
             .field("config", &self.config)
             .field("ui", &self.ui)
             .field("tool_registry", &self.tool_registry)
+            .field("mode", &self.mode)
             .field("active_skills", &self.active_skills)
             .field("compaction_task", &self.compaction_task.is_some())
             .field("token_stats_task", &self.token_stats_task.is_some())
@@ -178,6 +184,7 @@ impl App {
         let thinking_display = config.ui.thinking_display;
         let tool_output_expanded = config.ui.tool_output_expanded;
         let hook_display = config.ui.hook_display;
+        let work_mode = config.mode;
         let text_window = config.loop_detection.text_window;
         let text_threshold = config.loop_detection.text_threshold;
 
@@ -244,6 +251,7 @@ impl App {
                 ..UIState::new()
             },
             tool_registry: ToolRegistry::new(),
+            mode: work_mode,
             active_skills: HashSet::new(),
             compaction_task: None,
             token_stats_task: None,
@@ -264,6 +272,20 @@ impl App {
     pub fn restore_tracker(&mut self, session_tokens: u32, session_seconds: f64) {
         self.agent.tracker =
             crate::context::TokenRateTracker::restore(session_tokens, session_seconds);
+    }
+
+    /// Toggle the work mode (`sdd` ⇄ `normal`) and persist it.
+    ///
+    /// Flips the live `mode`, mirrors it into `config.config.mode`, and saves
+    /// the config. A policy for future turns only — it never activates or
+    /// deactivates a currently-active skill. A save failure is logged (the
+    /// in-memory flip still takes effect for this run).
+    pub fn toggle_mode(&mut self) {
+        self.mode = self.mode.toggled();
+        self.config.config.mode = self.mode;
+        if let Err(e) = self.save_config() {
+            tracing::warn!("Failed to persist mode toggle: {e}");
+        }
     }
 
     /// Activate a skill by name. Returns true if the skill was not already active.

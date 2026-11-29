@@ -23,7 +23,8 @@ use crate::tui::{AgentEvent, App, ChatMessage, HookDisplay};
 pub use executor::{HookContext, HookResult, execute_hook};
 #[doc(inline)]
 pub use loader::{
-    Hook, HookEvent, HookRegistry, HookSource, ToolMatcher, load_all_hooks, load_directory_hooks,
+    Hook, HookEvent, HookKind, HookRegistry, HookSource, NativeHookFn, ToolMatcher,
+    load_all_hooks, load_directory_hooks,
 };
 use std::collections::HashSet;
 use std::path::Path;
@@ -58,16 +59,33 @@ pub fn register_skill_hooks(registry: &mut HookRegistry, skill: &Skill) {
                 }
             },
         };
+        let name = match &hook.native_fn {
+            Some(fn_name) => format!("{}:{}", skill.name, native_fn_display(fn_name)),
+            None => format!("{}:{}", skill.name, derive_hook_name(&hook.command)),
+        };
         registry.add(Hook {
             event: hook.event,
-            name: format!("{}:{}", skill.name, derive_hook_name(&hook.command)),
+            name,
             command: hook.command.clone(),
             script: None,
             source: skill.source.into(),
             skill_name: Some(skill.name.clone()),
             skill_dir: Some(skill.base_dir.clone()),
             matcher,
+            kind: hook.kind,
+            native_fn: hook.native_fn,
+            native_args: hook.native_args.clone(),
         });
+    }
+}
+
+/// Display name for a native hook function (used in TUI hook messages).
+fn native_fn_display(fn_name: &NativeHookFn) -> &'static str {
+    match fn_name {
+        NativeHookFn::EmitFile => "emit_file",
+        NativeHookFn::Enforce2Action => "enforce_2action",
+        NativeHookFn::GateStop => "gate_stop",
+        NativeHookFn::InjectPlan => "inject_plan",
     }
 }
 
@@ -291,6 +309,7 @@ impl From<SkillSource> for HookSource {
         match value {
             SkillSource::Global => Self::Global,
             SkillSource::Project => Self::Project,
+            SkillSource::Embedded => Self::Embedded,
         }
     }
 }
@@ -303,3 +322,5 @@ mod executor_tests;
 mod loader_tests;
 #[cfg(test)]
 mod mod_tests;
+#[cfg(test)]
+mod native_tests;

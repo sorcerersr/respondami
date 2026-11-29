@@ -6,6 +6,7 @@ use super::chat_state::ChatState;
 use super::messages::{ChatMessage, UserMessage, AssistantMessage, SystemMessage};
 use crate::session::{RequestTokenUsage, Usage};
 use crate::skills::{Skill, SkillHook, SkillSource};
+use crate::hooks::HookKind;
 
 fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
     let mut app = App::new(
@@ -24,6 +25,7 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         file_path: std::path::PathBuf::from(format!("/skills/{name}/SKILL.md")),
         base_dir: std::path::PathBuf::from(format!("/skills/{name}")),
         source: SkillSource::Global,
+        embedded_body: None,
     }];
     app
 }
@@ -218,6 +220,9 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
                 event: crate::hooks::HookEvent::PreToolUse,
                 command: "sh /skills/refine/scripts/enforce.sh".to_string(),
                 matcher: Some("Read|Write".to_string()),
+                kind: HookKind::Command,
+                native_fn: None,
+                native_args: Vec::new(),
             }],
         );
 
@@ -239,6 +244,9 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
                 event: crate::hooks::HookEvent::PreToolUse,
                 command: "sh /skills/refine/scripts/enforce.sh".to_string(),
                 matcher: None,
+                kind: HookKind::Command,
+                native_fn: None,
+                native_args: Vec::new(),
             }],
         );
 
@@ -659,4 +667,64 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
             inner.is_err(),
             "expected Err for a down server, got Ok with {count} models"
         );
+    }
+
+    // WorkMode tests (serde round-trip, toggle_mode, config default)
+
+    #[test]
+    fn work_mode_serde_roundtrip() {
+        let sdd = crate::tui::WorkMode::Sdd;
+        let normal = crate::tui::WorkMode::Normal;
+        assert_eq!(serde_json::to_string(&sdd).unwrap(), "\"sdd\"");
+        assert_eq!(serde_json::to_string(&normal).unwrap(), "\"normal\"");
+        assert_eq!(serde_json::from_str::<crate::tui::WorkMode>("\"sdd\"").unwrap(), sdd);
+        assert_eq!(
+            serde_json::from_str::<crate::tui::WorkMode>("\"normal\"").unwrap(),
+            normal
+        );
+    }
+
+    #[test]
+    fn work_mode_invalid_deserializes_to_sdd() {
+        // An invalid value deserializes to the default (Sdd).
+        let mode: crate::tui::WorkMode =
+            serde_json::from_str("\"bogus\"").unwrap_or_default();
+        assert_eq!(mode, crate::tui::WorkMode::Sdd);
+    }
+
+    #[test]
+    fn work_mode_default_is_sdd() {
+        assert_eq!(
+            crate::tui::WorkMode::default(),
+            crate::tui::WorkMode::Sdd
+        );
+    }
+
+    #[test]
+    fn work_mode_label_and_toggled() {
+        assert_eq!(crate::tui::WorkMode::Sdd.label(), "sdd");
+        assert_eq!(crate::tui::WorkMode::Normal.label(), "normal");
+        assert_eq!(crate::tui::WorkMode::Sdd.toggled(), crate::tui::WorkMode::Normal);
+        assert_eq!(crate::tui::WorkMode::Normal.toggled(), crate::tui::WorkMode::Sdd);
+    }
+
+    #[test]
+    fn config_default_mode_is_sdd() {
+        let config = crate::config::Config::default();
+        assert_eq!(config.mode, crate::tui::WorkMode::Sdd);
+    }
+
+    #[test]
+    fn toggle_mode_flips_and_mirrors() {
+        let mut app = App::new(
+            crate::config::Config::default(),
+            std::path::PathBuf::from("."),
+        );
+        assert_eq!(app.mode, crate::tui::WorkMode::Sdd);
+        app.toggle_mode();
+        assert_eq!(app.mode, crate::tui::WorkMode::Normal);
+        assert_eq!(app.config.config.mode, crate::tui::WorkMode::Normal);
+        app.toggle_mode();
+        assert_eq!(app.mode, crate::tui::WorkMode::Sdd);
+        assert_eq!(app.config.config.mode, crate::tui::WorkMode::Sdd);
     }

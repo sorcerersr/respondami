@@ -4,17 +4,19 @@
 //! model name, context window percentage (gradient-colored), and cumulative
 //! token counts. Includes fallback token estimation during streaming.
 
+use std::collections::HashSet;
+use std::hash::BuildHasher;
 use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 use tachyonfx::{EffectTimer, Interpolation, Motion, fx};
 
 use super::app::App;
-use super::mode::AppState;
+use super::mode::{AppState, WorkMode};
 use super::theme::Theme;
 use crate::agent::token_estimation::estimate_tokens_from_streamed_text;
 
@@ -35,6 +37,14 @@ pub(crate) enum GitBranch {
 /// of one per frame. Lower values trade spawn cost for freshness; the spawn
 /// is ~1-5ms, so 1s is far below any perceptible UI cost.
 pub(crate) const GIT_BRANCH_TTL: Duration = Duration::from_secs(1);
+
+/// How long a cached planning sub-phase result stays fresh.
+///
+/// The sub-phase (N/M) is read from the active plan's `task_plan.md`. One second
+/// keeps it fresh enough that phase changes appear within a second, while
+/// capping the worst case at one file read per second instead of one per
+/// frame.
+pub(crate) const PHASE_TTL: Duration = Duration::from_secs(1);
 
 /// Detect the current git branch name.
 ///
@@ -78,6 +88,30 @@ pub(crate) fn git_branch_cached(
     }
     let fresh = get_git_branch();
     let result = fresh.clone();
+    *cache = Some((fresh, Instant::now()));
+    result
+}
+
+/// Return the current planning sub-phase (N/M), re-reading only when the cache is
+/// stale.
+///
+/// `cache` holds the last result with the `Instant` it was read. A fresh entry
+/// (younger than [`PHASE_TTL`]) is returned without a file read; a missing or
+/// stale entry triggers a fresh read via the planning module and updates the
+/// cache.
+pub(crate) fn phase_cached(
+    cwd: &std::path::Path,
+    cache: &mut Option<(Option<(usize, usize)>, Instant)>,
+) -> Option<(usize, usize)> {
+    if let Some((phase, at)) = cache
+        && at.elapsed() < PHASE_TTL
+    {
+        return *phase;
+    }
+    let fresh = crate::planning::resolve_plan_dir(cwd)
+        .and_then(|plan| crate::planning::current_phase(&plan))
+        .map(|p| (p.current, p.total));
+    let result = fresh;
     *cache = Some((fresh, Instant::now()));
     result
 }
@@ -189,6 +223,74 @@ pub fn build_model_spans(app: &App, theme: &Theme) -> Vec<Span<'static>> {
     }
     spans.push(Span::styled(" │", Style::default().fg(theme.accent)));
     spans
+}
+
+/// Build the mode segment spans for the status bar.
+///
+/// The leftmost item: the work-mode label, color-coded per mode so the two are
+/// instantly distinguishable. `sdd` is purple (the workflow is "on"); `normal`
+/// is muted (free-form). Trailing ` │` separator.
+#[must_use]
+pub fn build_mode_spans(mode: WorkMode, theme: &Theme) -> Vec<Span<'static>> {
+    let color = match mode {
+        WorkMode::Sdd => theme.purple,
+        WorkMode::Normal => theme.text_muted,
+    };
+    vec![
+        Span::styled(
+            mode.label(),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" │", Style::default().fg(theme.accent)),
+    ]
+}
+
+/// The status-bar phase label for the active workflow skill, if any.
+///
+/// The workflow is sequential (refine → implement → review → commit), so the
+/// most-advanced active skill names the current phase. `None` when no workflow
+/// skill is active.
+#[must_use]
+pub fn phase_label<S: BuildHasher>(active_skills: &HashSet<String, S>) -> Option<&'static str> {
+    if active_skills.contains("commit") {
+        Some("delivery")
+    } else if active_skills.contains("review") {
+        Some("review")
+    } else if active_skills.contains("implement") {
+        Some("impl")
+    } else if active_skills.contains("refine") {
+        Some("design")
+    } else {
+        None
+    }
+}
+
+/// Build the phase segment spans for the status bar.
+///
+/// Shows the current workflow phase (derived from the active skill). During
+/// `impl`, the planning sub-phase `(N/M)` is appended when `sub_phase` is
+/// `Some`. Returns an empty `Vec` when no workflow skill is active (no segment).
+#[must_use]
+pub fn build_phase_spans<S: BuildHasher>(
+    active_skills: &HashSet<String, S>,
+    sub_phase: Option<(usize, usize)>,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let Some(label) = phase_label(active_skills) else {
+        return Vec::new();
+    };
+    let text = match (label, sub_phase) {
+        ("impl", Some((cur, total))) => format!("impl ({cur}/{total})"),
+        _ => label.to_string(),
+    };
+    vec![
+        Span::raw(" "),
+        Span::styled(
+            text,
+            Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" │", Style::default().fg(theme.accent)),
+    ]
 }
 
 pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
@@ -316,11 +418,18 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &mut App, theme: &T
         app.ui.activity_indicator.render_static(activity_label, activity_color, theme)
     };
 
-    // Build status line segments
-    let mut spans: Vec<Span<'_>> = vec![Span::styled(
+    // Build status line segments. The mode indicator is the first (leftmost)
+    // item, followed by the phase indicator (when a workflow skill is active),
+    // then the activity indicator and the rest of the bar.
+    let mut spans: Vec<Span<'_>> = Vec::new();
+    spans.extend(build_mode_spans(app.mode, theme));
+    // The `impl` sub-phase `(N/M)` is read from the active plan (1s TTL cache).
+    let sub_phase = phase_cached(&app.config.cwd, &mut app.ui.phase_cache);
+    spans.extend(build_phase_spans(&app.active_skills, sub_phase, theme));
+    spans.push(Span::styled(
         " ",
         Style::default().fg(theme.text).bg(theme.bg),
-    )];
+    ));
     spans.extend(activity_spans);
 
     // Separator after activity indicator

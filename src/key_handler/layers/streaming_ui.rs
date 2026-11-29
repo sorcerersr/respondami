@@ -8,6 +8,7 @@
 //! - `F1` — open help popup
 //! - `Ctrl+O` / `Ctrl+/` — toggle thinking/reasoning display
 //! - `Ctrl+T` — toggle tool output expand/collapse
+//! - `Ctrl+M` — toggle work mode (sdd ⇄ normal)
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -44,6 +45,15 @@ pub fn handle_ui_shortcuts(app: &mut App, key: &KeyEvent) -> anyhow::Result<bool
     if is_expand_toggle {
         app.toggle_all_tool_output();
         app.save_config()?;
+        return Ok(true);
+    }
+
+    // Ctrl+M: toggle work mode (sdd ⇄ normal). A policy for future turns only;
+    // it never touches the currently-active skill. `toggle_mode` persists.
+    let is_mode_toggle = key.code == KeyCode::Char('m')
+        && key.modifiers.contains(KeyModifiers::CONTROL);
+    if is_mode_toggle {
+        app.toggle_mode();
         return Ok(true);
     }
 

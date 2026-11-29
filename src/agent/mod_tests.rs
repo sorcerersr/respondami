@@ -264,6 +264,7 @@ fn build_system_prompt_agents_md_error_includes_skills() {
         file_path: PathBuf::from("/test/SKILL.md"),
         base_dir: PathBuf::from("/test"),
         source: SkillSource::Global,
+        embedded_body: None,
     }];
 
     let (prompt, err) = super::build_system_prompt_with_agents_md(dir.path(), &skills);

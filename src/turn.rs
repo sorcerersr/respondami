@@ -99,8 +99,48 @@ pub async fn start_turn(
         return Ok(result);
     }
 
+    // SDD mode: the first prompt of a session transparently prepends the
+    // `refine` skill body (exactly as `/refine <prompt>` does) and marks
+    // refine active. The user's own text is what displays in chat. A second
+    // prompt never re-prepends; normal mode never does (R-5).
+    if app.mode == crate::tui::WorkMode::Sdd
+        && app.active_skills.is_empty()
+        && is_first_prompt(app)
+        && let Some(skill) = app.config.skills.iter().find(|s| s.name == "refine")
+        && let Some(content) = skill.body()
+    {
+        let user_input =
+            format!("Skill: refine\n\n{}\n\nUser: {}", content.trim(), input);
+        let pre_turn_skills = app.active_skills.clone();
+        // Activate before the turn so the session header (the source of
+        // truth for compaction re-injection) carries refine, and so a
+        // cancelled deferred turn restores the pre-turn set (empty).
+        app.activate_skill("refine");
+        app.session.session_store.add_activated_skill("refine");
+        return run_turn_with_input(
+            app,
+            user_input,
+            Some(input),
+            pre_turn_skills,
+            terminal,
+        )
+        .await;
+    }
+
     let pre_turn_skills = app.active_skills.clone();
     run_turn_with_input(app, input, None, pre_turn_skills, terminal).await
+}
+
+/// True if this would be the first user prompt of the session: no active
+/// session yet, or an active session with no message entries (a resumed
+/// session that landed on the welcome screen). Used by the SDD first-prompt
+/// refine prepend so a resumed conversation never re-prepends.
+fn is_first_prompt(app: &App) -> bool {
+    let store = &app.session.session_store;
+    if !store.has_active_session() {
+        return true;
+    }
+    !store.entries().iter().any(|e| matches!(e, crate::session::SessionEntry::Message { .. }))
 }
 
 /// Parse a slash command from input. Returns (`command_id`, args) if matched.
@@ -159,14 +199,14 @@ async fn handle_skill_activation(
     // Look up skill by name
     let skill = app.config.skills.iter().find(|s| s.name == name);
     if let Some(skill) = skill {
-        // Read SKILL.md and inject as user message
-        let content = match std::fs::read_to_string(&skill.file_path) {
-            Ok(c) => c,
-            Err(e) => {
-                app.add_system_message(&format!("Could not read skill \"{name}\": {e}"));
-                app.chat.auto_scroll = true;
-                return Some(false);
-            }
+        // Read the skill body (frontmatter stripped) and inject as user message.
+        // `body()` handles both file-based and embedded (compile-time) skills.
+        let content = if let Some(c) = skill.body() {
+            c
+        } else {
+            app.add_system_message(&format!("Could not read skill \"{name}\""));
+            app.chat.auto_scroll = true;
+            return Some(false);
         };
 
         let user_input = if user_args.is_empty() {

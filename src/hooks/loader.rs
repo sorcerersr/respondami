@@ -90,6 +90,8 @@ pub enum HookSource {
     Global,
     /// From `.respondami/hooks/`.
     Project,
+    /// From an embedded skill (compiled into the binary).
+    Embedded,
 }
 
 impl std::fmt::Display for HookSource {
@@ -97,8 +99,37 @@ impl std::fmt::Display for HookSource {
         match self {
             HookSource::Global => write!(f, "global"),
             HookSource::Project => write!(f, "project"),
+            HookSource::Embedded => write!(f, "embedded"),
         }
     }
+}
+
+/// The kind of a hook.
+///
+/// `Command` hooks run a shell command via `bash -c`. `Native` hooks dispatch
+/// to an in-process function (no shell), selected by [`NativeHookFn`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookKind {
+    /// A shell command (run via `bash -c`).
+    Command,
+    /// A native function (dispatched in-process, no shell).
+    Native,
+}
+
+/// A native hook function (in-process, no shell).
+///
+/// `EmitFile` is generic (re-emits a file, marker-wrapped). The remaining
+/// variants are planning-specific and dispatch into the planning module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeHookFn {
+    /// Emit a file's content (marker-wrapped) to stdout. Args: file path(s).
+    EmitFile,
+    /// Enforce the 2-Action Rule (planning, `PreToolUse`).
+    Enforce2Action,
+    /// Gate the stop on plan completion (planning, Stop).
+    GateStop,
+    /// Inject the plan into the compaction summary (planning, `PreCompact`).
+    InjectPlan,
 }
 
 /// Tool-name matcher for skill hooks (`PreToolUse`/`PostToolUse` only).
@@ -136,6 +167,7 @@ pub struct Hook {
     /// The hook name (script filename; skill hooks are tagged `<skill>:<name>`).
     pub name: String,
     /// The shell command to execute (config/skill hooks; `bash -c` form).
+    /// Empty for `Native` hooks.
     pub command: String,
     /// Script path to spawn directly as `bash <script>` without a shell
     /// (directory hooks only). The path is passed as a single argument, so
@@ -149,6 +181,12 @@ pub struct Hook {
     pub skill_dir: Option<PathBuf>,
     /// Tool-name filter (skill hooks only; `All` for directory hooks).
     pub matcher: ToolMatcher,
+    /// The kind of hook (`Command` or `Native`).
+    pub kind: HookKind,
+    /// The native function (for `Native` hooks only).
+    pub native_fn: Option<NativeHookFn>,
+    /// Arguments to the native function (for `Native` hooks only).
+    pub native_args: Vec<String>,
 }
 
 /// Registry of all active hooks, indexed by event.
@@ -277,6 +315,9 @@ pub fn load_directory_hooks(base_dir: &Path, source: HookSource) -> Vec<Hook> {
                 skill_name: None,
                 skill_dir: None,
                 matcher: ToolMatcher::All,
+                kind: HookKind::Command,
+                native_fn: None,
+                native_args: Vec::new(),
             });
         }
     }

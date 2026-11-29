@@ -1,8 +1,51 @@
 //! TUI mode enums — application states, popup types, and autocomplete modes.
 //!
 //! Defines `AppState` (Idle, Streaming, `ToolExec`, Compacting, etc.),
-//! `PopupType` (for shared expand animations), and `AutocompleteMode`
-//! (File/Skill/None with selection state).
+//! `PopupType` (for shared expand animations), `AutocompleteMode`
+//! (File/Skill/None with selection state), and `WorkMode` (the sdd/normal
+//! work policy shown in the status bar).
+
+use serde::{Deserialize, Serialize};
+
+/// Work mode — the top-level workflow policy for the session.
+///
+/// `Sdd` makes the refine → implement → review → commit workflow the default
+/// (the first prompt implicitly runs `refine`). `Normal` is free-form
+/// prompting (the pre-sdd behavior). The mode is a policy for future turns;
+/// toggling it never activates or deactivates a currently-active skill.
+///
+/// Serialized to the config's `mode` field (lowercase). An absent value
+/// deserializes to [`WorkMode::Sdd`] (the default); an invalid value is a
+/// config error (the whole `Config` fails to load).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkMode {
+    /// Spec-driven development: the workflow is the default.
+    #[default]
+    Sdd,
+    /// Free-form prompting (previous behavior).
+    Normal,
+}
+
+impl WorkMode {
+    /// The label shown in the status bar's mode segment.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sdd => "sdd",
+            Self::Normal => "normal",
+        }
+    }
+
+    /// Flip to the other mode.
+    #[must_use]
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Sdd => Self::Normal,
+            Self::Normal => Self::Sdd,
+        }
+    }
+}
 
 /// Popup types that use the shared expand animation.
 #[derive(Debug, Clone, Copy, PartialEq)]

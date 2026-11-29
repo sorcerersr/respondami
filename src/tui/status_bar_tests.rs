@@ -4,8 +4,8 @@
 use std::time::{Duration, Instant};
 
 use super::status_bar::{
-    build_model_spans, format_k, git_branch_cached, gradient_color, interpolate_rgb, GitBranch,
-    GRADIENT_GREEN, GRADIENT_RED, GRADIENT_YELLOW,
+    build_model_spans, build_mode_spans, build_phase_spans, format_k, git_branch_cached,
+    gradient_color, interpolate_rgb, GitBranch, GRADIENT_GREEN, GRADIENT_RED, GRADIENT_YELLOW,
 };
 use super::theme::Theme;
 use ratatui::style::Color;
@@ -225,4 +225,48 @@ use ratatui::style::Color;
         // a result must have been stored with a fresh timestamp.
         let (_, at) = cache.as_ref().unwrap();
         assert!(at >= &before);
+    }
+
+    // AC-2: status bar mode segment (first span text + fg differ per mode)
+    #[test]
+    fn status_bar_mode_segment() {
+        let theme = super::theme::Theme::gh_dark();
+        let sdd_spans = build_mode_spans(super::mode::WorkMode::Sdd, &theme);
+        let normal_spans = build_mode_spans(super::mode::WorkMode::Normal, &theme);
+        assert_eq!(sdd_spans[0].content, "sdd");
+        assert_eq!(normal_spans[0].content, "normal");
+        // The fg color differs between the two modes.
+        let sdd_fg = sdd_spans[0].style.fg;
+        let normal_fg = normal_spans[0].style.fg;
+        assert_ne!(sdd_fg, normal_fg, "mode colors must differ");
+    }
+
+    // AC-3: status bar phase segment (active skill → label)
+    #[test]
+    fn status_bar_phase_segment() {
+        let theme = super::theme::Theme::gh_dark();
+        use std::collections::HashSet;
+        // refine → design
+        let mut skills = HashSet::new();
+        skills.insert("refine".to_string());
+        let spans = build_phase_spans(&skills, None, &theme);
+        assert_eq!(spans[1].content, "design");
+        // implement → impl (N/M)
+        let mut skills = HashSet::new();
+        skills.insert("implement".to_string());
+        let spans = build_phase_spans(&skills, Some((2, 7)), &theme);
+        assert_eq!(spans[1].content, "impl (2/7)");
+        // review → review
+        let mut skills = HashSet::new();
+        skills.insert("review".to_string());
+        let spans = build_phase_spans(&skills, None, &theme);
+        assert_eq!(spans[1].content, "review");
+        // commit → delivery
+        let mut skills = HashSet::new();
+        skills.insert("commit".to_string());
+        let spans = build_phase_spans(&skills, None, &theme);
+        assert_eq!(spans[1].content, "delivery");
+        // no workflow skill → empty
+        let spans = build_phase_spans(&HashSet::new(), None, &theme);
+        assert_eq!(spans.len(), 0);
     }

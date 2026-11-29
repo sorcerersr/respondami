@@ -586,7 +586,7 @@ async fn execute_tool_call(ctx: &mut ToolCallCtx<'_>, tc: &ToolCall) -> ToolCall
         let mut result = format!("Skill '{skill_name}' activated.");
         // Read and inject the SKILL.md body (frontmatter stripped, L3)
         if let Some(skill) = ctx.skills.iter().find(|s| s.name == skill_name) {
-            match crate::skills::skill_body(&skill.file_path) {
+            match skill.body() {
                 Some(body) => {
                     result.push_str(&format!(
                         "\n\n<skill_instructions name=\"{skill_name}\">\n{body}\n</skill_instructions>"
@@ -605,6 +605,32 @@ async fn execute_tool_call(ctx: &mut ToolCallCtx<'_>, tc: &ToolCall) -> ToolCall
         // Without this, the activate_skill tool call becomes orphaned
         // (no matching tool result) when context is rebuilt from JSONL,
         // corrupting the message alternation pattern for the LLM.
+        let _ = ctx
+            .tx
+            .send(AgentEvent::SaveAssistantMessage {
+                content: vec![ContentBlock::ToolCall {
+                    tool_call: tc.clone(),
+                }],
+                usage: None,
+            })
+            .await;
+        let _ = ctx
+            .tx
+            .send(AgentEvent::SaveToolResult {
+                tool_call_id: tc.id.clone(),
+                tool_name: tc.name.clone(),
+                tool_args: tc.arguments.clone(),
+                result,
+                images: Vec::new(),
+            })
+            .await;
+        return ToolCallOutcome::Continue;
+    }
+
+    // Handle plan_* tool calls directly (native planning module, no shell).
+    // These are intercepted before normal tool execution, like activate_skill.
+    if let Some(result) = crate::planning::handle_plan_tool(&tc.name, ctx.cwd, &tc.arguments) {
+        push_persisted_context_pair(ctx.current_context, ctx.context_digests, tc, &result);
         let _ = ctx
             .tx
             .send(AgentEvent::SaveAssistantMessage {

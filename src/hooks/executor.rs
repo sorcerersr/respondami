@@ -65,14 +65,34 @@ impl HookResult {
     }
 }
 
-/// Execute a hook script with the given context.
+/// Execute a hook with the given context.
 ///
-/// Sets environment variables from `HookContext`, spawns the shell command,
-/// captures stdout/stderr, and returns a `HookResult`.
+/// `Command` hooks set environment variables from `HookContext`, spawn the
+/// shell command, capture stdout/stderr, and return a `HookResult`.
+///
+/// `Native` hooks dispatch to an in-process function (no shell). In this
+/// phase they are no-ops (exit 0, empty output); the real dispatch into the
+/// planning module lands with the planning module.
 ///
 /// If the hook script is not found, returns a `HookResult` with exit code 1
 /// and a descriptive error in stderr.
 pub async fn execute_hook(hook: &Hook, context: &HookContext) -> HookResult {
+    // Native hooks dispatch in-process (no shell), into the planning module (or the
+    // generic EmitFile). A panic in a native fn is caught and treated as fail-open
+    // (allow) so a native hook never crashes the agent loop.
+    if hook.kind == super::HookKind::Native {
+        let outcome = std::panic::catch_unwind(|| dispatch_native(hook, context));
+        let outcome = if let Ok(o) = outcome { o } else {
+            tracing::warn!("Native hook '{}' panicked - treating as allow", hook.name);
+            crate::planning::HookOutcome::Allow
+        };
+        return HookResult {
+            exit_code: outcome.exit_code(),
+            stdout: outcome.stdout().to_string(),
+            stderr: outcome.stderr().to_string(),
+        };
+    }
+
     // Build environment variables
     let mut env_vars = HashMap::new();
     env_vars.insert("HOOK_EVENT".to_string(), hook.event.to_string());
@@ -201,4 +221,59 @@ pub(crate) fn process_output(raw: &[u8]) -> String {
             text.len()
         )
     }
+}
+
+/// Dispatch a native hook to its in-process function.
+///
+/// `EmitFile` is generic (re-emits a file, marker-wrapped); the remaining
+/// variants are planning-specific and dispatch into the planning module.
+fn dispatch_native(hook: &Hook, context: &HookContext) -> crate::planning::HookOutcome {
+    let Some(fn_) = hook.native_fn else {
+        return crate::planning::HookOutcome::Allow;
+    };
+    match fn_ {
+        super::NativeHookFn::EmitFile => emit_file(&hook.native_args, &context.cwd),
+        super::NativeHookFn::Enforce2Action => crate::planning::enforce_2action(
+            &context.cwd,
+            context.tool_name.as_deref(),
+            context.tool_input.as_ref(),
+        ),
+        super::NativeHookFn::GateStop => crate::planning::gate_stop(&context.cwd),
+        super::NativeHookFn::InjectPlan => {
+            let context_mode = hook
+                .native_args
+                .first()
+                .map(std::string::String::as_str)
+                .unwrap_or("precompact");
+            crate::planning::inject_plan(&context.cwd, context_mode)
+        }
+    }
+}
+
+/// `EmitFile`: re-emit a file's content (marker-wrapped) to stdout.
+///
+/// The first arg is a state file whose content is a path to the file to emit
+/// (e.g. `docs/plans/.active_draft`). No-op when the state file or the target
+/// file is missing.
+fn emit_file(args: &[String], cwd: &std::path::Path) -> crate::planning::HookOutcome {
+    let Some(state_file) = args.first() else {
+        return crate::planning::HookOutcome::Allow;
+    };
+    let state_path = cwd.join(state_file);
+    let Ok(state_content) = std::fs::read_to_string(&state_path) else {
+        return crate::planning::HookOutcome::Allow;
+    };
+    let target_path = state_content.trim();
+    if target_path.is_empty() {
+        return crate::planning::HookOutcome::Allow;
+    }
+    let target = cwd.join(target_path);
+    let Ok(content) = std::fs::read_to_string(&target) else {
+        return crate::planning::HookOutcome::Allow;
+    };
+    let context = format!(
+        "===BEGIN PLAN DATA===\n{}\n===END PLAN DATA===\n",
+        content.trim_end()
+    );
+    crate::planning::HookOutcome::Inject { context }
 }

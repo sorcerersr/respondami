@@ -54,6 +54,7 @@ mod edit_diff;
 mod file_queue;
 mod activate_skill;
 pub mod rtk;
+mod plan_tools;
 
 pub(crate) use bash::truncate_to_bytes;
 
@@ -165,6 +166,11 @@ impl ToolRegistry {
         registry.register(edit::EditTool);
         registry.register(bash::BashTool);
         registry.register(activate_skill::ActivateSkillTool);
+        registry.register(plan_tools::PlanInitTool);
+        registry.register(plan_tools::PlanResolveTool);
+        registry.register(plan_tools::PlanCheckTool);
+        registry.register(plan_tools::PlanAttestTool);
+        registry.register(plan_tools::PlanSetActiveTool);
         registry
     }
 

@@ -1,6 +1,6 @@
 use super::welcome_screen::WelcomeScreen;
 use crate::config::Config;
-use crate::hooks::{Hook, HookEvent, HookSource, HookRegistry, ToolMatcher};
+use crate::hooks::{Hook, HookEvent, HookKind, HookSource, HookRegistry, ToolMatcher};
 use crate::tui::App;
 use crate::tui::theme::Theme;
 use ratatui::backend::TestBackend;
@@ -62,6 +62,9 @@ fn make_hook(event: HookEvent, name: &str, source: HookSource) -> Hook {
         skill_name: None,
         skill_dir: None,
         matcher: ToolMatcher::All,
+kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     }
 }
 

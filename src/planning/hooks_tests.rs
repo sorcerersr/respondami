@@ -1,0 +1,234 @@
+//! Tests for the three native planning hooks: `enforce_2action`, `gate_stop`,
+//! `inject_plan`.
+//!
+//! Covers the 2-Action counter thresholds, planning-file reset, management-
+//! script exemption, the stop-gate stoppability rules, and the injection
+//! markers + tamper block.
+
+use std::path::Path;
+
+use serde_json::json;
+use tempfile::TempDir;
+
+use crate::planning::hooks::{enforce_2action, gate_stop, inject_plan, HookOutcome};
+use crate::planning::state::{planning_root, write_attestation, ACTIVE_PLAN_FILE, PLAN_FILE};
+
+/// Create a plan with the given content and pin it as active.
+fn make_active_plan(dir: &Path, id: &str, content: &str) {
+    let root = planning_root(dir);
+    let plan_dir = root.join(id);
+    std::fs::create_dir_all(&plan_dir).unwrap();
+    std::fs::write(plan_dir.join(PLAN_FILE), content).unwrap();
+    std::fs::write(root.join(ACTIVE_PLAN_FILE), format!("{id}\n")).unwrap();
+}
+
+const INCOMPLETE: &str = "\
+### Phase 1: A
+- **Status:** in_progress
+
+### Phase 2: B
+- **Status:** pending
+";
+
+const COMPLETE: &str = "\
+### Phase 1: A
+- **Status:** complete
+
+### Phase 2: B
+- **Status:** complete
+";
+
+// ---- enforce_2action: no plan ----
+
+#[test]
+fn enforce_2action_no_plan_allows() {
+    let dir = TempDir::new().unwrap();
+    let outcome = enforce_2action(dir.path(), Some("read"), Some(&json!({"path": "x"})));
+    assert!(matches!(outcome, HookOutcome::Allow));
+}
+
+// ---- enforce_2action: counter thresholds ----
+
+#[test]
+fn enforce_2action_read_threshold_blocks() {
+    let dir = TempDir::new().unwrap();
+    make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
+    // 4 reads → the 5th is blocked.
+    for _ in 0..4 {
+        let o = enforce_2action(dir.path(), Some("read"), Some(&json!({"path": "a.rs"})));
+        assert!(matches!(o, HookOutcome::Allow));
+    }
+    let o = enforce_2action(dir.path(), Some("read"), Some(&json!({"path": "b.rs"})));
+    assert!(matches!(o, HookOutcome::Block { .. }));
+}
+
+#[test]
+fn enforce_2action_write_threshold_blocks() {
+    let dir = TempDir::new().unwrap();
+    make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
+    for _ in 0..2 {
+        let o = enforce_2action(dir.path(), Some("write"), Some(&json!({"path": "a.rs"})));
+        assert!(matches!(o, HookOutcome::Allow));
+    }
+    let o = enforce_2action(dir.path(), Some("write"), Some(&json!({"path": "b.rs"})));
+    assert!(matches!(o, HookOutcome::Block { .. }));
+}
+
+#[test]
+fn enforce_2action_bash_threshold_blocks() {
+    let dir = TempDir::new().unwrap();
+    make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
+    for _ in 0..6 {
+        let o = enforce_2action(dir.path(), Some("bash"), Some(&json!({"command": "ls"})));
+        assert!(matches!(o, HookOutcome::Allow));
+    }
+    let o = enforce_2action(dir.path(), Some("bash"), Some(&json!({"command": "ls"})));
+    assert!(matches!(o, HookOutcome::Block { .. }));
+}
+
+// ---- enforce_2action: planning-file reset ----
+
+#[test]
+fn enforce_2action_write_planning_resets_counters() {
+    let dir = TempDir::new().unwrap();
+    make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
+    // Trip the read threshold.
+    for _ in 0..4 {
+        let _ = enforce_2action(dir.path(), Some("read"), Some(&json!({"path": "a.rs"})));
+    }
+    // Writing to findings.md resets all counters.
+    let o = enforce_2action(
+        dir.path(),
+        Some("write"),
+        Some(&json!({"path": ".respondami/planning/2026-11-29-x/findings.md"})),
+    );
+    assert!(matches!(o, HookOutcome::Allow));
+    // The next read is allowed again (counter reset).
+    let o = enforce_2action(dir.path(), Some("read"), Some(&json!({"path": "b.rs"})));
+    assert!(matches!(o, HookOutcome::Allow));
+}
+
+#[test]
+fn enforce_2action_read_planning_exempt() {
+    let dir = TempDir::new().unwrap();
+    make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
+    // Reading a planning file never counts.
+    for _ in 0..10 {
+        let o = enforce_2action(
+            dir.path(),
+            Some("read"),
+            Some(&json!({"path": ".respondami/planning/2026-11-29-x/task_plan.md"})),
+        );
+        assert!(matches!(o, HookOutcome::Allow));
+    }
+}
+
+// ---- enforce_2action: management-script exemption ----
+
+#[test]
+fn enforce_2action_skill_script_exempt() {
+    let dir = TempDir::new().unwrap();
+    make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
+    // Skill management scripts never count.
+    for _ in 0..10 {
+        let o = enforce_2action(
+            dir.path(),
+            Some("bash"),
+            Some(&json!({"command": "sh scripts/init-session.sh"})),
+        );
+        assert!(matches!(o, HookOutcome::Allow));
+    }
+}
+
+// ---- gate_stop ----
+
+#[test]
+fn gate_stop_no_plan_allows() {
+    let dir = TempDir::new().unwrap();
+    assert!(matches!(gate_stop(dir.path()), HookOutcome::Allow));
+}
+
+#[test]
+fn gate_stop_incomplete_blocks() {
+    let dir = TempDir::new().unwrap();
+    make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
+    let o = gate_stop(dir.path());
+    assert!(matches!(o, HookOutcome::Block { .. }));
+}
+
+#[test]
+fn gate_stop_complete_allows() {
+    let dir = TempDir::new().unwrap();
+    make_active_plan(dir.path(), "2026-11-29-x", COMPLETE);
+    assert!(matches!(gate_stop(dir.path()), HookOutcome::Allow));
+}
+
+#[test]
+fn gate_stop_blocked_no_in_progress_allows() {
+    let dir = TempDir::new().unwrap();
+    let content = "\
+### Phase 1: A
+- **Status:** complete
+
+### Phase 2: B
+- **Status:** blocked
+";
+    make_active_plan(dir.path(), "2026-11-29-x", content);
+    assert!(matches!(gate_stop(dir.path()), HookOutcome::Allow));
+}
+
+// ---- inject_plan: precompact markers ----
+
+#[test]
+fn inject_plan_precompact_markers() {
+    let dir = TempDir::new().unwrap();
+    make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
+    let o = inject_plan(dir.path(), "precompact");
+    let HookOutcome::Inject { context } = o else {
+        panic!("expected Inject");
+    };
+    assert!(context.contains("===BEGIN PLAN DATA==="));
+    assert!(context.contains("===END PLAN DATA==="));
+    assert!(context.contains("### Phase 1: A"));
+}
+
+#[test]
+fn inject_plan_no_plan_allows() {
+    let dir = TempDir::new().unwrap();
+    assert!(matches!(inject_plan(dir.path(), "precompact"), HookOutcome::Allow));
+}
+
+// ---- inject_plan: tamper block ----
+
+#[test]
+fn inject_plan_tamper_block() {
+    let dir = TempDir::new().unwrap();
+    make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
+    // Attest the current content, then tamper.
+    let plan = crate::planning::state::resolve_plan_dir(dir.path()).unwrap();
+    let hash = crate::planning::state::sha256_file(&plan.plan_file()).unwrap();
+    write_attestation(&plan, &hash).unwrap();
+    std::fs::write(plan.plan_file(), "TAMPERED").unwrap();
+
+    let o = inject_plan(dir.path(), "precompact");
+    let HookOutcome::Inject { context } = o else {
+        panic!("expected Inject");
+    };
+    assert!(context.contains("[PLAN TAMPERED"));
+}
+
+// ---- HookOutcome accessors ----
+
+#[test]
+fn hook_outcome_accessors() {
+    assert_eq!(HookOutcome::Allow.exit_code(), 0);
+    assert_eq!(HookOutcome::Block { message: "m".into() }.exit_code(), 2);
+    assert_eq!(
+        HookOutcome::Inject { context: "c".into() }.stdout(),
+        "c"
+    );
+    assert_eq!(
+        HookOutcome::Block { message: "m".into() }.stderr(),
+        "m"
+    );
+}

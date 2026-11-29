@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::hooks::HookEvent;
+use crate::hooks::{HookEvent, HookKind, NativeHookFn};
 
 // ---------------------------------------------------------------------------
 // Data model
@@ -27,6 +27,8 @@ pub enum SkillSource {
     Global,
     /// `.respondami/skills/`
     Project,
+    /// Compiled into the binary (`src/embedded_skills/`)
+    Embedded,
 }
 
 impl std::fmt::Display for SkillSource {
@@ -34,6 +36,7 @@ impl std::fmt::Display for SkillSource {
         match self {
             SkillSource::Global => write!(f, "global"),
             SkillSource::Project => write!(f, "project"),
+            SkillSource::Embedded => write!(f, "embedded"),
         }
     }
 }
@@ -49,9 +52,16 @@ pub struct SkillHook {
     /// The lifecycle event this hook fires on.
     pub event: HookEvent,
     /// The shell command to execute (run via `bash -c`).
+    /// Empty for `Native` hooks.
     pub command: String,
     /// Optional tool-name regex filter (`PreToolUse`/`PostToolUse` only).
     pub matcher: Option<String>,
+    /// The kind of hook (`Command` or `Native`).
+    pub kind: HookKind,
+    /// The native function (for `Native` hooks only).
+    pub native_fn: Option<NativeHookFn>,
+    /// Arguments to the native function (for `Native` hooks only).
+    pub native_args: Vec<String>,
 }
 
 /// A discovered and parsed skill.
@@ -68,11 +78,32 @@ pub struct Skill {
     /// Hooks declared in the frontmatter `hooks:` block.
     pub hooks: Vec<SkillHook>,
     /// Absolute path to the `SKILL.md` file.
+    /// For embedded skills, this is a synthetic path under the binary's
+    /// embedded-skills root (used for `SKILL_DIR` and display).
     pub file_path: PathBuf,
     /// Parent directory of `SKILL.md` (the `SKILL_DIR` value).
     pub base_dir: PathBuf,
     /// Where the skill was loaded from.
     pub source: SkillSource,
+    /// The body of the skill (frontmatter stripped). For embedded skills this
+    /// is set at compile time via `include_str!`; for file-based skills it is
+    /// `None` and read from disk on demand via [`Skill::body`].
+    pub embedded_body: Option<String>,
+}
+
+impl Skill {
+    /// Return the skill body (frontmatter stripped).
+    ///
+    /// For embedded skills, returns the compile-time body. For file-based
+    /// skills, reads the `SKILL.md` from disk. `None` only when a file-based
+    /// skill's file cannot be read.
+    #[must_use]
+    pub fn body(&self) -> Option<String> {
+        if let Some(body) = &self.embedded_body {
+            return Some(body.clone());
+        }
+        skill_body(&self.file_path)
+    }
 }
 
 /// Diagnostics from skill loading (warnings, collisions).
@@ -122,15 +153,26 @@ pub(crate) struct SkillHookGroup {
     pub(crate) hooks: Vec<SkillHookCommand>,
 }
 
-/// One hook command entry (`type` + `command`).
+/// One hook command entry (`type` + `command` for shell hooks, or `type: native`
+/// + `fn` + `args` for native hooks).
 #[derive(Debug, Deserialize)]
 pub(crate) struct SkillHookCommand {
-    /// Must be `command`; anything else is a warning + skipped entry.
+    /// `command` or `native`; anything else is a warning + skipped entry.
     #[serde(default, rename = "type")]
     pub(crate) hook_type: Option<String>,
-    /// The shell command to execute.
+    /// The shell command to execute (for `command` type).
     #[serde(default)]
     pub(crate) command: Option<String>,
+    /// The native function name (for `native` type).
+    ///
+    /// `fn` is a Rust keyword, so the field is `fn_name`; the rename keeps the
+    /// YAML key as `fn` (noyalib's struct deserializer drops un-renamed `fn`
+    /// keys).
+    #[serde(default, rename = "fn")]
+    pub(crate) fn_name: Option<String>,
+    /// Arguments to the native function (for `native` type).
+    #[serde(default)]
+    pub(crate) args: Vec<String>,
 }
 
 /// Parse YAML frontmatter from the beginning of a file.
@@ -163,6 +205,14 @@ pub(crate) fn parse_frontmatter(content: &str) -> Option<(SkillFrontmatter, Stri
 #[must_use]
 pub fn skill_body(path: &Path) -> Option<String> {
     let content = fs::read_to_string(path).ok()?;
+    Some(extract_body(&content))
+}
+
+/// Extract the body (frontmatter stripped) from a skill's content.
+///
+/// A content without a `--- ... ---` frontmatter block is returned as-is
+/// (trimmed). Shared by file-based [`skill_body`] and embedded skills.
+fn extract_body(content: &str) -> String {
     let trimmed = content.trim_start();
     let after_first = trimmed.strip_prefix("---");
     let end = after_first.and_then(|a| a.find("---"));
@@ -170,7 +220,22 @@ pub fn skill_body(path: &Path) -> Option<String> {
         (Some(a), Some(e)) => &a[e + 3..],
         _ => trimmed,
     };
-    Some(body.trim().to_string())
+    body.trim().to_string()
+}
+
+/// Parse a native function name from frontmatter into a `NativeHookFn`.
+///
+/// Returns `None` for unknown names — callers should warn and skip the
+/// entry rather than fail the whole load.
+#[must_use]
+pub(crate) fn native_fn_from_name(name: &str) -> Option<NativeHookFn> {
+    match name {
+        "emit_file" => Some(NativeHookFn::EmitFile),
+        "enforce_2action" => Some(NativeHookFn::Enforce2Action),
+        "gate_stop" => Some(NativeHookFn::GateStop),
+        "inject_plan" => Some(NativeHookFn::InjectPlan),
+        _ => None,
+    }
 }
 
 /// Parse the `hooks:` field from a raw frontmatter YAML block.
@@ -220,21 +285,47 @@ pub(crate) fn parse_hooks_field(yaml_block: &str) -> (Vec<SkillHook>, Vec<String
         };
         for group in group_list {
             for entry in &group.hooks {
-                if entry.hook_type.as_deref() != Some("command") {
-                    warnings.push(format!(
-                        "hook for {event_name}: type must be \"command\""
-                    ));
-                    continue;
+                match entry.hook_type.as_deref() {
+                    Some("command") => {
+                        let Some(command) = entry.command.clone().filter(|c| !c.trim().is_empty()) else {
+                            warnings.push(format!("hook for {event_name}: missing command"));
+                            continue;
+                        };
+                        hooks.push(SkillHook {
+                            event: *event,
+                            command,
+                            matcher: group.matcher.clone(),
+                            kind: HookKind::Command,
+                            native_fn: None,
+                            native_args: Vec::new(),
+                        });
+                    }
+                    Some("native") => {
+                        let Some(fn_name) = entry.fn_name.clone() else {
+                            warnings.push(format!("hook for {event_name}: native hook missing fn"));
+                            continue;
+                        };
+                        let Some(native_fn) = native_fn_from_name(&fn_name) else {
+                            warnings.push(format!(
+                                "hook for {event_name}: unknown native fn \"{fn_name}\""
+                            ));
+                            continue;
+                        };
+                        hooks.push(SkillHook {
+                            event: *event,
+                            command: String::new(),
+                            matcher: group.matcher.clone(),
+                            kind: HookKind::Native,
+                            native_fn: Some(native_fn),
+                            native_args: entry.args.clone(),
+                        });
+                    }
+                    _ => {
+                        warnings.push(format!(
+                            "hook for {event_name}: type must be \"command\" or \"native\""
+                        ));
+                    }
                 }
-                let Some(command) = entry.command.clone().filter(|c| !c.trim().is_empty()) else {
-                    warnings.push(format!("hook for {event_name}: missing command"));
-                    continue;
-                };
-                hooks.push(SkillHook {
-                    event: *event,
-                    command,
-                    matcher: group.matcher.clone(),
-                });
             }
         }
     }
@@ -351,6 +442,7 @@ pub(crate) fn parse_skill(file_path: &Path, source: SkillSource) -> Result<(Skil
                     file_path: absolute_path,
                     base_dir,
                     source,
+                    embedded_body: None,
                 },
                 diagnostics,
             ));
@@ -387,6 +479,7 @@ pub(crate) fn parse_skill(file_path: &Path, source: SkillSource) -> Result<(Skil
             file_path: absolute_path,
             base_dir,
             source,
+            embedded_body: None,
         },
         diagnostics,
     ))
@@ -444,6 +537,7 @@ pub(crate) fn load_skills_from_dir(dir: &Path, source: SkillSource) -> Vec<(Skil
                                 file_path: skill_md.clone(),
                                 base_dir: path.clone(),
                                 source,
+                                embedded_body: None,
                             },
                             vec![SkillDiagnostic {
                                 level: DiagnosticLevel::Warning,
@@ -461,25 +555,80 @@ pub(crate) fn load_skills_from_dir(dir: &Path, source: SkillSource) -> Vec<(Skil
 }
 
 // ---------------------------------------------------------------------------
+// Embedded skills
+// ---------------------------------------------------------------------------
+
+/// The embedded skills, compiled into the binary via `include_str!`.
+///
+/// These are the first-class workflow skills for `sdd` mode. They are always
+/// loaded and take priority over user/project skills on name collision (R-12).
+#[must_use]
+pub fn embedded_skills() -> Vec<Skill> {
+    const RAW: &[(&str, &str)] = &[
+        ("refine", include_str!("embedded_skills/refine/SKILL.md")),
+        ("implement", include_str!("embedded_skills/implement/SKILL.md")),
+        ("review", include_str!("embedded_skills/review/SKILL.md")),
+        ("commit", include_str!("embedded_skills/commit/SKILL.md")),
+    ];
+    RAW.iter().map(|(name, content)| parse_embedded_skill(name, content)).collect()
+}
+
+/// Parse an embedded skill from a compile-time string.
+///
+/// The body is captured at compile time (`embedded_body`), so the skill is
+/// self-contained and never reads from disk. A synthetic `file_path` under
+/// `embedded/<name>/` is used for `SKILL_DIR` and display.
+fn parse_embedded_skill(name: &str, content: &str) -> Skill {
+    let (frontmatter, hooks) = match parse_frontmatter(content) {
+        Some((fm, yaml_block)) => {
+            let (hooks, _warnings) = parse_hooks_field(&yaml_block);
+            (fm, hooks)
+        }
+        None => (SkillFrontmatter::default(), Vec::new()),
+    };
+
+    let base_dir = PathBuf::from(format!("embedded/{name}"));
+    let file_path = base_dir.join("SKILL.md");
+
+    Skill {
+        name: frontmatter.name.clone().unwrap_or_else(|| name.to_string()),
+        description: frontmatter.description.clone().unwrap_or_default(),
+        license: frontmatter.license.clone(),
+        metadata: frontmatter.metadata.clone().unwrap_or_default(),
+        hooks,
+        file_path,
+        base_dir,
+        source: SkillSource::Embedded,
+        embedded_body: Some(extract_body(content)),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
 /// Load skills from all configured locations.
 ///
-/// Project skills take priority over global skills on name collision.
-/// Returns `(skills, diagnostics)`. Skills with empty descriptions are excluded
-/// from the returned vec but diagnostics are still included.
+/// Skills are merged with the collision rule (R-12): priority is
+/// embedded > project > user. On a name collision the higher-priority skill
+/// keeps the canonical name and the lower-priority skill is renamed with its
+/// source suffix (`-project`/`-user`), applied recursively until the name is
+/// free. No skill is ever silently dropped; a collision diagnostic is emitted
+/// for each rename. Returns `(skills, diagnostics)`; skills with empty
+/// descriptions are excluded from the returned vec but diagnostics are kept.
 #[must_use]
 pub fn load_skills(config_dir: &Path, cwd: &Path) -> (Vec<Skill>, Vec<SkillDiagnostic>) {
     let global_dir = config_dir.join("skills");
     let project_dir = cwd.join(".respondami").join("skills");
 
+    let embedded = embedded_skills();
     let global_results = load_skills_from_dir(&global_dir, SkillSource::Global);
     let project_results = load_skills_from_dir(&project_dir, SkillSource::Project);
 
     let mut all_diagnostics: Vec<SkillDiagnostic> = Vec::new();
 
-    // Collect all diagnostics
+    // Collect all parse diagnostics (embedded skills are compile-time and
+    // never produce parse diagnostics).
     for (_, diags) in &global_results {
         all_diagnostics.extend(diags.iter().cloned());
     }
@@ -487,38 +636,69 @@ pub fn load_skills(config_dir: &Path, cwd: &Path) -> (Vec<Skill>, Vec<SkillDiagn
         all_diagnostics.extend(diags.iter().cloned());
     }
 
-    // Build a map: name → skill (project wins over global)
-    let mut skill_map: std::collections::HashMap<String, Skill> = std::collections::HashMap::new();
+    // Insert in priority order: embedded, project, global (user). The
+    // higher-priority skill is inserted first and keeps its name; a
+    // lower-priority skill that collides is renamed (R-12).
+    let ordered: Vec<&Skill> = embedded
+        .iter()
+        .chain(
+            project_results
+                .iter()
+                .filter(|(s, _)| !s.description.is_empty())
+                .map(|(s, _)| s),
+        )
+        .chain(
+            global_results
+                .iter()
+                .filter(|(s, _)| !s.description.is_empty())
+                .map(|(s, _)| s),
+        )
+        .collect();
 
-    // Insert global skills first
-    for (skill, _) in global_results {
-        if !skill.description.is_empty() {
-            skill_map.insert(skill.name.clone(), skill);
-        }
-    }
+    let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut skills: Vec<Skill> = Vec::new();
 
-    // Insert project skills (overwrite global on collision)
-    for (skill, _) in project_results {
-        if !skill.description.is_empty() {
-            if skill_map.contains_key(&skill.name) {
-                all_diagnostics.push(SkillDiagnostic {
-                    level: DiagnosticLevel::Collision,
-                    message: format!(
-                        "project skill \"{}\" overrides global skill",
-                        skill.name
-                    ),
-                    path: skill.file_path.clone(),
-                });
-            }
-            skill_map.insert(skill.name.clone(), skill);
+    for skill in &ordered {
+        let final_name = resolve_collision(&skill.name, skill.source, &taken);
+        if final_name != skill.name {
+            all_diagnostics.push(SkillDiagnostic {
+                level: DiagnosticLevel::Collision,
+                message: format!(
+                    "{} skill \"{}\" renamed to \"{}\" (name collision)",
+                    skill.source, skill.name, final_name
+                ),
+                path: skill.file_path.clone(),
+            });
         }
+        taken.insert(final_name.clone());
+        let mut renamed = (*skill).clone();
+        renamed.name = final_name;
+        skills.push(renamed);
     }
 
     // Sort by name for deterministic order
-    let mut skills: Vec<Skill> = skill_map.into_values().collect();
     skills.sort_by(|a, b| a.name.cmp(&b.name));
 
     (skills, all_diagnostics)
+}
+
+/// Resolve a skill name collision by re-applying the source suffix until the
+/// name is free (R-12). The suffix is applied recursively: `foo` →
+/// `foo-project` → `foo-project-project`, and so on.
+fn resolve_collision(name: &str, source: SkillSource, taken: &std::collections::HashSet<String>) -> String {
+    if !taken.contains(name) {
+        return name.to_string();
+    }
+    let suffix = match source {
+        SkillSource::Project => "project",
+        SkillSource::Global => "user",
+        SkillSource::Embedded => "embedded",
+    };
+    let mut candidate = format!("{name}-{suffix}");
+    while taken.contains(&candidate) {
+        candidate = format!("{candidate}-{suffix}");
+    }
+    candidate
 }
 
 /// Format skills as an XML block for the system prompt.
