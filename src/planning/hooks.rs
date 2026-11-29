@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use crate::planning::check::{check_complete, StatusCounts};
+use crate::planning::check::{check_complete, extract_status, StatusCounts};
 use crate::planning::state::{
     read_hook_state, resolve_plan_dir, write_hook_state, ResolvedPlan,
 };
@@ -417,8 +417,8 @@ fn phases(content: &str) -> Vec<Phase> {
             });
         }
         if let Some(p) = current.as_mut() {
-            if let Some(s) = line.trim().strip_prefix("**Status:**") {
-                p.status = s.trim().to_string();
+            if let Some(s) = extract_status(line.trim()) {
+                p.status = s.to_string();
             }
             p.section.push_str(line);
             p.section.push('\n');

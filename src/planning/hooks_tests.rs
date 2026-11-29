@@ -123,6 +123,32 @@ fn enforce_2action_read_planning_exempt() {
     }
 }
 
+// ---- enforce_2action: status rollup in the block message (regression) ----
+
+#[test]
+fn enforce_2action_block_message_rollup_shows_statuses() {
+    let dir = TempDir::new().unwrap();
+    make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
+    // Trip the read threshold.
+    for _ in 0..4 {
+        let _ = enforce_2action(dir.path(), Some("read"), Some(&json!({"path": "a.rs"})));
+    }
+    let o = enforce_2action(dir.path(), Some("read"), Some(&json!({"path": "b.rs"})));
+    let HookOutcome::Block { message } = o else {
+        panic!("expected Block");
+    };
+    // The rollup must show the real statuses, not `unknown`.
+    assert!(
+        message.contains("Phase 1: in_progress"),
+        "missing Phase 1 status: {message}"
+    );
+    assert!(
+        message.contains("Phase 2: pending"),
+        "missing Phase 2 status: {message}"
+    );
+    assert!(!message.contains("unknown"), "rollup contains unknown: {message}");
+}
+
 // ---- enforce_2action: management-script exemption ----
 
 #[test]
@@ -196,6 +222,30 @@ fn inject_plan_precompact_markers() {
 fn inject_plan_no_plan_allows() {
     let dir = TempDir::new().unwrap();
     assert!(matches!(inject_plan(dir.path(), "precompact"), HookOutcome::Allow));
+}
+
+// ---- inject_plan: pretool current-phase fallback (regression) ----
+
+#[test]
+fn inject_plan_pretool_fallback_picks_in_progress() {
+    let dir = TempDir::new().unwrap();
+    // No `## Current Phase` field; Phase 2 is in_progress (bullet-prefixed).
+    let content = "\
+### Phase 1: A
+- **Status:** complete
+
+### Phase 2: B
+- **Status:** in_progress
+";
+    make_active_plan(dir.path(), "2026-11-29-x", content);
+    let o = inject_plan(dir.path(), "pretool");
+    let HookOutcome::Inject { context } = o else {
+        panic!("expected Inject");
+    };
+    assert!(
+        context.contains("## Current Phase 2: B"),
+        "missing current phase: {context}"
+    );
 }
 
 // ---- inject_plan: tamper block ----

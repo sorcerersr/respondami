@@ -4,7 +4,7 @@
 //! `## Current Phase` field (cross-checked against the phase statuses) and the
 //! total phase count.
 
-use crate::planning::check::parse_status_counts;
+use crate::planning::check::{extract_status, parse_status_counts};
 use crate::planning::state::ResolvedPlan;
 
 /// The `(current, total)` phase pair.
@@ -83,8 +83,8 @@ fn current_phase_field(content: &str) -> Option<usize> {
 
 /// The first `### Phase N` whose `**Status:**` is `status`.
 ///
-/// The status line may be bullet-prefixed (`- **Status:** in_progress`), so a
-/// leading `- ` is stripped before matching.
+/// The status line may be bullet-prefixed (`- **Status:** in_progress`);
+/// `extract_status` handles the bullet.
 fn first_phase_with_status(content: &str, status: &str) -> Option<usize> {
     let mut phase_num: Option<usize> = None;
     for line in content.lines() {
@@ -92,12 +92,12 @@ fn first_phase_with_status(content: &str, status: &str) -> Option<usize> {
         if trimmed.starts_with("### Phase") {
             phase_num = phase_number(trimmed);
         }
-        let status_line = trimmed.strip_prefix("- ").unwrap_or(trimmed);
         if let Some(n) = phase_num
-            && let Some(s) = status_line.strip_prefix("**Status:**")
-                && s.trim() == status {
-                    return Some(n);
-                }
+            && let Some(s) = extract_status(trimmed)
+                && s == status
+        {
+            return Some(n);
+        }
     }
     None
 }

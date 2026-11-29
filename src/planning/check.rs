@@ -83,8 +83,9 @@ pub fn parse_status_counts(content: &str) -> StatusCounts {
 ///
 /// The value may be bullet-prefixed (`- **Status:** complete`), so strip a
 /// leading `- ` bullet before matching (parity with the shell `grep -cF`
-/// substring match).
-fn extract_status(line: &str) -> Option<&str> {
+/// substring match). The line must be trimmed by the caller.
+#[must_use]
+pub(crate) fn extract_status(line: &str) -> Option<&str> {
     let rest = line.strip_prefix("- ").unwrap_or(line);
     let rest = rest.strip_prefix("**Status:**")?;
     Some(rest.trim())
