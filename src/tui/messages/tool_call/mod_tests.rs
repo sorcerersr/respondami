@@ -573,8 +573,8 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         ));
         card.text = "Found it in src/auth.rs".to_string();
         let lines = card.content_lines(&theme);
-        // Fixed size: always 20 content lines (padded with empty lines).
-        assert_eq!(lines.len(), 20);
+        // Fixed size: always 15 content lines (padded with empty lines).
+        assert_eq!(lines.len(), 15);
     }
 
     /// The live view follows the tail: when the transcript outgrows the
@@ -594,10 +594,10 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         card.text = (1..=5).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
 
         let lines = card.content_lines(&theme);
-        // Fixed size: marker + 19 newest lines = 20 total.
-        assert_eq!(lines.len(), 20);
-        // The marker reports how many lines scrolled out (33 - 19 = 14).
-        assert!(lines[0].to_string().contains("14 lines above"));
+        // Fixed size: marker + 14 newest lines = 15 total.
+        assert_eq!(lines.len(), 15);
+        // The marker reports how many lines scrolled out (33 - 14 = 19).
+        assert!(lines[0].to_string().contains("19 lines above"));
         // The task scrolled out of the top.
         assert!(!lines.iter().any(|l| l.to_string().contains("Review the staged changes")));
         // The newest lines are visible (the last text line is the final line).
@@ -625,10 +625,10 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         card.text = "done".to_string();
 
         let lines = card.content_lines(&theme);
-        // Fixed size: marker + 19 newest lines = 20 total.
-        assert_eq!(lines.len(), 20);
-        // The marker reports how many lines scrolled out (30 - 19 = 11).
-        assert!(lines[0].to_string().contains("11 lines above"));
+        // Fixed size: marker + 14 newest lines = 15 total.
+        assert_eq!(lines.len(), 15);
+        // The marker reports how many lines scrolled out (30 - 14 = 16).
+        assert!(lines[0].to_string().contains("16 lines above"));
         // The body is visible (the last text line is the final line).
         assert!(lines.last().unwrap().to_string().contains("done"));
         // The task scrolled out of the top (check for the exact first line).
@@ -648,8 +648,8 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         card.text = "done".to_string();
 
         let lines = card.content_lines(&theme);
-        // Fixed size: 7 content lines padded to 20, no marker.
-        assert_eq!(lines.len(), 20);
+        // Fixed size: 7 content lines padded to 15, no marker.
+        assert_eq!(lines.len(), 15);
         // The task is visible.
         assert!(lines[0].to_string().contains("line1"));
         // No marker.
@@ -671,7 +671,7 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         assert_eq!(lines.len(), 1);
     }
 
-    /// A subagent card's height is fixed at 22 (2 header + 20 content).
+    /// A subagent card's height is fixed at 17 (2 header + 15 content).
     #[test]
     fn subagent_height() {
         let theme = Theme::gh_dark();
@@ -679,8 +679,8 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         let msg = ToolCallMessage {
             variant: ToolCallVariant::Subagent(card),
         };
-        // Fixed size: 2 header + 20 content = 22
-        assert_eq!(msg.height(80, &theme), 22);
+        // Fixed size: 2 header + 15 content = 17
+        assert_eq!(msg.height(80, &theme), 17);
     }
 
     /// A collapsed subagent card's height is smaller.

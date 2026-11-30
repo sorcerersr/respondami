@@ -17,9 +17,9 @@ use ratatui_widgets::FilledHeaderBar;
 
 use crate::tui::theme::Theme;
 
-/// The subagent card is taller than the other tool cards: 22 lines total
-/// (2 header + 20 content), so the live transcript has more room.
-const SUBAGENT_MAX_CONTENT_LINES: usize = 20;
+/// The subagent card is taller than the other tool cards: 17 lines total
+/// (2 header + 15 content), so the live transcript has more room.
+const SUBAGENT_MAX_CONTENT_LINES: usize = 15;
 
 /// Terminal state of a subagent run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
