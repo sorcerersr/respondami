@@ -576,15 +576,14 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         assert_eq!(lines.len(), 5);
     }
 
-    /// The live view follows the tail: when the transcript outgrows the body
-    /// budget, the task header stays and the newest lines are shown (oldest
-    /// scroll out of the top with a marker).
+    /// The live view follows the tail: when the transcript outgrows the
+    /// budget, the oldest lines (including the task) scroll out of the top
+    /// with a marker, and the newest lines are always visible.
     #[test]
     fn subagent_content_lines_bottom_follows() {
         let theme = Theme::gh_dark();
         let mut card = SubagentToolCall::new("review", "Review the staged changes", 1000);
-        // 15 nested rows + 5 text lines = 21 body lines; the budget is
-        // MAX_CONTENT_LINES - 2 (task + blank) = 8.
+        // 15 nested rows + 5 text lines = 21 body lines; total = 1 (task) + 1 (blank) + 21 = 23.
         for i in 0..15 {
             card.nested_tool_calls.push(NestedToolCall::from_args(
                 "read",
@@ -594,16 +593,66 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         card.text = (1..=5).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
 
         let lines = card.content_lines(&theme);
-        // Task + blank + marker + 8 newest body lines = 11 total.
+        // Marker + 10 newest lines = 11 total.
         assert_eq!(lines.len(), 11);
-        // The task header survives.
-        assert!(lines[0].to_string().contains("Review the staged changes"));
-        // The marker reports how many lines scrolled out (21 - 8 = 13).
-        assert!(lines[2].to_string().contains("13 lines above"));
+        // The marker reports how many lines scrolled out (23 - 10 = 13).
+        assert!(lines[0].to_string().contains("13 lines above"));
+        // The task scrolled out of the top.
+        assert!(!lines.iter().any(|l| l.to_string().contains("Review the staged changes")));
         // The newest lines are visible (the last text line is the final line).
         assert!(lines.last().unwrap().to_string().contains("line 5"));
         // An early line scrolled out of the top.
         assert!(!lines.iter().any(|l| l.to_string().contains("src/f0.rs")));
+    }
+
+    /// A long task with a small body: the body is always visible, the task scrolls off.
+    #[test]
+    fn subagent_content_lines_long_task_small_body() {
+        let theme = Theme::gh_dark();
+        // 15-line task
+        let task = (1..=15).map(|i| format!("task line {i}")).collect::<Vec<_>>().join("\n");
+        let mut card = SubagentToolCall::new("review", &task, 1000);
+        // 2 nested rows + 1 text line = 3 body lines; total = 15 + 1 + 2 + 1 + 1 = 20.
+        card.nested_tool_calls.push(NestedToolCall::from_args(
+            "read",
+            &serde_json::json!({"path": "src/a.rs"}),
+        ));
+        card.nested_tool_calls.push(NestedToolCall::from_args(
+            "bash",
+            &serde_json::json!({"command": "ls"}),
+        ));
+        card.text = "done".to_string();
+
+        let lines = card.content_lines(&theme);
+        // Marker + 10 newest lines = 11 total.
+        assert_eq!(lines.len(), 11);
+        // The marker reports how many lines scrolled out (20 - 10 = 10).
+        assert!(lines[0].to_string().contains("10 lines above"));
+        // The body is visible (the last text line is the final line).
+        assert!(lines.last().unwrap().to_string().contains("done"));
+        // The task scrolled out of the top (check for the exact first line).
+        assert!(!lines.iter().any(|l| l.to_string().trim() == "task line 1"));
+    }
+
+    /// A short task with a small body: the task is visible, no marker.
+    #[test]
+    fn subagent_content_lines_short_task_small_body() {
+        let theme = Theme::gh_dark();
+        let task = "line1\nline2\nline3";
+        let mut card = SubagentToolCall::new("research", task, 1000);
+        card.nested_tool_calls.push(NestedToolCall::from_args(
+            "read",
+            &serde_json::json!({"path": "src/a.rs"}),
+        ));
+        card.text = "done".to_string();
+
+        let lines = card.content_lines(&theme);
+        // 3 (task) + 1 (blank) + 1 (nested) + 1 (blank) + 1 (text) = 7 total, no marker.
+        assert_eq!(lines.len(), 7);
+        // The task is visible.
+        assert!(lines[0].to_string().contains("line1"));
+        // No marker.
+        assert!(!lines.iter().any(|l| l.to_string().contains("lines above")));
     }
 
     /// The collapsed lines show the result (or a placeholder when running).
