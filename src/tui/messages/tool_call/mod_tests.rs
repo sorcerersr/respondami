@@ -583,8 +583,8 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
     fn subagent_content_lines_bottom_follows() {
         let theme = Theme::gh_dark();
         let mut card = SubagentToolCall::new("review", "Review the staged changes", 1000);
-        // 15 nested rows + 5 text lines = 21 body lines; total = 1 (task) + 1 (blank) + 21 = 23.
-        for i in 0..15 {
+        // 25 nested rows + 5 text lines = 30 body lines; total = 1 (task) + 1 (blank) + 30 + 1 (blank) = 33.
+        for i in 0..25 {
             card.nested_tool_calls.push(NestedToolCall::from_args(
                 "read",
                 &serde_json::json!({"path": format!("src/f{i}.rs")}),
@@ -593,9 +593,9 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         card.text = (1..=5).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
 
         let lines = card.content_lines(&theme);
-        // Marker + 10 newest lines = 11 total.
-        assert_eq!(lines.len(), 11);
-        // The marker reports how many lines scrolled out (23 - 10 = 13).
+        // Marker + 20 newest lines = 21 total.
+        assert_eq!(lines.len(), 21);
+        // The marker reports how many lines scrolled out (33 - 20 = 13).
         assert!(lines[0].to_string().contains("13 lines above"));
         // The task scrolled out of the top.
         assert!(!lines.iter().any(|l| l.to_string().contains("Review the staged changes")));
@@ -609,10 +609,10 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
     #[test]
     fn subagent_content_lines_long_task_small_body() {
         let theme = Theme::gh_dark();
-        // 15-line task
-        let task = (1..=15).map(|i| format!("task line {i}")).collect::<Vec<_>>().join("\n");
+        // 25-line task
+        let task = (1..=25).map(|i| format!("task line {i}")).collect::<Vec<_>>().join("\n");
         let mut card = SubagentToolCall::new("review", &task, 1000);
-        // 2 nested rows + 1 text line = 3 body lines; total = 15 + 1 + 2 + 1 + 1 = 20.
+        // 2 nested rows + 1 text line; total = 25 + 1 + 2 + 1 + 1 = 30.
         card.nested_tool_calls.push(NestedToolCall::from_args(
             "read",
             &serde_json::json!({"path": "src/a.rs"}),
@@ -624,9 +624,9 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         card.text = "done".to_string();
 
         let lines = card.content_lines(&theme);
-        // Marker + 10 newest lines = 11 total.
-        assert_eq!(lines.len(), 11);
-        // The marker reports how many lines scrolled out (20 - 10 = 10).
+        // Marker + 20 newest lines = 21 total.
+        assert_eq!(lines.len(), 21);
+        // The marker reports how many lines scrolled out (30 - 20 = 10).
         assert!(lines[0].to_string().contains("10 lines above"));
         // The body is visible (the last text line is the final line).
         assert!(lines.last().unwrap().to_string().contains("done"));

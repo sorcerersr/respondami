@@ -17,7 +17,9 @@ use ratatui_widgets::FilledHeaderBar;
 
 use crate::tui::theme::Theme;
 
-use super::MAX_CONTENT_LINES;
+/// The subagent card is taller than the other tool cards: 22 lines total
+/// (2 header + 20 content), so the live transcript has more room.
+const SUBAGENT_MAX_CONTENT_LINES: usize = 20;
 
 /// Terminal state of a subagent run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,14 +245,14 @@ impl SubagentToolCall {
         }
 
         // Bottom-follow: keep the newest lines; the task scrolls off the top.
-        if lines.len() > MAX_CONTENT_LINES {
-            let above = lines.len() - MAX_CONTENT_LINES;
-            let mut result = Vec::with_capacity(MAX_CONTENT_LINES + 1);
+        if lines.len() > SUBAGENT_MAX_CONTENT_LINES {
+            let above = lines.len() - SUBAGENT_MAX_CONTENT_LINES;
+            let mut result = Vec::with_capacity(SUBAGENT_MAX_CONTENT_LINES + 1);
             result.push(Line::from(Span::styled(
                 format!("  ... ({above} lines above)"),
                 theme.tool_truncated_style(),
             )));
-            result.extend(lines[lines.len() - MAX_CONTENT_LINES..].to_vec());
+            result.extend(lines[lines.len() - SUBAGENT_MAX_CONTENT_LINES..].to_vec());
             result
         } else {
             lines
@@ -272,13 +274,13 @@ impl SubagentToolCall {
         let text_lines: Vec<String> = text.lines().map(std::string::ToString::to_string).collect();
         let total = text_lines.len();
         let mut lines: Vec<Line<'static>> = Vec::new();
-        if total > MAX_CONTENT_LINES {
-            let above = total - MAX_CONTENT_LINES;
+        if total > SUBAGENT_MAX_CONTENT_LINES {
+            let above = total - SUBAGENT_MAX_CONTENT_LINES;
             lines.push(Line::from(Span::styled(
                 format!("... ({above} lines above)"),
                 theme.tool_truncated_style(),
             )));
-            for line in &text_lines[total - MAX_CONTENT_LINES..] {
+            for line in &text_lines[total - SUBAGENT_MAX_CONTENT_LINES..] {
                 lines.push(Line::from(Span::styled(
                     line.clone(),
                     theme.tool_content_style(),
