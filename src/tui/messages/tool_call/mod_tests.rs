@@ -561,7 +561,8 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         assert_eq!(card.header_color(&theme), theme.orange);
     }
 
-    /// The content lines include the task, nested tool calls, and streamed text.
+    /// The content lines include the task, nested tool calls, and streamed text,
+    /// padded to a fixed 20 content lines.
     #[test]
     fn subagent_content_lines() {
         let theme = Theme::gh_dark();
@@ -572,8 +573,8 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         ));
         card.text = "Found it in src/auth.rs".to_string();
         let lines = card.content_lines(&theme);
-        // Task line + blank + 1 nested row + blank + 1 text line = 5
-        assert_eq!(lines.len(), 5);
+        // Fixed size: always 20 content lines (padded with empty lines).
+        assert_eq!(lines.len(), 20);
     }
 
     /// The live view follows the tail: when the transcript outgrows the
@@ -593,10 +594,10 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         card.text = (1..=5).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
 
         let lines = card.content_lines(&theme);
-        // Marker + 20 newest lines = 21 total.
-        assert_eq!(lines.len(), 21);
-        // The marker reports how many lines scrolled out (33 - 20 = 13).
-        assert!(lines[0].to_string().contains("13 lines above"));
+        // Fixed size: marker + 19 newest lines = 20 total.
+        assert_eq!(lines.len(), 20);
+        // The marker reports how many lines scrolled out (33 - 19 = 14).
+        assert!(lines[0].to_string().contains("14 lines above"));
         // The task scrolled out of the top.
         assert!(!lines.iter().any(|l| l.to_string().contains("Review the staged changes")));
         // The newest lines are visible (the last text line is the final line).
@@ -624,10 +625,10 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         card.text = "done".to_string();
 
         let lines = card.content_lines(&theme);
-        // Marker + 20 newest lines = 21 total.
-        assert_eq!(lines.len(), 21);
-        // The marker reports how many lines scrolled out (30 - 20 = 10).
-        assert!(lines[0].to_string().contains("10 lines above"));
+        // Fixed size: marker + 19 newest lines = 20 total.
+        assert_eq!(lines.len(), 20);
+        // The marker reports how many lines scrolled out (30 - 19 = 11).
+        assert!(lines[0].to_string().contains("11 lines above"));
         // The body is visible (the last text line is the final line).
         assert!(lines.last().unwrap().to_string().contains("done"));
         // The task scrolled out of the top (check for the exact first line).
@@ -647,8 +648,8 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         card.text = "done".to_string();
 
         let lines = card.content_lines(&theme);
-        // 3 (task) + 1 (blank) + 1 (nested) + 1 (blank) + 1 (text) = 7 total, no marker.
-        assert_eq!(lines.len(), 7);
+        // Fixed size: 7 content lines padded to 20, no marker.
+        assert_eq!(lines.len(), 20);
         // The task is visible.
         assert!(lines[0].to_string().contains("line1"));
         // No marker.
@@ -670,7 +671,7 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         assert_eq!(lines.len(), 1);
     }
 
-    /// A subagent card's height is computed from its body lines.
+    /// A subagent card's height is fixed at 22 (2 header + 20 content).
     #[test]
     fn subagent_height() {
         let theme = Theme::gh_dark();
@@ -678,8 +679,8 @@ use super::{EditToolCall, BashToolCall, WriteToolCall, ReadToolCall, ToolCallRen
         let msg = ToolCallMessage {
             variant: ToolCallVariant::Subagent(card),
         };
-        // Expanded: task(1) + blank(1) + text(0) = 2 content lines + 2 header = 4
-        assert_eq!(msg.height(80, &theme), 4);
+        // Fixed size: 2 header + 20 content = 22
+        assert_eq!(msg.height(80, &theme), 22);
     }
 
     /// A collapsed subagent card's height is smaller.

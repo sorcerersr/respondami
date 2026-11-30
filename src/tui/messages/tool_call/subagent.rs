@@ -245,18 +245,26 @@ impl SubagentToolCall {
         }
 
         // Bottom-follow: keep the newest lines; the task scrolls off the top.
-        if lines.len() > SUBAGENT_MAX_CONTENT_LINES {
-            let above = lines.len() - SUBAGENT_MAX_CONTENT_LINES;
-            let mut result = Vec::with_capacity(SUBAGENT_MAX_CONTENT_LINES + 1);
-            result.push(Line::from(Span::styled(
+        // The marker replaces one content line, so the card is always exactly
+        // SUBAGENT_MAX_CONTENT_LINES lines tall.
+        let mut result: Vec<Line<'static>> = if lines.len() > SUBAGENT_MAX_CONTENT_LINES {
+            let above = lines.len() - (SUBAGENT_MAX_CONTENT_LINES - 1);
+            let mut r = Vec::with_capacity(SUBAGENT_MAX_CONTENT_LINES);
+            r.push(Line::from(Span::styled(
                 format!("  ... ({above} lines above)"),
                 theme.tool_truncated_style(),
             )));
-            result.extend(lines[lines.len() - SUBAGENT_MAX_CONTENT_LINES..].to_vec());
-            result
+            r.extend(lines[lines.len() - (SUBAGENT_MAX_CONTENT_LINES - 1)..].to_vec());
+            r
         } else {
             lines
+        };
+
+        // Fixed size: pad with empty lines so the card is always 20 content lines.
+        while result.len() < SUBAGENT_MAX_CONTENT_LINES {
+            result.push(Line::from(""));
         }
+        result
     }
 
     /// The collapsed body: the final result (tail-truncated).
