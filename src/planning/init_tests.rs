@@ -50,10 +50,11 @@ fn slugify_caps_no_trailing_hyphen() {
 #[test]
 fn init_session_creates_templates_and_pins() {
     let dir = TempDir::new().unwrap();
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     let result = init_session(dir.path(), "My Task").expect("should init");
 
-    assert_eq!(result.plan_id, "2026-11-29-my-task");
-    assert_eq!(result.dir, planning_root(dir.path()).join("2026-11-29-my-task"));
+    assert_eq!(result.plan_id, format!("{date}-my-task"));
+    assert_eq!(result.dir, planning_root(dir.path()).join(format!("{date}-my-task")));
     assert_eq!(result.note, "");
 
     // The three template files exist.
@@ -64,30 +65,32 @@ fn init_session_creates_templates_and_pins() {
     // .active_plan is pinned.
     let root = planning_root(dir.path());
     let pinned = std::fs::read_to_string(root.join(ACTIVE_PLAN_FILE)).unwrap();
-    assert_eq!(pinned.trim(), "2026-11-29-my-task");
+    assert_eq!(pinned.trim(), format!("{date}-my-task"));
 }
 
 #[test]
 fn init_session_dedup_suffix() {
     let dir = TempDir::new().unwrap();
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     let first = init_session(dir.path(), "Task").expect("first");
-    assert_eq!(first.plan_id, "2026-11-29-task");
+    assert_eq!(first.plan_id, format!("{date}-task"));
 
     let second = init_session(dir.path(), "Task").expect("second");
-    assert_eq!(second.plan_id, "2026-11-29-task-2");
+    assert_eq!(second.plan_id, format!("{date}-task-2"));
     assert!(second.note.contains("deduplicated"), "got {:?}", second.note);
 }
 
 #[test]
 fn init_session_idempotent_templates() {
     let dir = TempDir::new().unwrap();
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     let first = init_session(dir.path(), "Task").expect("first");
     // Modify a template, then re-init the same id (simulating a re-run).
     std::fs::write(first.dir.join("findings.md"), "custom").unwrap();
     // Re-init with the same name → dedup to -2, but the original's files
     // are untouched (write_if_missing).
     let second = init_session(dir.path(), "Task").expect("second");
-    assert_eq!(second.plan_id, "2026-11-29-task-2");
+    assert_eq!(second.plan_id, format!("{date}-task-2"));
     assert_eq!(
         std::fs::read_to_string(first.dir.join("findings.md")).unwrap(),
         "custom"
@@ -108,8 +111,9 @@ fn init_session_non_writable_dir_errors() {
 #[test]
 fn init_session_returns_plan_id() {
     let dir = TempDir::new().unwrap();
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     let result = init_session(dir.path(), "Hello World").expect("should init");
-    assert_eq!(result.plan_id, "2026-11-29-hello-world");
+    assert_eq!(result.plan_id, format!("{date}-hello-world"));
     // The plan dir resolves back to itself.
     let resolved = crate::planning::state::resolve_plan_dir(dir.path());
     assert_eq!(resolved.map(|p| p.dir), Some(result.dir));

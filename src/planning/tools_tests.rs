@@ -16,16 +16,18 @@ use crate::planning::state::planning_root;
 #[test]
 fn plan_init_creates_plan() {
     let dir = TempDir::new().unwrap();
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     let out = plan_init(dir.path(), &json!({"name": "My Task"}));
-    assert!(out.contains("PLAN_ID=2026-11-29-my-task"), "got: {out}");
+    assert!(out.contains(&format!("PLAN_ID={date}-my-task")), "got: {out}");
     assert!(out.contains("Read task_plan.md"));
 }
 
 #[test]
 fn plan_init_default_name() {
     let dir = TempDir::new().unwrap();
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     let out = plan_init(dir.path(), &json!({}));
-    assert!(out.contains("PLAN_ID=2026-11-29-untitled"), "got: {out}");
+    assert!(out.contains(&format!("PLAN_ID={date}-untitled")), "got: {out}");
 }
 
 // ---- plan_resolve ----
@@ -39,9 +41,10 @@ fn plan_resolve_no_plan() {
 #[test]
 fn plan_resolve_active_plan() {
     let dir = TempDir::new().unwrap();
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     let _ = plan_init(dir.path(), &json!({"name": "Task"}));
     let out = plan_resolve(dir.path(), &json!({}));
-    assert!(out.contains("Plan: 2026-11-29-task"), "got: {out}");
+    assert!(out.contains(&format!("Plan: {date}-task")), "got: {out}");
     assert!(out.contains("Path:"));
 }
 
@@ -111,10 +114,11 @@ fn plan_set_active_show_none() {
 #[test]
 fn plan_set_active_set_and_show() {
     let dir = TempDir::new().unwrap();
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     let _ = plan_init(dir.path(), &json!({"name": "Task"}));
     // plan_init pins .active_plan, so show works.
     let out = plan_set_active(dir.path(), &json!({}));
-    assert!(out.contains("Active plan: 2026-11-29-task"), "got: {out}");
+    assert!(out.contains(&format!("Active plan: {date}-task")), "got: {out}");
 }
 
 #[test]

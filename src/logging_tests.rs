@@ -69,8 +69,12 @@ fn format_panic_info_includes_message_and_location() {
     let captured: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let hook_buf = captured.clone();
     let default_hook = std::panic::take_hook();
+    // The hook is process-wide: only capture this test's own panic (matched
+    // by payload) so a concurrently panicking test can't clobber the buffer.
     std::panic::set_hook(Box::new(move |info| {
-        *hook_buf.lock().unwrap() = Some(format_panic_info(info));
+        if info.payload().downcast_ref::<&str>() == Some(&"test panic payload") {
+            *hook_buf.lock().unwrap() = Some(format_panic_info(info));
+        }
     }));
 
     let result = std::panic::catch_unwind(|| panic!("test panic payload"));
