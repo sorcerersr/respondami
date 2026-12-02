@@ -93,6 +93,19 @@ pub enum AgentEvent {
         /// User message to retry after compaction (only for Overflow).
         retry_user_message: Option<String>,
     },
+    /// A subagent compacted its own context in place and continues. The TUI
+    /// mirrors the result into the subagent's grouped entries (a tagged
+    /// `Compaction` entry replaces the cut entries). Only ever wrapped in
+    /// `Subagent` — the main agent never self-compacts (it uses the TUI's
+    /// `NeedsCompaction` path).
+    CompactionApplied {
+        /// The compaction summary (with `PreCompact` hook stdout appended).
+        summary: String,
+        /// The cut point, relative to the subagent's own entry group.
+        cut_index: usize,
+        /// Context tokens before compaction.
+        tokens_before: u32,
+    },
     /// A degenerate loop was detected: the model repeated the same tool call
     /// at the threshold. The agent task has stopped (no `Done` follows), so the
     /// Stop hook never fires. The TUI decides: cut the looped history and

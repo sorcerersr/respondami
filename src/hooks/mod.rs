@@ -304,6 +304,64 @@ pub(crate) async fn run_tool_hooks(
     (blocked, blocked_error, results)
 }
 
+/// Run all `PreCompact` hooks on the agent-loop side (subagent in-place
+/// compaction).
+///
+/// The subagent has no `App`, so this is the child-side counterpart of
+/// [`run_tui_hooks`]: it runs the `PreCompact` hooks on the child's own
+/// `hook_registry` (the skills *it* activated) and sends one
+/// `AgentEvent::HookMessage` per executed hook over `tx` (the subagent
+/// forwarder wraps it in `Subagent`). A blocking hook (exit 2) stops the
+/// run; its stderr is returned as the error. `prompt` is the subagent's task
+/// text (the `PROMPT` env var for the hook script).
+///
+/// Returns `(blocked, blocked_error, outputs)` where `outputs` is the
+/// `(name, stdout)` of each successful hook, in registry order; the caller
+/// appends it to the compaction summary via [`format_hook_context`].
+pub(crate) async fn run_precompact_hooks(
+    tx: &mpsc::Sender<AgentEvent>,
+    registry: &HookRegistry,
+    cwd: &Path,
+    prompt: Option<String>,
+) -> (bool, String, Vec<(String, String)>) {
+    let mut blocked = false;
+    let mut blocked_error = String::new();
+    let mut outputs: Vec<(String, String)> = Vec::new();
+    for hook in registry.hooks(HookEvent::PreCompact) {
+        let context = HookContext {
+            event: HookEvent::PreCompact,
+            hook_name: hook.name.clone(),
+            cwd: cwd.to_path_buf(),
+            tool_name: None,
+            tool_input: None,
+            tool_result: None,
+            prompt: prompt.clone(),
+            compact_trigger: None,
+            compact_messages_removed: None,
+        };
+        let result = execute_hook(hook, &context).await;
+        let _ = tx
+            .send(AgentEvent::HookMessage {
+                event: HookEvent::PreCompact,
+                hook_name: hook.name.clone(),
+                success: result.success(),
+                stdout: result.stdout.clone(),
+                stderr: result.stderr.clone(),
+                tool_name: None,
+            })
+            .await;
+        if result.blocked() {
+            blocked = true;
+            blocked_error = result.stderr.clone();
+            break;
+        }
+        if result.success() {
+            outputs.push((hook.name.clone(), result.stdout.clone()));
+        }
+    }
+    (blocked, blocked_error, outputs)
+}
+
 impl From<SkillSource> for HookSource {
     fn from(value: SkillSource) -> Self {
         match value {

@@ -41,7 +41,8 @@ use crate::config::Config;
 use crate::history_guard::{HistoryGuard, MessageDigest, message_digest};
 use crate::hooks::HookRegistry;
 use crate::session::{
-    AgentMessage, CompactionEngine, ContentBlock, RequestTokenUsage, SessionStore, ToolCall,
+    AgentMessage, CompactionEngine, ContentBlock, RequestTokenUsage, SessionEntry, SessionStore,
+    ToolCall,
 };
 use crate::provider::Provider;
 use crate::skills::Skill;
@@ -160,6 +161,7 @@ pub async fn run_agent_with_snapshot(
     rtk_state: crate::tools::rtk::RtkState,
     history_guard: Arc<Mutex<HistoryGuard>>,
     max_steps: Option<u32>,
+    subagent_id: Option<String>,
 ) {
     // Check for cancellation before doing any work (e.g. a cancel that
     // arrived while the task was being scheduled).
@@ -196,6 +198,7 @@ pub async fn run_agent_with_snapshot(
         rtk_state,
         history_guard,
         max_steps,
+        subagent_id,
     )
     .await;
 }
@@ -221,6 +224,7 @@ pub(crate) async fn run_agent_with_snapshot_with_provider(
     rtk_state: crate::tools::rtk::RtkState,
     history_guard: Arc<Mutex<HistoryGuard>>,
     max_steps: Option<u32>,
+    subagent_id: Option<String>,
 ) {
     if *cancel_rx.borrow() {
         let _ = tx
@@ -242,6 +246,7 @@ pub(crate) async fn run_agent_with_snapshot_with_provider(
         rtk_state,
         history_guard,
         max_steps,
+        subagent_id,
     )
     .await;
 }
@@ -266,6 +271,7 @@ async fn run_agent_loop(
     rtk_state: crate::tools::rtk::RtkState,
     history_guard: Arc<Mutex<HistoryGuard>>,
     max_steps: Option<u32>,
+    subagent_id: Option<String>,
 ) {
     let compaction_engine = CompactionEngine::from_config(&config);
 
@@ -277,6 +283,12 @@ async fn run_agent_loop(
     // history guard (vLLM prefix-cache stability).
     let mut context_digests: Vec<MessageDigest> =
         current_context.iter().map(message_digest).collect();
+
+    // Skills activated this run (the subagent's own set). Used to build the
+    // `Session` entry's `activated_skills` for the VCC skill re-injection on
+    // in-place compaction. The main agent's active skills live in the TUI
+    // (session store), not here, so this is only consulted for subagents.
+    let mut active_skills: Vec<String> = Vec::new();
 
     let mut current_request_usage: RequestTokenUsage = RequestTokenUsage::default();
 
@@ -329,16 +341,72 @@ async fn run_agent_loop(
         // executed. On the first iteration, current_request_usage is (0, 0) so
         // should_compact() always returns false — no premature compaction.
         if compaction_engine.should_compact(current_request_usage.input_tokens) {
-            let _ = tx
-                .send(AgentEvent::NeedsCompaction {
-                    total_tokens: current_request_usage.input_tokens,
-                    reason: CompactionReason::Threshold,
-                    retry_user_message: Some(
-                        "Continue the current task from where you left off.".to_string(),
-                    ),
-                })
-                .await;
-            return;
+            // Subagents compact their own context in place and continue; the
+            // main agent signals the TUI (which orchestrates the compaction
+            // and restarts the agent) and returns.
+            if subagent_id.is_some() {
+                // Compact in place when the live window is large enough for
+                // VCC; when it is too small, skip the compaction (the
+                // threshold is a heuristic). If the engine refuses (e.g. LLM
+                // mode's higher floor), that is non-fatal: the provider's
+                // `ContextOverflow` is the real governor. Either way, fall
+                // through to the stream call so the provider refreshes
+                // `current_request_usage` — a `continue` would re-enter this
+                // gate on the stale usage and busy-spin until the step budget
+                // trips.
+                if !context_too_small_to_compact(&current_context) {
+                    match compact_in_place(
+                        &mut current_context,
+                        &mut context_digests,
+                        &history_guard,
+                        subagent_id.as_deref().expect("checked above"),
+                        &active_skills,
+                        &compaction_engine,
+                        &provider,
+                        &config,
+                        &cwd,
+                        &skills,
+                        &tx,
+                        &mut hook_registry,
+                        &user_message,
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            // Reset the usage so the next threshold check
+                            // uses the fresh usage from the re-stream. The
+                            // `max` pattern in the usage update would
+                            // otherwise carry over the stale over-threshold
+                            // value and immediately re-trigger this gate,
+                            // re-compacting the just-produced summary.
+                            current_request_usage = RequestTokenUsage::default();
+                        }
+                        Err(e) => {
+                            // Non-fatal: the engine refused (e.g. LLM mode's
+                            // higher floor). Reset the usage to avoid
+                            // re-triggering this gate on the stale value; the
+                            // provider's `ContextOverflow` is the real
+                            // governor.
+                            tracing::warn!(
+                                error = %e,
+                                "Subagent threshold compaction refused; continuing without compaction"
+                            );
+                            current_request_usage = RequestTokenUsage::default();
+                        }
+                    }
+                }
+            } else {
+                let _ = tx
+                    .send(AgentEvent::NeedsCompaction {
+                        total_tokens: current_request_usage.input_tokens,
+                        reason: CompactionReason::Threshold,
+                        retry_user_message: Some(
+                            "Continue the current task from where you left off.".to_string(),
+                        ),
+                    })
+                    .await;
+                return;
+            }
         }
 
         // Stream response with retry on transient errors.
@@ -428,14 +496,69 @@ async fn run_agent_loop(
                             matches!(pe, crate::provider::ProviderError::ContextOverflow { .. })
                         })
                     {
-                        let _ = tx
-                            .send(AgentEvent::NeedsCompaction {
-                                total_tokens: current_request_usage.total(),
-                                reason: CompactionReason::Overflow,
-                                retry_user_message: Some(user_message.clone()),
-                            })
-                            .await;
-                        return;
+                        // Subagents compact in place and retry the same request;
+                        // the main agent signals the TUI and returns.
+                        if subagent_id.is_some() {
+                            if context_too_small_to_compact(&current_context) {
+                                // Genuinely out of context and too small to
+                                // compact: fail with a clear error.
+                                let _ = tx
+                                    .send(AgentEvent::Done(Err(AbortReason::Error(
+                                        "Subagent context overflowed and is too small to compact"
+                                            .to_string(),
+                                    ))))
+                                    .await;
+                                return;
+                            }
+                            if let Err(err) = compact_in_place(
+                                &mut current_context,
+                                &mut context_digests,
+                                &history_guard,
+                                subagent_id.as_deref().expect("checked above"),
+                                &active_skills,
+                                &compaction_engine,
+                                &provider,
+                                &config,
+                                &cwd,
+                                &skills,
+                                &tx,
+                                &mut hook_registry,
+                                &user_message,
+                            )
+                            .await
+                            {
+                                let _ = tx
+                                    .send(AgentEvent::Done(Err(AbortReason::Error(format!(
+                                        "Subagent compaction failed: {err}"
+                                    )))))
+                                    .await;
+                                return;
+                            }
+                            // Reset the usage so the next threshold check uses
+                            // the fresh usage from the re-stream. The failed
+                            // overflow request recorded no usage, so
+                            // `current_request_usage` is the stale over-threshold
+                            // value from a previous request; the `max` pattern in
+                            // the usage update would carry it over and immediately
+                            // re-trigger the threshold gate, re-compacting the
+                            // just-produced summary.
+                            current_request_usage = RequestTokenUsage::default();
+                            // Re-enter the retry loop: the provider retries the
+                            // same request against the compacted context and
+                            // refreshes `current_request_usage`. (A fall-through
+                            // would hit the `is_retryable` check below, which is
+                            // `false` for `ContextOverflow`, and fail the run.)
+                            continue;
+                        } else {
+                            let _ = tx
+                                .send(AgentEvent::NeedsCompaction {
+                                    total_tokens: current_request_usage.total(),
+                                    reason: CompactionReason::Overflow,
+                                    retry_user_message: Some(user_message.clone()),
+                                })
+                                .await;
+                            return;
+                        }
                     }
 
                     // Check if error is retryable (network, rate limit, server error, etc.)
@@ -572,6 +695,7 @@ async fn run_agent_loop(
             response: &response,
             current_context: &mut current_context,
             context_digests: &mut context_digests,
+            active_skills: &mut active_skills,
             first_tool_call: true,
         };
         for tc in &tool_calls {
@@ -611,6 +735,10 @@ struct ToolCallCtx<'a> {
     response: &'a AgentResponse,
     current_context: &'a mut Vec<AgentMessage>,
     context_digests: &'a mut Vec<MessageDigest>,
+    /// Skill names activated this run (the subagent's own set). Updated on
+    /// `activate_skill` success; used to build the `Session` entry's
+    /// `activated_skills` for VCC skill re-injection on in-place compaction.
+    active_skills: &'a mut Vec<String>,
     /// `true` before the first tool call of this response, so only the
     /// first call's `SaveAssistantMessage` carries the full content blocks
     /// and usage.
@@ -703,6 +831,13 @@ async fn execute_tool_call(ctx: &mut ToolCallCtx<'_>, tc: &ToolCall) -> ToolCall
         // they fire for the rest of this turn (activation-scoped).
         if let Some(skill) = ctx.skills.iter().find(|s| s.name == skill_name) {
             crate::hooks::register_skill_hooks(ctx.hook_registry, skill);
+            // Record the activation for VCC skill re-injection on in-place
+            // compaction (the subagent's own active set). Only confirmed skills
+            // (found in the list) are tracked; `format_active_skills` skips the
+            // rest, so an unfound name would be a no-op anyway.
+            if !ctx.active_skills.contains(&skill_name) {
+                ctx.active_skills.push(skill_name.clone());
+            }
         }
         // Build tool result: activation confirmation + full SKILL.md content
         let mut result = format!("Skill '{skill_name}' activated.");
@@ -1378,6 +1513,212 @@ fn check_outgoing_history(
         current = %current_preview,
         "History prefix drift — provider prefix cache will miss from this point"
     );
+}
+
+/// Whether the child's live context is too small for the compaction engine to
+/// compact.
+///
+/// Uses VCC's refusal floor: VCC refuses when the live window has
+/// `live_len <= 2`. For the first compaction the live window starts at index 1
+/// (after the system message), so the floor is `current_context.len() <= 3`.
+/// For a second (or later) compaction the live window starts at index 2 (after
+/// the prior `Compaction` entry), so the floor is `current_context.len() <= 4`.
+/// LLM mode's floor is higher (`kept >= 4`, requiring `len >= 6`), so a 4- or
+/// 5-message context passes this guard and is handed to the engine, where LLM
+/// mode refuses. That refusal is non-fatal on the threshold path (the
+/// provider's `ContextOverflow` is the real governor) and fatal on the
+/// overflow path (genuinely out of context).
+#[must_use]
+fn context_too_small_to_compact(current_context: &[AgentMessage]) -> bool {
+    // A prior in-place compaction's summary is the second message (index 1);
+    // its presence shifts the live-window start by one, raising the floor.
+    let prior_summary = matches!(
+        current_context.get(1),
+        Some(AgentMessage::User { content })
+            if content.starts_with("[Previous conversation summary]\n")
+    );
+    if prior_summary {
+        current_context.len() <= 4
+    } else {
+        current_context.len() <= 3
+    }
+}
+
+/// Compact the subagent's own in-memory context in place and continue.
+///
+/// The child is a background task, so the compaction runs inline (awaited,
+/// not spawn-and-poll) without blocking the TUI event loop. Steps:
+/// 1. Run the child's own `PreCompact` hooks (its `hook_registry`); a blocked
+///    hook (exit 2) fails the run.
+/// 2. Build the entries for the engine: a synthetic `Session` header (carrying
+///    the child's active skills for VCC re-injection) followed by the context
+///    messages *excluding the system message* (both `build_context_from_entries`
+///    and VCC skip it; including it would leave a system-only prefix that
+///    produces no summary). So `entries[k] == current_context[k]` for `k >= 1`.
+/// 3. Compute the plan (VCC is deterministic and LLM-free; the LLM mode makes
+///    one provider call).
+/// 4. Append the hook stdout to the summary.
+/// 5. Replace the in-memory context with `[system, summary-as-user, kept_tail]`
+///    and reset the digests + history guard (the prefix changed).
+/// 6. Send `CompactionApplied` so the TUI mirrors the result into the
+///    subagent's grouped entries (the cut is group-relative).
+///
+/// # Errors
+///
+/// Returns an error when a `PreCompact` hook blocks, or the strategy fails to
+/// compute a plan. The caller fails the run. Callers pre-check with
+/// [`context_too_small_to_compact`] so the engine's "too few messages"
+/// refusal is not the failure mode.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "takes the full compaction context; a struct would hide the data flow"
+)]
+async fn compact_in_place(
+    current_context: &mut Vec<AgentMessage>,
+    context_digests: &mut Vec<MessageDigest>,
+    history_guard: &Arc<Mutex<HistoryGuard>>,
+    subagent_id: &str,
+    active_skills: &[String],
+    compaction_engine: &CompactionEngine,
+    provider: &Provider,
+    config: &Config,
+    cwd: &Path,
+    skills: &[Skill],
+    tx: &mpsc::Sender<AgentEvent>,
+    hook_registry: &mut HookRegistry,
+    user_message: &str,
+) -> anyhow::Result<()> {
+    // 1. The child's own PreCompact hooks (the skills it activated). A blocked
+    //    hook stops the run with its stderr (same contract as the main agent).
+    let (blocked, blocked_error, outputs) =
+        crate::hooks::run_precompact_hooks(tx, hook_registry, cwd, Some(user_message.to_string()))
+            .await;
+    if blocked {
+        return Err(anyhow::anyhow!(
+            "PreCompact hook blocked compaction: {blocked_error}"
+        ));
+    }
+
+    // 2. Entries for the engine. The synthetic Session header carries the
+    //    child's active skills (VCC reads `activated_skills` from it); the
+    //    other header fields are dummies the engine ignores. The system message
+    //    is excluded (see the fn doc), so entries[k] == current_context[k].
+    //
+    //    If the context contains a prior `[Previous conversation summary]`
+    //    user message (from an earlier in-place compaction), replace it with a
+    //    `SessionEntry::Compaction` entry. This lets VCC's `find_live_start`
+    //    anchor the live window after the summary and its `previous_summary`
+    //    lookup + `merge_previous` fold the old summary into the new one
+    //    instead of including it verbatim as conversation content (which
+    //    bloats the summary and causes the subagent to re-do work).
+    let mut entries: Vec<SessionEntry> = Vec::with_capacity(current_context.len());
+    entries.push(SessionEntry::Session {
+        version: 1,
+        id: subagent_id.to_string(),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        cwd: cwd.display().to_string(),
+        model: String::new(),
+        context_window: 0,
+        activated_skills: active_skills.to_vec(),
+    });
+    // Whether a prior in-place compaction's summary is present in the context.
+    // Used to derive the group-mirror offset (M-1): before the first
+    // compaction the group excludes the system + task-user messages
+    // (group[i] == current_context[i + 2]); after it, the summary-user message
+    // (current_context[1]) maps to the group's tagged Compaction entry
+    // (group[0]), so the offset is 1.
+    let mut prior_summary = false;
+    for msg in current_context.iter().skip(1) {
+        if let AgentMessage::User { content } = msg
+            && let Some(prev_summary) = content
+                .strip_prefix("[Previous conversation summary]\n")
+        {
+            // Prior in-place compaction: emit a Compaction entry so VCC
+            // merges the old summary into the new one (not verbatim).
+            prior_summary = true;
+            entries.push(SessionEntry::Compaction {
+                id: format!("{subagent_id}-compaction"),
+                parent_id: None,
+                subagent_id: None,
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                summary: prev_summary.to_string(),
+                first_kept_entry_id: String::new(),
+                tokens_before: 0,
+            });
+        } else {
+            // Use `new_message` (subagent_id: None) so the engine's
+            // `build_context_from_entries`/`TokenEstimator::from_entries` do
+            // NOT skip these entries (they skip subagent-tagged entries). The
+            // tag is only for the persisted mirror, not for the in-memory
+            // computation — with it, `plan.tokens_before` would be 0 and VCC's
+            // token-based tail-budget/smart-keep would be silently disabled.
+            entries.push(SessionEntry::new_message(None, msg.clone()));
+        }
+    }
+
+    // 3. Compute the plan (inline; the child is a background task).
+    let plan = compaction_engine
+        .compute_compaction(
+            provider.clone(),
+            config.clone(),
+            entries,
+            cwd.to_path_buf(),
+            skills.to_vec(),
+            None,
+        )
+        .await?;
+
+    // 4. Append the PreCompact hook stdout to the summary (the model context
+    //    injection; the TUI stays clean). `format_hook_context` is empty when
+    //    no hook produced stdout.
+    let hook_context = crate::hooks::format_hook_context(&outputs);
+    let summary = if hook_context.is_empty() {
+        plan.summary
+    } else {
+        format!("{}\n\n{hook_context}", plan.summary)
+    };
+
+    // 5. Replace the in-memory context. The kept tail starts at
+    //    current_context[cut_index] (entries[k] == current_context[k]). The
+    //    summary-as-user message matches `build_context_from_entries` so the
+    //    in-memory context and the persisted mirror agree on the summary form.
+    let kept_tail: Vec<AgentMessage> = current_context[plan.cut_index..].to_vec();
+    let mut new_context = Vec::with_capacity(kept_tail.len() + 2);
+    if let Some(AgentMessage::System { content }) = current_context.first() {
+        new_context.push(AgentMessage::System {
+            content: content.clone(),
+        });
+    }
+    new_context.push(AgentMessage::user(format!(
+        "[Previous conversation summary]\n{summary}"
+    )));
+    new_context.extend(kept_tail);
+    *current_context = new_context;
+
+    // Rebuild the digests and reset the guard (the outgoing prefix changed).
+    *context_digests = current_context.iter().map(message_digest).collect();
+    history_guard
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .reset();
+
+    // 6. Mirror into the subagent's grouped entries. The group excludes the
+    //    system message; before the first compaction it also excludes the
+    //    task-user message (group[i] == current_context[i + 2]), but after a
+    //    prior compaction the summary-user message (current_context[1]) maps
+    //    to the group's tagged Compaction entry (group[0]), so the offset is
+    //    1 (M-1). Derive the offset from `prior_summary`.
+    let offset = if prior_summary { 1 } else { 2 };
+    let group_cut = plan.cut_index.saturating_sub(offset);
+    let _ = tx
+        .send(AgentEvent::CompactionApplied {
+            summary,
+            cut_index: group_cut,
+            tokens_before: plan.tokens_before,
+        })
+        .await;
+
+    Ok(())
 }
 
 /// Canonical assistant content blocks for one tool call of a multi-tool response.

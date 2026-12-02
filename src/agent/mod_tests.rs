@@ -515,6 +515,7 @@ async fn activate_skill_empty_name_emits_no_activation_event() {
     };
     let mut current_context: Vec<AgentMessage> = Vec::new();
     let mut context_digests: Vec<MessageDigest> = Vec::new();
+    let mut active_skills: Vec<String> = Vec::new();
 
     let mut ctx = super::ToolCallCtx {
         tx: &tx,
@@ -528,6 +529,7 @@ async fn activate_skill_empty_name_emits_no_activation_event() {
         response: &response,
         current_context: &mut current_context,
         context_digests: &mut context_digests,
+        active_skills: &mut active_skills,
         first_tool_call: true,
     };
 
@@ -559,4 +561,751 @@ async fn activate_skill_empty_name_emits_no_activation_event() {
     }
     assert!(!saw_activation, "no SkillActivation event for empty name");
     assert!(saw_error_result, "error tool result must be saved");
+}
+
+// ---------------------------------------------------------------------------
+// Subagent in-place compaction (child agent loop)
+// ---------------------------------------------------------------------------
+
+/// A provider that streams a scripted sequence of responses, one per request
+/// (the last script repeats). Mirrors the `ScriptedProvider` in
+/// `subagents_tests.rs` so the child loop runs deterministically without a
+/// real model endpoint.
+struct ScriptedProvider {
+    scripts: std::sync::Arc<std::sync::Mutex<Vec<Vec<crate::provider::ChatChunk>>>>,
+}
+
+#[async_trait::async_trait]
+impl crate::provider::ProviderTrait for ScriptedProvider {
+    fn clone_box(&self) -> Box<dyn crate::provider::ProviderTrait> {
+        Box::new(ScriptedProvider {
+            scripts: std::sync::Arc::clone(&self.scripts),
+        })
+    }
+    async fn stream_chat(
+        &self,
+        _req: &crate::provider::ChatRequest,
+        tx: tokio::sync::mpsc::Sender<crate::provider::ChatChunk>,
+        _cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(), crate::provider::ProviderError> {
+        let script = {
+            let mut scripts = self.scripts.lock().expect("scripts lock poisoned");
+            if scripts.len() > 1 {
+                scripts.remove(0)
+            } else {
+                scripts.first().cloned().unwrap_or_default()
+            }
+        };
+        for chunk in script {
+            tx.send(chunk)
+                .await
+                .map_err(|_e| crate::provider::ProviderError::IncompleteStream {
+                    detail: "channel closed".into(),
+                })?;
+        }
+        Ok(())
+    }
+    async fn complete(
+        &self,
+        _req: &crate::provider::ChatRequest,
+    ) -> Result<crate::provider::CompletionResponse, crate::provider::ProviderError> {
+        Ok(crate::provider::CompletionResponse {
+            content: String::new(),
+            usage: None,
+        })
+    }
+    async fn ping(&self, _model: &str) -> Result<(), crate::provider::ProviderError> {
+        Ok(())
+    }
+    async fn list_models(
+        &self,
+    ) -> Result<Vec<crate::provider::DiscoveredModel>, crate::provider::ProviderError> {
+        Ok(Vec::new())
+    }
+}
+
+fn scripted_provider(scripts: Vec<Vec<crate::provider::ChatChunk>>) -> crate::provider::Provider {
+    crate::provider::Provider::from_trait(Box::new(ScriptedProvider {
+        scripts: std::sync::Arc::new(std::sync::Mutex::new(scripts)),
+    }))
+}
+
+/// One tool-call response: a single delta carrying the full id/name/args.
+fn sc_tool_call(id: &str, name: &str, args: &str) -> crate::provider::ChatChunk {
+    crate::provider::ChatChunk::ToolCall(crate::provider::ToolCallDelta {
+        index: 0,
+        id: Some(id.to_string()),
+        name: Some(name.to_string()),
+        arguments: Some(args.to_string()),
+    })
+}
+
+fn sc_usage(prompt: u32) -> crate::provider::ChatChunk {
+    crate::provider::ChatChunk::Usage(Usage {
+        prompt_tokens: prompt,
+        completion_tokens: 10,
+        total_tokens: prompt + 10,
+    })
+}
+
+/// A child context large enough for VCC to compact (`live_len` >= 3): system +
+/// task user + a prior assistant + tool pair.
+fn child_compaction_context() -> Vec<AgentMessage> {
+    vec![
+        AgentMessage::system("You are a subagent.".to_string()),
+        AgentMessage::user("Investigate the build failure.".to_string()),
+        AgentMessage::assistant("Let me check the logs.".to_string(), String::new(), Vec::new(), None),
+        AgentMessage::tool(
+            "c1".to_string(),
+            "bash".to_string(),
+            serde_json::json!({ "command": "ls" }),
+            "file listing".to_string(),
+            Vec::new(),
+        ),
+    ]
+}
+
+/// R-1/R-3: a subagent whose usage crosses the compaction threshold compacts
+/// in place (emits `CompactionApplied`) and CONTINUES to a final `Done(Ok)`,
+/// instead of exiting with a spurious failure. No `NeedsCompaction` is sent.
+#[tokio::test]
+async fn subagent_in_place_compaction_continues() {
+    use crate::config::Config;
+    use crate::tools::rtk::RtkState;
+    use crate::tools::ToolRegistry;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::{mpsc, watch};
+
+    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+    let config = Config::default();
+    let rtk_state = RtkState {
+        path: None,
+        version_ok: false,
+    };
+    let tool_registry = ToolRegistry::new();
+    let hook_registry = crate::hooks::HookRegistry::new();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let _ = cancel_tx;
+    let history_guard = Arc::new(Mutex::new(crate::history_guard::HistoryGuard::new()));
+
+    // resp1: a tool call + usage that crosses the threshold (16384). resp2: the
+    // final text answer, streamed after the in-place compaction.
+    let provider = scripted_provider(vec![
+        vec![
+            sc_tool_call("child-1", "bash", r#"{"command":"echo hi"}"#),
+            sc_usage(16384),
+        ],
+        vec![crate::provider::ChatChunk::Content("Done investigating.".to_string())],
+    ]);
+
+    super::run_agent_with_snapshot_with_provider(
+        provider,
+        child_compaction_context(),
+        "Investigate the build failure.".to_string(),
+        config,
+        PathBuf::from("."),
+        tool_registry,
+        hook_registry,
+        Vec::new(),
+        tx,
+        cancel_rx,
+        rtk_state,
+        history_guard,
+        Some(10),
+        Some("call-child".to_string()),
+    )
+    .await;
+
+    let mut saw_compaction = false;
+    let mut saw_needs_compaction = false;
+    let mut saw_done_ok = false;
+    let mut saw_step_limit = false;
+    let mut tokens_before = 0u32;
+    for _ in 0..64 {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+            .await
+            .expect("timed out")
+            .expect("channel closed");
+        match &ev {
+            AgentEvent::CompactionApplied {
+                summary, tokens_before: tb, ..
+            } => {
+                saw_compaction = true;
+                assert!(!summary.is_empty(), "summary must be non-empty");
+                tokens_before = *tb;
+            }
+            AgentEvent::NeedsCompaction { .. } => saw_needs_compaction = true,
+            AgentEvent::StepLimitReached => saw_step_limit = true,
+            AgentEvent::Done(Ok(())) => {
+                saw_done_ok = true;
+                break;
+            }
+            AgentEvent::Done(Err(e)) => panic!("child must not fail: {e:?}"),
+            _ => {}
+        }
+    }
+    assert!(saw_compaction, "CompactionApplied must be emitted");
+    assert!(
+        tokens_before > 0,
+        "tokens_before must be > 0 (M-1: the engine entries must not be
+        subagent-tagged, or build_context_from_entries skips them and the
+        token-based tail-budget/smart-keep are disabled)"
+    );
+    assert!(!saw_needs_compaction, "a subagent must not send NeedsCompaction");
+    assert!(
+        !saw_step_limit,
+        "the child must stream the next response, not busy-spin to the step budget"
+    );
+    assert!(saw_done_ok, "the child must continue to Done(Ok)");
+}
+
+/// Phase 6d regression: a subagent that compacts TWICE must not produce a
+/// nested summary. The first compaction stores the summary as a
+/// `[Previous conversation summary]` user message; the second compaction must
+/// detect it and emit a `SessionEntry::Compaction` so VCC's `merge_previous`
+/// folds the old summary into the new one (not verbatim). Without this fix,
+/// the second summary contains the first summary verbatim (bloat) and the
+/// subagent re-does work it already completed.
+#[tokio::test]
+async fn subagent_double_compaction_no_nested_summary() {
+    use crate::config::Config;
+    use crate::tools::rtk::RtkState;
+    use crate::tools::ToolRegistry;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::{mpsc, watch};
+
+    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+    let config = Config::default();
+    let rtk_state = RtkState {
+        path: None,
+        version_ok: false,
+    };
+    let tool_registry = ToolRegistry::new();
+    let hook_registry = crate::hooks::HookRegistry::new();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let _ = cancel_tx;
+    let history_guard = Arc::new(Mutex::new(crate::history_guard::HistoryGuard::new()));
+
+    // Simulate the context AFTER a first in-place compaction: system +
+    // previous-summary user message + a kept assistant/tool pair. The first
+    // response's usage crosses the threshold, triggering a second compaction.
+    let prev_summary = "[Session Goal]\n- Investigate the build failure.\n\n[Files And Changes]\n- src/main.rs".to_string();
+    let context = vec![
+        AgentMessage::system("You are a subagent.".to_string()),
+        AgentMessage::user(format!("[Previous conversation summary]\n{prev_summary}")),
+        AgentMessage::assistant("Let me check the logs.".to_string(), String::new(), Vec::new(), None),
+        AgentMessage::tool(
+            "c1".to_string(),
+            "bash".to_string(),
+            serde_json::json!({ "command": "ls" }),
+            "file listing".to_string(),
+            Vec::new(),
+        ),
+    ];
+
+    // resp1: a tool call + usage that crosses the threshold (16384). resp2: the
+    // final text answer, streamed after the second in-place compaction.
+    let provider = scripted_provider(vec![
+        vec![
+            sc_tool_call("child-2", "bash", r#"{"command":"echo hi"}"#),
+            sc_usage(16384),
+        ],
+        vec![crate::provider::ChatChunk::Content("Done.".to_string())],
+    ]);
+
+    super::run_agent_with_snapshot_with_provider(
+        provider,
+        context,
+        "Investigate the build failure.".to_string(),
+        config,
+        PathBuf::from("."),
+        tool_registry,
+        hook_registry,
+        Vec::new(),
+        tx,
+        cancel_rx,
+        rtk_state,
+        history_guard,
+        Some(10),
+        Some("call-child".to_string()),
+    )
+    .await;
+
+    let mut saw_compaction = false;
+    let mut saw_done_ok = false;
+    let mut second_summary = String::new();
+    for _ in 0..64 {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+            .await
+            .expect("timed out")
+            .expect("channel closed");
+        match &ev {
+            AgentEvent::CompactionApplied { summary, .. } => {
+                saw_compaction = true;
+                second_summary = summary.clone();
+            }
+            AgentEvent::Done(Ok(())) => {
+                saw_done_ok = true;
+                break;
+            }
+            AgentEvent::Done(Err(e)) => panic!("child must not fail: {e:?}"),
+            _ => {}
+        }
+    }
+    assert!(saw_compaction, "CompactionApplied must be emitted");
+    assert!(saw_done_ok, "the child must continue to Done(Ok)");
+    // The second summary must NOT contain the previous summary verbatim.
+    // `merge_previous` folds the old summary's sections into the new one;
+    // the verbatim text (including the `[Session Goal]` header from the old
+    // summary) must not appear as a nested block.
+    assert!(
+        !second_summary.contains("[Session Goal]\n- Investigate the build failure.\n\n[Files And Changes]\n- src/main.rs"),
+        "the second summary must not contain the previous summary verbatim: {second_summary}"
+    );
+}
+
+/// Phase 6e regression (M-1): on a second in-place compaction the group-mirror
+/// offset must be 1 (not 2). Before the first compaction the group excludes the
+/// system + task-user messages (`group[i] == current_context[i + 2]`); after it,
+/// the summary-user message (`current_context[1]`) maps to the group's tagged
+/// Compaction entry (`group[0]`), so the offset is 1. A stale `-2` offset would
+/// cut the persisted group one entry too early, leaving the JSONL transcript
+/// out of sync with the live LLM context.
+#[tokio::test]
+async fn subagent_double_compaction_group_mirror_offset() {
+    use crate::config::Config;
+    use crate::tools::rtk::RtkState;
+    use crate::tools::ToolRegistry;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::{mpsc, watch};
+
+    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+    let config = Config::default();
+    let rtk_state = RtkState {
+        path: None,
+        version_ok: false,
+    };
+    let tool_registry = ToolRegistry::new();
+    let hook_registry = crate::hooks::HookRegistry::new();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let _ = cancel_tx;
+    let history_guard = Arc::new(Mutex::new(crate::history_guard::HistoryGuard::new()));
+
+    // Context after a first in-place compaction: system + summary + a kept
+    // assistant/tool pair + a final assistant. The live window starts at
+    // index 2 (after the Compaction entry), live_len = 3. The cut is at the
+    // first user turn in the live window (keep:1); with no user turns in the
+    // kept tail, the cut is CompactAll (cut_index = entries.len() = 5). The
+    // group-relative cut is 5 - 1 = 4 (offset 1, not 2). A stale `-2` offset
+    // would give 3, cutting one entry too early.
+    let prev_summary = "[Session Goal]\n- Investigate.".to_string();
+    let context = vec![
+        AgentMessage::system("You are a subagent.".to_string()),
+        AgentMessage::user(format!("[Previous conversation summary]\n{prev_summary}")),
+        AgentMessage::assistant("Let me check.".to_string(), String::new(), Vec::new(), None),
+        AgentMessage::tool(
+            "c1".to_string(),
+            "bash".to_string(),
+            serde_json::json!({ "command": "ls" }),
+            "file listing".to_string(),
+            Vec::new(),
+        ),
+        AgentMessage::assistant("Found the issue.".to_string(), String::new(), Vec::new(), None),
+    ];
+
+    let provider = scripted_provider(vec![
+        vec![
+            sc_tool_call("child-2", "bash", r#"{"command":"echo hi"}"#),
+            sc_usage(16384),
+        ],
+        vec![crate::provider::ChatChunk::Content("Done.".to_string())],
+    ]);
+
+    super::run_agent_with_snapshot_with_provider(
+        provider,
+        context,
+        "Investigate the build failure.".to_string(),
+        config,
+        PathBuf::from("."),
+        tool_registry,
+        hook_registry,
+        Vec::new(),
+        tx,
+        cancel_rx,
+        rtk_state,
+        history_guard,
+        Some(10),
+        Some("call-child".to_string()),
+    )
+    .await;
+
+    let mut saw_compaction = false;
+    let mut group_cut = 0usize;
+    let mut saw_done_ok = false;
+    for _ in 0..64 {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+            .await
+            .expect("timed out")
+            .expect("channel closed");
+        match &ev {
+            AgentEvent::CompactionApplied { cut_index, .. } => {
+                saw_compaction = true;
+                group_cut = *cut_index;
+            }
+            AgentEvent::Done(Ok(())) => {
+                saw_done_ok = true;
+                break;
+            }
+            AgentEvent::Done(Err(e)) => panic!("child must not fail: {e:?}"),
+            _ => {}
+        }
+    }
+    assert!(saw_compaction, "CompactionApplied must be emitted");
+    assert!(saw_done_ok, "the child must continue to Done(Ok)");
+    // The group-relative cut must be 4 (offset 1), not 3 (the stale offset 2
+    // that would cut one entry too early on the second compaction).
+    assert_eq!(
+        group_cut, 4,
+        "the group-mirror offset must be 1 on a second compaction (M-1); got {group_cut}"
+    );
+}
+
+/// R-2: the child's own `PreCompact` hook fires on in-place compaction and its
+/// stdout is appended to the summary (the model-context injection).
+#[tokio::test]
+async fn subagent_precompact_hook_fires_in_child_registry() {
+    use crate::config::Config;
+    use crate::tools::rtk::RtkState;
+    use crate::tools::ToolRegistry;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::{mpsc, watch};
+
+    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+    let config = Config::default();
+    let rtk_state = RtkState {
+        path: None,
+        version_ok: false,
+    };
+    let tool_registry = ToolRegistry::new();
+    let mut hook_registry = crate::hooks::HookRegistry::new();
+    hook_registry.add(crate::hooks::Hook {
+        event: crate::hooks::HookEvent::PreCompact,
+        name: "marker-hook".to_string(),
+        command: "echo HOOK_MARKER_123".to_string(),
+        script: None,
+        source: crate::hooks::HookSource::Project,
+        skill_name: None,
+        skill_dir: None,
+        matcher: crate::hooks::ToolMatcher::All,
+        kind: crate::hooks::HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
+    });
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let _ = cancel_tx;
+    let history_guard = Arc::new(Mutex::new(crate::history_guard::HistoryGuard::new()));
+
+    let provider = scripted_provider(vec![
+        vec![
+            sc_tool_call("child-1", "bash", r#"{"command":"echo hi"}"#),
+            sc_usage(16384),
+        ],
+        vec![crate::provider::ChatChunk::Content("Done.".to_string())],
+    ]);
+
+    super::run_agent_with_snapshot_with_provider(
+        provider,
+        child_compaction_context(),
+        "Investigate the build failure.".to_string(),
+        config,
+        PathBuf::from("."),
+        tool_registry,
+        hook_registry,
+        Vec::new(),
+        tx,
+        cancel_rx,
+        rtk_state,
+        history_guard,
+        Some(10),
+        Some("call-child".to_string()),
+    )
+    .await;
+
+    let mut summary = String::new();
+    let mut saw_done_ok = false;
+    for _ in 0..64 {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+            .await
+            .expect("timed out")
+            .expect("channel closed");
+        match &ev {
+            AgentEvent::CompactionApplied { summary: s, .. } => summary = s.clone(),
+            AgentEvent::Done(Ok(())) => {
+                saw_done_ok = true;
+                break;
+            }
+            AgentEvent::Done(Err(e)) => panic!("child must not fail: {e:?}"),
+            _ => {}
+        }
+    }
+    assert!(saw_done_ok, "the child must continue to Done(Ok)");
+    assert!(
+        summary.contains("HOOK_MARKER_123"),
+        "the PreCompact hook stdout must be appended to the summary: {summary}"
+    );
+    assert!(
+        summary.contains("[hook: marker-hook]"),
+        "the hook must be framed by name: {summary}"
+    );
+}
+
+/// R-6 non-regression: the main agent (`subagent_id: None`) crossing the
+/// threshold still sends `NeedsCompaction` and returns — no in-place
+/// compaction, no `CompactionApplied`.
+#[tokio::test]
+async fn main_agent_still_sends_needs_compaction() {
+    use crate::config::Config;
+    use crate::tools::rtk::RtkState;
+    use crate::tools::ToolRegistry;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::{mpsc, watch};
+
+    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+    let config = Config::default();
+    let rtk_state = RtkState {
+        path: None,
+        version_ok: false,
+    };
+    let tool_registry = ToolRegistry::new();
+    let hook_registry = crate::hooks::HookRegistry::new();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let _ = cancel_tx;
+    let history_guard = Arc::new(Mutex::new(crate::history_guard::HistoryGuard::new()));
+
+    // The first response's usage crosses the threshold; the main agent must
+    // signal the TUI and return on the next iteration. The response carries a
+    // tool call (a text-only response would end the turn before the next
+    // iteration's threshold check; a usage-only response is empty and would
+    // hit the empty-retry path).
+    let provider = scripted_provider(vec![vec![
+        sc_tool_call("m1", "bash", r#"{"command":"echo hi"}"#),
+        sc_usage(16384),
+    ]]);
+
+    super::run_agent_with_snapshot_with_provider(
+        provider,
+        vec![
+            AgentMessage::system("You are Respondami.".to_string()),
+            AgentMessage::user("do the thing".to_string()),
+        ],
+        "do the thing".to_string(),
+        config,
+        PathBuf::from("."),
+        tool_registry,
+        hook_registry,
+        Vec::new(),
+        tx,
+        cancel_rx,
+        rtk_state,
+        history_guard,
+        None,
+        None,
+    )
+    .await;
+
+    let mut saw_needs_compaction = false;
+    let mut saw_compaction_applied = false;
+    for _ in 0..32 {
+        // The channel closes when the agent returns after NeedsCompaction, so
+        // a closed channel is the expected end of the stream (not an error).
+        let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+            .await
+            .expect("timed out")
+        else {
+            break;
+        };
+        match &ev {
+            AgentEvent::NeedsCompaction { reason, .. } => {
+                saw_needs_compaction = true;
+                assert!(matches!(reason, crate::tui::CompactionReason::Threshold));
+                break;
+            }
+            AgentEvent::CompactionApplied { .. } => saw_compaction_applied = true,
+            _ => {}
+        }
+    }
+    assert!(saw_needs_compaction, "main agent must send NeedsCompaction");
+    assert!(!saw_compaction_applied, "main agent must not compact in place");
+}
+
+/// Phase 6a/6e regression: the `context_too_small_to_compact` boundary. The
+/// guard uses VCC's `live_len <= 2` refusal floor, which maps to
+/// `len <= 3` for the first compaction (live window starts at index 1) and
+/// `len <= 4` for a second compaction (live window starts at index 2, after
+/// the prior `Compaction` entry). LLM mode's floor is higher (`len >= 6`), so
+/// a 4- or 5-message context passes this guard and is handed to the engine,
+/// where LLM mode refuses (non-fatal on the threshold path).
+#[test]
+fn context_too_small_to_compact_boundary() {
+    // First compaction (no prior summary): 1 (system only), 2 (system + task),
+    // and 3 (+ assistant) are all too small (the `len <= 3` floor).
+    assert!(super::context_too_small_to_compact(&[AgentMessage::system("s".to_string())]));
+    assert!(super::context_too_small_to_compact(&[
+        AgentMessage::system("s".to_string()),
+        AgentMessage::user("task".to_string())
+    ]));
+    assert!(super::context_too_small_to_compact(&[
+        AgentMessage::system("s".to_string()),
+        AgentMessage::user("task".to_string()),
+        AgentMessage::assistant("a".to_string(), String::new(), Vec::new(), None)
+    ]));
+    // 4 (system + task + assistant + tool) is the minimum compactable size
+    // under the `len <= 3` floor (VCC would compact it; LLM mode would
+    // refuse, which is non-fatal on the threshold path).
+    assert!(!super::context_too_small_to_compact(&[
+        AgentMessage::system("s".to_string()),
+        AgentMessage::user("task".to_string()),
+        AgentMessage::assistant("a".to_string(), String::new(), Vec::new(), None),
+        AgentMessage::tool(
+            "c1".to_string(),
+            "bash".to_string(),
+            serde_json::json!({}),
+            "result".to_string(),
+            Vec::new()
+        )
+    ]));
+
+    // Second compaction (prior summary at index 1): the floor is `len <= 4`
+    // (live window starts at index 2, so live_len = len - 2; VCC refuses
+    // live_len <= 2, i.e. len <= 4). 2 (system + summary), 3 (+ assistant),
+    // and 4 (+ tool) are all too small.
+    let summary = AgentMessage::user("[Previous conversation summary]\nold".to_string());
+    assert!(super::context_too_small_to_compact(&[
+        AgentMessage::system("s".to_string()),
+        summary.clone()
+    ]));
+    assert!(super::context_too_small_to_compact(&[
+        AgentMessage::system("s".to_string()),
+        summary.clone(),
+        AgentMessage::assistant("a".to_string(), String::new(), Vec::new(), None)
+    ]));
+    assert!(super::context_too_small_to_compact(&[
+        AgentMessage::system("s".to_string()),
+        summary.clone(),
+        AgentMessage::assistant("a".to_string(), String::new(), Vec::new(), None),
+        AgentMessage::tool(
+            "c1".to_string(),
+            "bash".to_string(),
+            serde_json::json!({}),
+            "result".to_string(),
+            Vec::new()
+        )
+    ]));
+    // 5 (system + summary + assistant + tool + assistant) is the minimum
+    // compactable size under the `len <= 4` floor.
+    assert!(!super::context_too_small_to_compact(&[
+        AgentMessage::system("s".to_string()),
+        summary,
+        AgentMessage::assistant("a".to_string(), String::new(), Vec::new(), None),
+        AgentMessage::tool(
+            "c1".to_string(),
+            "bash".to_string(),
+            serde_json::json!({}),
+            "result".to_string(),
+            Vec::new()
+        ),
+        AgentMessage::assistant("b".to_string(), String::new(), Vec::new(), None)
+    ]));
+}
+
+/// Phase 6a regression: a subagent that starts from a small 3-message
+/// context (system + task + a prior assistant) and whose first response's
+/// usage crosses the threshold must NOT fail. The first response is a tool
+/// call, so the context is 5 messages at the threshold check (above the
+/// `len <= 3` guard); the child compacts in place and continues to `Done(Ok)`
+/// without hitting the step budget. This is the real-world review-subagent
+/// shape (large task, small message count) that previously exited with a
+/// spurious `Subagent compaction failed`.
+#[tokio::test]
+async fn subagent_small_context_threshold_does_not_fail() {
+    use crate::config::Config;
+    use crate::tools::rtk::RtkState;
+    use crate::tools::ToolRegistry;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::{mpsc, watch};
+
+    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+    let config = Config::default();
+    let rtk_state = RtkState {
+        path: None,
+        version_ok: false,
+    };
+    let tool_registry = ToolRegistry::new();
+    let hook_registry = crate::hooks::HookRegistry::new();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let _ = cancel_tx;
+    let history_guard = Arc::new(Mutex::new(crate::history_guard::HistoryGuard::new()));
+
+    // Small child context: system + task + a prior assistant (3 messages).
+    // The first response is a tool call whose usage crosses the threshold;
+    // the second is the final answer streamed after the in-place compaction.
+    let provider = scripted_provider(vec![
+        vec![
+            sc_tool_call("child-1", "bash", r#"{"command":"echo hi"}"#),
+            sc_usage(16384),
+        ],
+        vec![crate::provider::ChatChunk::Content("Done.".to_string())],
+    ]);
+
+    super::run_agent_with_snapshot_with_provider(
+        provider,
+        vec![
+            AgentMessage::system("You are a subagent.".to_string()),
+            AgentMessage::assistant(
+                "Let me check the logs.".to_string(),
+                String::new(),
+                Vec::new(),
+                None,
+            ),
+        ],
+        "Investigate the build failure.".to_string(),
+        config,
+        PathBuf::from("."),
+        tool_registry,
+        hook_registry,
+        Vec::new(),
+        tx,
+        cancel_rx,
+        rtk_state,
+        history_guard,
+        Some(10),
+        Some("call-child".to_string()),
+    )
+    .await;
+
+    let mut saw_compaction = false;
+    let mut saw_done_ok = false;
+    let mut saw_step_limit = false;
+    for _ in 0..64 {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+            .await
+            .expect("timed out")
+            .expect("channel closed");
+        match &ev {
+            AgentEvent::CompactionApplied { .. } => saw_compaction = true,
+            AgentEvent::StepLimitReached => saw_step_limit = true,
+            AgentEvent::Done(Ok(())) => {
+                saw_done_ok = true;
+                break;
+            }
+            AgentEvent::Done(Err(e)) => panic!("child must not fail: {e:?}"),
+            _ => {}
+        }
+    }
+    assert!(saw_compaction, "CompactionApplied must be emitted");
+    assert!(
+        !saw_step_limit,
+        "the child must stream the next response, not busy-spin to the step budget"
+    );
+    assert!(saw_done_ok, "the child must continue to Done(Ok)");
 }

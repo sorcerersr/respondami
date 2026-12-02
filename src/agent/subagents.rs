@@ -301,6 +301,7 @@ pub fn spawn_subagent(
                 rtk_state,
                 Arc::new(Mutex::new(HistoryGuard::new())),
                 max_steps,
+                Some(subagent_id.clone()),
             )
             .await;
             #[cfg(not(test))]
@@ -320,6 +321,7 @@ pub fn spawn_subagent(
             rtk_state,
             Arc::new(Mutex::new(HistoryGuard::new())),
             max_steps,
+            Some(subagent_id.clone()),
         )
         .await;
     });

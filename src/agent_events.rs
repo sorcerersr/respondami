@@ -29,30 +29,6 @@ struct PendingCompaction {
     reason: CompactionReason,
 }
 
-/// Pending subagent compaction task and associated metadata.
-///
-/// The child agent loop has ended (it sent `NeedsCompaction` and returned);
-/// the TUI runs the compaction on the subagent's grouped entries, applies it,
-/// and restarts the child with the same step budget. The parent's `agent`
-/// tool keeps blocking on its outcome oneshot, so no parent state changes.
-pub(crate) struct PendingSubagentCompaction {
-    pub(crate) handle: tokio::task::JoinHandle<anyhow::Result<CompactionPlan>>,
-    pub(crate) subagent_id: String,
-    pub(crate) subagent_name: String,
-    pub(crate) card_index: usize,
-    pub(crate) total_tokens: u32,
-    pub(crate) reason: CompactionReason,
-    /// The user message to retry after compaction ("Continue the current
-    /// task from where you left off." for threshold; the original task for
-    /// overflow).
-    pub(crate) retry_user_message: Option<String>,
-    /// `PreCompact` hook stdout captured before the compaction ran; appended
-    /// to the subagent's summary in `poll_subagent_compaction` (never the
-    /// main path's `pending_precompact_context` — that would leak into the
-    /// next main compaction).
-    pub(crate) precompact_context: Option<String>,
-}
-
 impl fmt::Debug for PendingCompaction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PendingCompaction")
@@ -77,7 +53,6 @@ pub async fn process_agent_events(
     mut agent_handle: tokio::task::JoinHandle<()>,
     mut cancel_tx: tokio::sync::watch::Sender<bool>,
     mut rx: tokio::sync::mpsc::Receiver<AgentEvent>,
-    tx: tokio::sync::mpsc::Sender<AgentEvent>,
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
 ) {
     let mut done = false;
@@ -89,9 +64,6 @@ pub async fn process_agent_events(
     // creates it; held until the event loop ends so the provider can write
     // captures for every request of the turn).
     let mut sse_guard: Option<crate::sse_debug::TurnCaptureGuard> = None;
-    // Pending subagent compaction task (spawn-and-poll, same pattern as the
-    // main `pending_compaction`).
-    let mut pending_subagent_compaction: Option<PendingSubagentCompaction> = None;
     while !done {
         // Draw the frame
         if crate::event_loop::draw_frame(app, terminal, &theme).is_err() {
@@ -145,18 +117,6 @@ pub async fn process_agent_events(
                     done = true;
                 }
             }
-        }
-
-        // Poll in-flight subagent compaction task (spawn-and-poll, same
-        // pattern as the main `pending_compaction`). On success: apply the
-        // compaction to the subagent's grouped entries and restart the child
-        // with the same step budget. The parent's `agent` tool keeps blocking
-        // on its outcome oneshot, so no parent state changes.
-        if let Some(pending) = pending_subagent_compaction.as_ref()
-            && pending.handle.is_finished()
-        {
-            let pending = pending_subagent_compaction.take().unwrap();
-            poll_subagent_compaction(app, pending, &tx).await;
         }
 
         // Process agent events (non-blocking with short timeout)
@@ -516,47 +476,18 @@ pub async fn process_agent_events(
                         }
                         app.invalidate_subagent_card();
                     }
-                    AgentEvent::NeedsCompaction {
-                        total_tokens,
-                        reason,
-                        retry_user_message,
+                    AgentEvent::CompactionApplied {
+                        summary,
+                        cut_index,
+                        tokens_before,
                     } => {
-                        // The child loop has ended (it sent NeedsCompaction and
-                        // returned). The TUI orchestrates the compaction on the
-                        // subagent's grouped entries, applies it, and restarts
-                        // the child with the same step budget (the poll block
-                        // above handles the restart).
-                        if let Some((handle, precompact_context)) =
-                            handle_subagent_needs_compaction(app, &id).await
-                        {
-                            let card_index = app
-                                .subagent
-                                .active
-                                .as_ref()
-                                .map(|a| a.card_index)
-                                .unwrap_or(0);
-                            let subagent_name = app
-                                .subagent
-                                .active
-                                .as_ref()
-                                .map(|a| a.name.clone())
-                                .unwrap_or_default();
-                            pending_subagent_compaction = Some(PendingSubagentCompaction {
-                                handle,
-                                subagent_id: id.clone(),
-                                subagent_name,
-                                card_index,
-                                total_tokens,
-                                reason,
-                                retry_user_message,
-                                precompact_context,
-                            });
-                            if let Some(card) = app.subagent_card_mut() {
-                                card.result = Some("Compacting subagent context...".to_string());
-                            }
-                            app.invalidate_subagent_card();
-                        }
-                        continue;
+                        handle_subagent_compaction_applied(
+                            app,
+                            &id,
+                            summary,
+                            cut_index,
+                            tokens_before,
+                        );
                     }
                     AgentEvent::Done(Ok(())) => {
                         // The child finished normally. The parent's `agent`
@@ -584,6 +515,12 @@ pub async fn process_agent_events(
                 // Only ever sent wrapped in `Subagent` (the subagent's step
                 // budget). An unwrapped one is a bug — log and ignore.
                 tracing::warn!("StepLimitReached outside a subagent run");
+            }
+            Ok(Some(AgentEvent::CompactionApplied { .. })) => {
+                // Only ever sent wrapped in `Subagent` (the subagent's
+                // in-place compaction). An unwrapped one is a bug — log and
+                // ignore.
+                tracing::warn!("CompactionApplied outside a subagent run");
             }
             Ok(Some(AgentEvent::NeedsCompaction {
                 reason,
@@ -794,7 +731,7 @@ pub async fn process_agent_events(
                 done = true;
             }
             Ok(None) => {
-                if pending_compaction.is_some() || pending_subagent_compaction.is_some() {
+                if pending_compaction.is_some() {
                     // Agent channel closed but a compaction task is still
                     // running. Sleep to avoid a tight loop on the closed
                     // channel; continue polling.
@@ -909,161 +846,6 @@ pub async fn process_agent_events(
     drop(sse_guard);
 }
 
-/// `Subagent { NeedsCompaction }` handler: the child loop has ended; the
-/// TUI orchestrates the compaction on the subagent's grouped entries (the
-/// poll block applies the plan and restarts the child). Runs `PreCompact`
-/// hooks first — a blocked hook stops the subagent's run (the parent tool
-/// sees a failed outcome); a provider build failure does the same.
-///
-/// Returns the spawned compaction task and the captured `PreCompact` hook
-/// context, or `None` when the run is stopped.
-pub(crate) async fn handle_subagent_needs_compaction(
-    app: &mut App,
-    id: &str,
-) -> Option<(
-    tokio::task::JoinHandle<anyhow::Result<CompactionPlan>>,
-    Option<String>,
-)> {
-    let (compaction_blocked, compaction_blocked_error, precompact_outputs) =
-        crate::hooks::run_tui_hooks(app, crate::hooks::HookEvent::PreCompact, None, None).await;
-
-    if compaction_blocked {
-        app.add_system_message(&format!(
-            "Subagent compaction blocked by hook: {compaction_blocked_error}"
-        ));
-        app.maybe_auto_scroll();
-        if let Some(card) = app.subagent_card_mut() {
-            card.status = SubagentStatus::Error;
-            card.result = Some(format!(
-                "Subagent compaction blocked by hook: {compaction_blocked_error}"
-            ));
-        }
-        app.invalidate_subagent_card();
-        app.subagent.clear();
-        return None;
-    }
-
-    // Capture PreCompact hook stdout for the subagent's summary (applied in
-    // `poll_subagent_compaction`; deliberately not the main path's
-    // `pending_precompact_context`, which the next main compaction would
-    // consume).
-    let precompact_context = crate::hooks::format_hook_context(&precompact_outputs);
-
-    // Spawn the compaction on the subagent's grouped entries (the
-    // group-relative cut is applied by `apply_subagent_compaction`).
-    let engine = CompactionEngine::from_config(&app.config.config);
-    let provider = match build_provider(&app.config.config) {
-        Ok(p) => p,
-        Err(e) => {
-            app.add_system_message(&format!(
-                "Subagent compaction failed: Failed to build provider: {e}"
-            ));
-            app.maybe_auto_scroll();
-            if let Some(card) = app.subagent_card_mut() {
-                card.status = SubagentStatus::Error;
-                card.result = Some(format!(
-                    "Subagent compaction failed: Failed to build provider: {e}"
-                ));
-            }
-            app.invalidate_subagent_card();
-            app.subagent.clear();
-            return None;
-        }
-    };
-    let entries = app.session.session_store.subagent_entries(id).to_vec();
-    let config = app.config.config.clone();
-    let cwd = app.config.cwd.clone();
-    let skills = app.config.skills.clone();
-
-    let handle = tokio::spawn(async move {
-        engine
-            .compute_compaction(provider, config, entries, cwd, skills, None)
-            .await
-    });
-    Some((handle, (!precompact_context.is_empty()).then_some(precompact_context)))
-}
-
-/// Poll a finished subagent compaction task: apply the plan to the
-/// subagent's grouped entries and restart the child with the same step
-/// budget. The parent's `agent` tool keeps blocking on its outcome oneshot,
-/// so no parent state changes.
-pub(crate) async fn poll_subagent_compaction(
-    app: &mut App,
-    pending: PendingSubagentCompaction,
-    tx: &tokio::sync::mpsc::Sender<AgentEvent>,
-) {
-    let subagent_id = pending.subagent_id;
-    let subagent_name = pending.subagent_name;
-    let retry_user_message = pending.retry_user_message;
-    let precompact_context = pending.precompact_context;
-    let handle = pending.handle;
-    let _ = (pending.card_index, pending.total_tokens, pending.reason); // metadata for future use
-
-    match handle.await {
-        Ok(Ok(plan)) => {
-            // Append the PreCompact hook context to the subagent's summary,
-            // if any (mirrors the main path's `handle_compaction_result`).
-            let summary = match precompact_context {
-                Some(ctx) if !ctx.is_empty() => plan.summary + &ctx,
-                _ => plan.summary,
-            };
-            if let Err(e) = app
-                .session
-                .session_store
-                .apply_subagent_compaction(
-                    &subagent_id,
-                    summary,
-                    plan.cut_index,
-                    plan.tokens_before,
-                )
-            {
-                tracing::error!("Subagent {subagent_id} compaction failed to apply: {e}");
-                app.add_system_message(&format!("Subagent compaction failed: {e}"));
-            } else {
-                // Restart the child with the same step budget. The forwarder
-                // wraps events in `Subagent { id, .. }` and reports the final
-                // outcome over the oneshot the parent's `agent` tool is
-                // awaiting.
-                let subagent = crate::agent::subagents::find_subagent(&subagent_name)
-                    .expect("subagent was valid at spawn");
-                let handle = crate::agent::subagents::spawn_subagent(
-                    subagent,
-                    &retry_user_message
-                        .unwrap_or_else(|| "Continue the current task from where you left off.".to_string()),
-                    app.config.config.clone(),
-                    app.config.cwd.clone(),
-                    &app.tool_registry,
-                    app.config.skills.clone(),
-                    tx.clone(),
-                    app.config.rtk_state.clone(),
-                    subagent_id.clone(),
-                    Some(crate::agent::subagents::SUBAGENT_MAX_STEPS),
-                    None,
-                );
-                // The restart's cancel channel replaces the old one (the old
-                // child is gone; its channel is dropped).
-                if let Some(active) = app.subagent.active.as_mut()
-                    && active.id == subagent_id
-                {
-                    active.cancel_tx = handle.cancel;
-                }
-                app.add_system_message(&format!(
-                    "Subagent {subagent_name} compacted; continuing..."
-                ));
-                app.maybe_auto_scroll();
-            }
-        }
-        Ok(Err(e)) => {
-            tracing::error!("Subagent {subagent_id} compaction failed: {e}");
-            app.add_system_message(&format!("Subagent compaction failed: {e}"));
-        }
-        Err(e) => {
-            tracing::error!("Subagent {subagent_id} compaction task panicked: {e}");
-            app.add_system_message(&format!("Subagent compaction task panicked: {e}"));
-        }
-    }
-}
-
 /// Handle a `SkillActivation` event: update the active skills set, register
 /// the skill's frontmatter hooks (idempotent — a re-activation refreshes them
 /// from the skill file; activation-scoped firing), persist the activation to
@@ -1084,6 +866,31 @@ pub(crate) fn handle_skill_activation_event(app: &mut App, skill_name: &str) {
             },
         ));
     app.maybe_auto_scroll();
+}
+
+/// `Subagent { CompactionApplied }` handler: the child compacted its own
+/// context in place and continues. Mirror the result into the subagent's
+/// grouped entries (a tagged `Compaction` entry replaces the cut entries).
+/// A mirror failure is non-catastrophic (the group is display-only); log and
+/// note it. The run is never aborted.
+pub(crate) fn handle_subagent_compaction_applied(
+    app: &mut App,
+    id: &str,
+    summary: String,
+    cut_index: usize,
+    tokens_before: u32,
+) {
+    if let Err(e) = app
+        .session
+        .session_store
+        .apply_subagent_compaction(id, summary, cut_index, tokens_before)
+    {
+        tracing::error!("Subagent {id} compaction failed to apply: {e}");
+        app.add_system_message(&format!("Subagent compaction failed: {e}"));
+    } else {
+        app.add_system_message("Subagent compacted its context; continuing...");
+    }
+    app.invalidate_subagent_card();
 }
 
 /// `StripImages` handler (`strip_images_after_view` workaround): the agent

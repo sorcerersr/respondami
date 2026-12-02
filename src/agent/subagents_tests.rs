@@ -294,6 +294,7 @@ struct CtxLocals {
     skills: Vec<crate::skills::Skill>,
     cancel_rx: watch::Receiver<bool>,
     response: super::AgentResponse,
+    active_skills: Vec<String>,
 }
 
 /// Build a `ToolCallCtx` for `execute_agent_tool` tests: the parent response
@@ -328,6 +329,7 @@ fn agent_tool_ctx<'a>(
         response: &locals.response,
         current_context: context,
         context_digests: digests,
+        active_skills: &mut locals.active_skills,
         first_tool_call: true,
     }
 }
@@ -346,6 +348,7 @@ fn ctx_locals() -> CtxLocals {
             content: Vec::new(),
             usage: None,
         },
+        active_skills: Vec::new(),
     }
 }
 

@@ -555,33 +555,23 @@ fn app_with_subagent_transcript() -> (App, tempfile::TempDir) {
     (app, dir)
 }
 
-/// R-6: a child whose context crosses the threshold is compacted on its
-/// tagged group and restarted with the same step budget; the run continues.
-#[tokio::test]
-async fn subagent_compaction() {
+/// R-6: a child that crossed the threshold compacted its own context in
+/// place; the TUI mirrors the result into the tagged group (the run
+/// continues — no restart, no spurious failure).
+#[test]
+fn subagent_compaction() {
     let (mut app, _dir) = app_with_subagent_transcript();
-    let (tx, _rx) = tokio::sync::mpsc::channel::<AgentEvent>(256);
 
-    // The child sent `NeedsCompaction` and returned: the TUI spawns the
-    // compaction on the tagged group (VCC: no provider call).
-    let (handle, precompact_context) =
-        super::agent_events::handle_subagent_needs_compaction(&mut app, "call-1")
-            .await
-            .expect("compaction task must spawn");
-    assert!(precompact_context.is_none(), "no hooks → no captured context");
-
-    // The poll block applies the plan and restarts the child.
-    let pending = super::agent_events::PendingSubagentCompaction {
-        handle,
-        subagent_id: "call-1".to_string(),
-        subagent_name: "research".to_string(),
-        card_index: 0,
-        total_tokens: 30000,
-        reason: crate::tui::CompactionReason::Threshold,
-        retry_user_message: None,
-        precompact_context: None,
-    };
-    super::agent_events::poll_subagent_compaction(&mut app, pending, &tx).await;
+    // The child sent `CompactionApplied` (it compacted in place and
+    // continues): the TUI mirrors the plan onto the tagged group (a tagged
+    // Compaction entry replaces the cut entries).
+    super::agent_events::handle_subagent_compaction_applied(
+        &mut app,
+        "call-1",
+        "Summary: found the auth module at src/auth.rs:1.".to_string(),
+        1, // cut after the first subagent message (the task)
+        30000,
+    );
 
     // The tagged group was compacted: a Compaction entry replaced the cut
     // entries, and the group's messages are fewer than before (4 → 1 summary
@@ -601,9 +591,9 @@ async fn subagent_compaction() {
         .count();
     assert!(subagent_msgs < 4, "the cut must remove transcript messages: {subagent_msgs}");
 
-    // The child was restarted with the same step budget: the active
-    // subagent's cancel channel was replaced (the old one is dropped) and a
-    // system message was shown.
+    // The active subagent survives (the child continues its run; the parent's
+    // `agent` tool keeps blocking on its oneshot) and a system message was
+    // shown.
     assert!(app.subagent.active.is_some(), "active subagent must survive");
     assert!(
         app.chat
