@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use super::status_bar::{
-    build_model_spans, build_mode_spans, build_phase_spans, format_k, git_branch_cached,
+    build_model_spans, build_mode_spans, build_phase_spans, format_k, get_activity, git_branch_cached,
     gradient_color, interpolate_rgb, GitBranch, GRADIENT_GREEN, GRADIENT_RED, GRADIENT_YELLOW,
 };
 use super::theme::Theme;
@@ -225,6 +225,33 @@ use ratatui::style::Color;
         // a result must have been stored with a fresh timestamp.
         let (_, at) = cache.as_ref().unwrap();
         assert!(at >= &before);
+    }
+
+    // AC-1: the dedicated Subagent status-bar state (R-1)
+    #[test]
+    fn get_activity_subagent() {
+        let theme = Theme::gh_dark();
+        let (label, color, animated) = get_activity(&super::mode::AppState::Subagent, &theme);
+        assert_eq!(label, "◐ Subagent ◐");
+        assert_eq!(color, theme.purple);
+        assert!(animated);
+    }
+
+    // AC-1: the other working states are unchanged by the new variant
+    #[test]
+    fn get_activity_other_states_unchanged() {
+        let theme = Theme::gh_dark();
+        let (label, color, animated) = get_activity(&super::mode::AppState::Streaming, &theme);
+        assert_eq!(label, "◐ Streaming ◐");
+        assert_eq!(color, theme.blue);
+        assert!(animated);
+        let (label, color, animated) = get_activity(&super::mode::AppState::ToolExec, &theme);
+        assert_eq!(label, "◆ Tool Exec ◆");
+        assert_eq!(color, theme.orange);
+        assert!(animated);
+        let (label, _color, animated) = get_activity(&super::mode::AppState::Idle, &theme);
+        assert_eq!(label, "● Ready ●");
+        assert!(!animated);
     }
 
     // AC-2: status bar mode segment (first span text + fg differ per mode)

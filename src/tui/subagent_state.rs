@@ -27,13 +27,17 @@ pub struct ActiveSubagent {
 #[derive(Debug, Default)]
 pub struct SubagentState {
     pub active: Option<ActiveSubagent>,
+    /// The most recent card index (kept after `clear()` so the parent's
+    /// `ToolCallDone` can still finalize the card with its result string —
+    /// the child's `Subagent{Done}` arrives first and clears `active`).
+    pub last_card_index: Option<usize>,
 }
 
 impl SubagentState {
     /// Create empty state (no active subagent).
     #[must_use]
     pub fn new() -> Self {
-        Self { active: None }
+        Self { active: None, last_card_index: None }
     }
 
     /// Register an active subagent (replaces any previous one; v1 has no
@@ -51,9 +55,11 @@ impl SubagentState {
             card_index,
             cancel_tx,
         });
+        self.last_card_index = Some(card_index);
     }
 
-    /// Clear the active subagent (the run finished).
+    /// Clear the active subagent (the run finished). Keeps `last_card_index`
+    /// so the parent's `ToolCallDone` can still finalize the card.
     pub fn clear(&mut self) {
         self.active = None;
     }

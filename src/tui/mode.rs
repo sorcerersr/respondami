@@ -67,6 +67,10 @@ pub enum AppState {
     Idle,
     Streaming,
     ToolExec,
+    /// A subagent (the `agent` tool's child run) is in flight. The status bar
+    /// shows a dedicated `Subagent` state; the parent turn stays live while
+    /// the child runs (Esc routes to the child's cancel channel).
+    Subagent,
     Compacting,
     SessionSelect,
     /// Popup asking user if they want to generate AGENTS.md.

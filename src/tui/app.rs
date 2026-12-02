@@ -315,6 +315,7 @@ impl App {
             self.modal.state,
             super::mode::AppState::Streaming
                 | super::mode::AppState::ToolExec
+                | super::mode::AppState::Subagent
                 | super::mode::AppState::Compacting
         )
     }
@@ -522,8 +523,19 @@ impl App {
     /// stale entries, so every such mutation must mark the card's entry
     /// stale or the card's height stays frozen at its initial value and the
     /// newest work renders below the fold (the live view never grows).
+    ///
+    /// Uses `active.card_index` while the subagent is running, and falls back
+    /// to `last_card_index` after `Subagent{Done}` has cleared `active` (the
+    /// parent's `ToolCallDone` sets `card.result` there, which changes the
+    /// collapsed card's height from 3 rows to up to 17).
     pub fn invalidate_subagent_card(&mut self) {
-        if let Some(idx) = self.subagent.active.as_ref().map(|a| a.card_index) {
+        let idx = self
+            .subagent
+            .active
+            .as_ref()
+            .map(|a| a.card_index)
+            .or(self.subagent.last_card_index);
+        if let Some(idx) = idx {
             self.chat.heights.invalidate(idx);
         }
     }
@@ -769,6 +781,7 @@ impl App {
             // aborts the task and rolls back any pending turn.
             super::mode::AppState::Streaming
             | super::mode::AppState::ToolExec
+            | super::mode::AppState::Subagent
             | super::mode::AppState::Compacting => StateHandler::Idle,
             super::mode::AppState::SessionSelect => StateHandler::SessionSelect,
             super::mode::AppState::InitPopup => StateHandler::InitPopup,

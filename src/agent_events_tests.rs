@@ -607,3 +607,278 @@ fn subagent_compaction() {
     let context = app.session.session_store.build_context();
     assert_eq!(context.len(), 1, "main context keeps only the main task");
 }
+
+// ---------------------------------------------------------------------------
+// Subagent status state + inner-activity tracking (R-1, R-2)
+// ---------------------------------------------------------------------------
+
+/// Build an app with a single subagent card at index 0 and the active
+/// subagent registered (so `subagent_card_mut` resolves).
+fn app_with_subagent_card() -> (App, tempfile::TempDir) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf());
+    app.config.config.retry.enabled = false;
+    app.session
+        .session_store
+        .create_session("model".to_string(), 32768, "/".to_string())
+        .unwrap();
+    app.chat.chat_messages.push(crate::tui::ChatMessage::ToolCall(
+        crate::tui::messages::ToolCallMessage {
+            variant: crate::tui::messages::ToolCallVariant::Subagent(
+                crate::tui::messages::tool_call::SubagentToolCall::new("call-1", "research", "find the auth module", 1000),
+            ),
+        },
+    ));
+    let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(false);
+    app.subagent.set_active("call-1".to_string(), "research".to_string(), 0, cancel_tx);
+    (app, dir)
+}
+
+/// Drive a single event through the agent event loop (one 20ms poll cycle).
+///
+/// The terminal uses a fixed 80×24 viewport so no OS size query happens in a
+/// headless environment. The `tx` is dropped after the send, so the loop sees
+/// a closed channel and exits after processing the event.
+async fn drive(app: &mut App, event: AgentEvent) {
+    let (tx, rx) = tokio::sync::mpsc::channel::<AgentEvent>(8);
+    let _ = tx.send(event).await;
+    drop(tx);
+    let handle = tokio::spawn(async {});
+    let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(false);
+    let mut terminal = ratatui::Terminal::with_options(
+        ratatui::backend::CrosstermBackend::new(std::io::stdout()),
+        ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 80, 24)),
+        },
+    )
+    .expect("test terminal");
+    super::agent_events::process_agent_events(app, handle, cancel_tx, rx, &mut terminal).await;
+}
+
+/// AC-1: a `ToolCallStart` for the `agent` tool sets `AppState::Subagent` (not
+/// `ToolExec`).
+#[tokio::test]
+async fn agent_tool_start_sets_subagent_state() {
+    let (mut app, _dir) = app_with_subagent_card();
+    app.modal.state = crate::tui::AppState::Streaming;
+    drive(&mut app, AgentEvent::ToolCallStart {
+        tool_call_id: "call-1".to_string(),
+        tool_name: "agent".to_string(),
+        tool_args: serde_json::json!({"agent": "research", "task": "find the auth module"}),
+        cancel_tx: Some({
+            let (tx, _rx) = tokio::sync::watch::channel(false);
+            tx
+        }),
+    })
+    .await;
+    assert_eq!(app.modal.state, crate::tui::AppState::Subagent);
+}
+
+/// AC-1: a non-`agent` tool start keeps `AppState::ToolExec`.
+#[tokio::test]
+async fn non_agent_tool_start_keeps_tool_exec() {
+    let (mut app, _dir) = app_with_subagent_card();
+    app.modal.state = crate::tui::AppState::Streaming;
+    drive(&mut app, AgentEvent::ToolCallStart {
+        tool_call_id: "c1".to_string(),
+        tool_name: "bash".to_string(),
+        tool_args: serde_json::json!({"command": "ls"}),
+        cancel_tx: None,
+    })
+    .await;
+    assert_eq!(app.modal.state, crate::tui::AppState::ToolExec);
+}
+
+/// AC-1: a parent `Token` while in `Subagent` returns the state to `Streaming`.
+#[tokio::test]
+async fn parent_token_returns_subagent_to_streaming() {
+    let (mut app, _dir) = app_with_subagent_card();
+    app.modal.state = crate::tui::AppState::Subagent;
+    drive(&mut app, AgentEvent::Token("hello".to_string())).await;
+    assert_eq!(app.modal.state, crate::tui::AppState::Streaming);
+}
+
+/// AC-5: child `Token`/`Reasoning` set `card.activity = Streaming`.
+#[tokio::test]
+async fn child_token_and_reasoning_set_streaming() {
+    let (mut app, _dir) = app_with_subagent_card();
+    // Start in ToolExec, then a child Token resets it to Streaming.
+    app.subagent_card_mut()
+        .unwrap()
+        .activity = crate::tui::messages::tool_call::SubagentActivity::ToolExec;
+    drive(&mut app, AgentEvent::Subagent {
+        id: "call-1".to_string(),
+        inner: Box::new(AgentEvent::Token("chunk".to_string())),
+    })
+    .await;
+    assert_eq!(
+        app.subagent_card_mut().unwrap().activity,
+        crate::tui::messages::tool_call::SubagentActivity::Streaming
+    );
+
+    // A child Reasoning also sets Streaming.
+    app.subagent_card_mut()
+        .unwrap()
+        .activity = crate::tui::messages::tool_call::SubagentActivity::ToolExec;
+    drive(&mut app, AgentEvent::Subagent {
+        id: "call-1".to_string(),
+        inner: Box::new(AgentEvent::Reasoning("thinking".to_string())),
+    })
+    .await;
+    assert_eq!(
+        app.subagent_card_mut().unwrap().activity,
+        crate::tui::messages::tool_call::SubagentActivity::Streaming
+    );
+}
+
+/// AC-5: child `ToolCallStart` sets `card.activity = ToolExec` and pushes a
+/// nested row.
+#[tokio::test]
+async fn child_tool_call_start_sets_tool_exec() {
+    let (mut app, _dir) = app_with_subagent_card();
+    drive(&mut app, AgentEvent::Subagent {
+        id: "call-1".to_string(),
+        inner: Box::new(AgentEvent::ToolCallStart {
+            tool_call_id: "c1".to_string(),
+            tool_name: "read".to_string(),
+            tool_args: serde_json::json!({"path": "src/auth.rs"}),
+            cancel_tx: None,
+        }),
+    })
+    .await;
+    let card = app.subagent_card_mut().unwrap();
+    assert_eq!(card.activity, crate::tui::messages::tool_call::SubagentActivity::ToolExec);
+    assert_eq!(card.nested_tool_calls.len(), 1);
+    assert_eq!(card.nested_tool_calls[0].name, "read");
+}
+
+/// AC-5: child `ToolCallDone` sets `card.activity = Streaming` (the model
+/// resumes generating).
+#[tokio::test]
+async fn child_tool_call_done_sets_streaming() {
+    let (mut app, _dir) = app_with_subagent_card();
+    app.subagent_card_mut()
+        .unwrap()
+        .activity = crate::tui::messages::tool_call::SubagentActivity::ToolExec;
+    drive(&mut app, AgentEvent::Subagent {
+        id: "call-1".to_string(),
+        inner: Box::new(AgentEvent::ToolCallDone {
+            tool_call_id: "c1".to_string(),
+            result: "ok".to_string(),
+            has_error: false,
+            cancelled: false,
+            rtk_original: None,
+        }),
+    })
+    .await;
+    assert_eq!(
+        app.subagent_card_mut().unwrap().activity,
+        crate::tui::messages::tool_call::SubagentActivity::Streaming
+    );
+}
+
+/// H-1: the child's `Subagent{Done}` arrives before the parent's `ToolCallDone`
+/// (the forwarder sends the wrapped `Done` before resolving the oneshot the
+/// parent awaits). The card must reach its terminal state — the `Subagent{Done}`
+/// arm finalizes the status + collapses the card, and the parent's
+/// `ToolCallDone` then sets the result string via `last_card_index`.
+#[tokio::test]
+async fn subagent_done_finalizes_card_and_parent_toolcalldone_sets_result() {
+    let (mut app, _dir) = app_with_subagent_card();
+    // The child's `Subagent{Done(Ok)}` arrives first: it finalizes the card
+    // (status = Done, collapsed) and clears the active subagent.
+    drive(&mut app, AgentEvent::Subagent {
+        id: "call-1".to_string(),
+        inner: Box::new(AgentEvent::Done(Ok(()))),
+    })
+    .await;
+    let card = &app.chat.chat_messages[0];
+    let crate::tui::ChatMessage::ToolCall(msg) = card else {
+        panic!("expected a tool call message")
+    };
+    let crate::tui::messages::ToolCallVariant::Subagent(sub) = &msg.variant else {
+        panic!("expected a subagent card")
+    };
+    assert_eq!(sub.status, crate::tui::messages::tool_call::SubagentStatus::Done);
+    assert!(!sub.expanded, "the card must collapse when done");
+    assert!(app.subagent.active.is_none(), "active must be cleared");
+    assert_eq!(app.subagent.last_card_index, Some(0), "last_card_index must be kept");
+
+    // The parent's `ToolCallDone` arrives next: it sets the result string via
+    // `last_card_index` and clears the index (so a subsequent non-agent tool's
+    // `ToolCallDone` can't update this stale card).
+    drive(&mut app, AgentEvent::ToolCallDone {
+        tool_call_id: "call-1".to_string(),
+        result: "The auth module is at src/auth.rs:1.".to_string(),
+        has_error: false,
+        cancelled: false,
+        rtk_original: None,
+    })
+    .await;
+    let card = &app.chat.chat_messages[0];
+    let crate::tui::ChatMessage::ToolCall(msg) = card else {
+        panic!("expected a tool call message")
+    };
+    let crate::tui::messages::ToolCallVariant::Subagent(sub) = &msg.variant else {
+        panic!("expected a subagent card")
+    };
+    assert_eq!(sub.status, crate::tui::messages::tool_call::SubagentStatus::Done);
+    assert_eq!(
+        sub.result.as_deref(),
+        Some("The auth module is at src/auth.rs:1.")
+    );
+    assert!(
+        app.subagent.last_card_index.is_none(),
+        "last_card_index must be cleared after finalization"
+    );
+}
+
+/// H-1: a child `Subagent{Done(Err(UserCancelled))}` sets `status = Cancelled`.
+#[tokio::test]
+async fn subagent_done_cancelled_sets_cancelled_status() {
+    let (mut app, _dir) = app_with_subagent_card();
+    drive(&mut app, AgentEvent::Subagent {
+        id: "call-1".to_string(),
+        inner: Box::new(AgentEvent::Done(Err(
+            crate::tui::AbortReason::UserCancelled,
+        ))),
+    })
+    .await;
+    let card = &app.chat.chat_messages[0];
+    let crate::tui::ChatMessage::ToolCall(msg) = card else {
+        panic!("expected a tool call message")
+    };
+    let crate::tui::messages::ToolCallVariant::Subagent(sub) = &msg.variant else {
+        panic!("expected a subagent card")
+    };
+    assert_eq!(
+        sub.status,
+        crate::tui::messages::tool_call::SubagentStatus::Cancelled
+    );
+    assert!(!sub.expanded);
+}
+
+/// H-1: a child `Subagent{Done(Err(Error))}` sets `status = Error`.
+#[tokio::test]
+async fn subagent_done_error_sets_error_status() {
+    let (mut app, _dir) = app_with_subagent_card();
+    drive(&mut app, AgentEvent::Subagent {
+        id: "call-1".to_string(),
+        inner: Box::new(AgentEvent::Done(Err(crate::tui::AbortReason::Error(
+            "provider failed".to_string(),
+        )))),
+    })
+    .await;
+    let card = &app.chat.chat_messages[0];
+    let crate::tui::ChatMessage::ToolCall(msg) = card else {
+        panic!("expected a tool call message")
+    };
+    let crate::tui::messages::ToolCallVariant::Subagent(sub) = &msg.variant else {
+        panic!("expected a subagent card")
+    };
+    assert_eq!(
+        sub.status,
+        crate::tui::messages::tool_call::SubagentStatus::Error
+    );
+    assert!(!sub.expanded);
+}

@@ -16,7 +16,7 @@ use std::fmt;
 use crate::agent::build_provider;
 use crate::session::{CompactionEngine, CompactionPlan, ContentBlock};
 use crate::tui::{AbortReason, AgentEvent, App, AppState, CompactionReason, Theme};
-use crate::tui::messages::tool_call::{NestedToolCall, SubagentStatus, SubagentToolCall};
+use crate::tui::messages::tool_call::{NestedToolCall, SubagentActivity, SubagentStatus, SubagentToolCall};
 use crate::tui::messages::{ChatMessage, ToolCallMessage, ToolCallVariant};
 
 /// Pending auto-compaction task and associated metadata.
@@ -122,10 +122,12 @@ pub async fn process_agent_events(
         // Process agent events (non-blocking with short timeout)
         match tokio::time::timeout(Duration::from_millis(20), rx.recv()).await {
             Ok(Some(AgentEvent::Token(token))) => {
-                // Transition from ToolExec back to Streaming when the next
-                // response phase begins (after tool calls, the model streams
-                // again before deciding whether to call more tools).
-                if app.modal.state == AppState::ToolExec {
+                // Transition from ToolExec/Subagent back to Streaming when the
+                // next response phase begins (after tool calls, the model
+                // streams again before deciding whether to call more tools).
+                if app.modal.state == AppState::ToolExec
+                    || app.modal.state == AppState::Subagent
+                {
                     app.modal.state = AppState::Streaming;
                 }
                 app.agent.tracker.record(token.len());
@@ -133,9 +135,11 @@ pub async fn process_agent_events(
                 app.maybe_auto_scroll();
             }
             Ok(Some(AgentEvent::ThinkingStart)) => {
-                // Transition from ToolExec back to Streaming — thinking is
-                // part of the streaming response phase.
-                if app.modal.state == AppState::ToolExec {
+                // Transition from ToolExec/Subagent back to Streaming — thinking
+                // is part of the streaming response phase.
+                if app.modal.state == AppState::ToolExec
+                    || app.modal.state == AppState::Subagent
+                {
                     app.modal.state = AppState::Streaming;
                 }
                 app.add_thinking_message();
@@ -155,8 +159,10 @@ pub async fn process_agent_events(
                 tool_args,
                 cancel_tx,
             })) => {
-                app.modal.state = AppState::ToolExec;
                 if tool_name == "agent" {
+                    // A subagent run: the status bar shows a dedicated
+                    // `Subagent` state (not `ToolExec`) while the child runs.
+                    app.modal.state = AppState::Subagent;
                     // The `agent` tool: create the subagent card (pinned status
                     // bar + nested transcript) and register the active
                     // subagent (Esc routes to the child's cancel channel).
@@ -173,6 +179,7 @@ pub async fn process_agent_events(
                     let card_index = app.chat.chat_messages.len();
                     app.chat.chat_messages.push(ChatMessage::ToolCall(ToolCallMessage {
                         variant: ToolCallVariant::Subagent(SubagentToolCall::new(
+                            &tool_call_id,
                             &name,
                             &task,
                             app.config.context_window,
@@ -192,6 +199,7 @@ pub async fn process_agent_events(
                         }),
                     );
                 } else {
+                    app.modal.state = AppState::ToolExec;
                     app.add_pending_tool_call(&tool_call_id, &tool_name, &tool_args);
                     app.maybe_auto_scroll();
                 }
@@ -205,9 +213,25 @@ pub async fn process_agent_events(
             })) => {
                 app.agent.tracker.pause_timing(); // Exclude tool exec time from streaming time
                 // The `agent` tool finalizes the subagent card (the id is the
-                // subagent's id, set by the `ToolCallStart` arm). Other tools
-                // go through the normal pending-tool-call path.
+                // subagent's id, set by the `ToolCallStart` arm). The child's
+                // `Subagent{Done}` already set the status + collapsed the card
+                // (it arrives first, before the oneshot resolves); here we set
+                // the result string + reconcile the status. `active` is already
+                // cleared, so use `last_card_index` to locate the card. Other
+                // tools go through the normal pending-tool-call path.
+                let is_agent_tool = app
+                    .subagent
+                    .last_card_index
+                    .and_then(|idx| app.chat.chat_messages.get(idx))
+                    .is_some_and(|m| {
+                        matches!(
+                            m,
+                            ChatMessage::ToolCall(ToolCallMessage { variant: ToolCallVariant::Subagent(card) }) if card.id == tool_call_id
+                        )
+                    });
                 if app.subagent.active.as_ref().is_some_and(|a| a.id == tool_call_id) {
+                    // Still active (the `Subagent{Done}` hasn't arrived yet —
+                    // rare ordering); finalize fully here.
                     if let Some(card) = app.subagent_card_mut() {
                         card.status = if has_error {
                             SubagentStatus::Error
@@ -221,8 +245,41 @@ pub async fn process_agent_events(
                     }
                     app.invalidate_subagent_card();
                     app.subagent.clear();
+                    app.subagent.last_card_index = None; // prevent a stale update on a later non-agent tool
                     app.maybe_auto_scroll();
                     return;
+                }
+                // The `Subagent{Done}` already finalized the card (status +
+                // collapsed); set the result string via `last_card_index` and
+                // reconcile the status with the parent's authoritative flags.
+                // Only when the card is a subagent card (avoids updating a
+                // stale card on a subsequent non-agent tool's `ToolCallDone`).
+                if app.subagent.active.is_none()
+                    && is_agent_tool
+                    && let Some(idx) = app.subagent.last_card_index
+                    && let Some(ChatMessage::ToolCall(msg)) = app.chat.chat_messages.get_mut(idx)
+                    && let ToolCallVariant::Subagent(card) = &mut msg.variant
+                    && card.status != SubagentStatus::Running
+                {
+                    card.result = Some(result.clone());
+                    card.status = if has_error {
+                        SubagentStatus::Error
+                    } else if cancelled {
+                        SubagentStatus::Cancelled
+                    } else {
+                        SubagentStatus::Done
+                    };
+                }
+                // Invalidate the height cache *before* clearing the index, so
+                // the invalidation can find the card (the result string
+                // changes the collapsed card's height from 3 rows to up to 17).
+                if is_agent_tool {
+                    app.invalidate_subagent_card();
+                }
+                // The card is now finalized; clear the index so a subsequent
+                // non-agent tool's `ToolCallDone` can't update this stale card.
+                if is_agent_tool {
+                    app.subagent.last_card_index = None;
                 }
                 app.update_tool_call_result(
                     &tool_call_id,
@@ -428,14 +485,21 @@ pub async fn process_agent_events(
                     AgentEvent::Token(text) => {
                         if let Some(card) = app.subagent_card_mut() {
                             card.text.push_str(&text);
+                            card.activity = SubagentActivity::Streaming;
                         }
                         app.invalidate_subagent_card();
                         app.maybe_auto_scroll();
                     }
                     AgentEvent::Reasoning(text) => {
                         // Reasoning is hidden in the card (the transcript shows
-                        // visible text only); counted for nothing here.
+                        // visible text only); counted for nothing here. But it
+                        // is the model generating, so the bottom bar shows
+                        // Streaming.
                         let _ = text;
+                        if let Some(card) = app.subagent_card_mut() {
+                            card.activity = SubagentActivity::Streaming;
+                        }
+                        app.invalidate_subagent_card();
                     }
                     AgentEvent::ToolCallStart {
                         tool_name,
@@ -444,9 +508,18 @@ pub async fn process_agent_events(
                     } => {
                         if let Some(card) = app.subagent_card_mut() {
                             card.nested_tool_calls.push(NestedToolCall::from_args(&tool_name, &tool_args));
+                            card.activity = SubagentActivity::ToolExec;
                         }
                         app.invalidate_subagent_card();
                         app.maybe_auto_scroll();
+                    }
+                    AgentEvent::ToolCallDone { .. } => {
+                        // A child tool finished: the model resumes generating,
+                        // so the bottom bar returns to Streaming.
+                        if let Some(card) = app.subagent_card_mut() {
+                            card.activity = SubagentActivity::Streaming;
+                        }
+                        app.invalidate_subagent_card();
                     }
                     AgentEvent::ToolOutput(text) => {
                         // Nested tool output streams into the card's body
@@ -490,20 +563,46 @@ pub async fn process_agent_events(
                         );
                     }
                     AgentEvent::Done(Ok(())) => {
-                        // The child finished normally. The parent's `agent`
-                        // tool finalizes the card via its own `ToolCallDone`
-                        // event (which arrives after the oneshot resolves),
-                        // so only clear the active state here.
+                        // The child finished normally. Finalize the card here
+                        // (the parent's `ToolCallDone` arrives after the
+                        // oneshot resolves, by which point `active` is already
+                        // cleared); the parent's `ToolCallDone` then sets the
+                        // result string via `last_card_index`.
                         tracing::info!("Subagent {id} finished");
+                        let card_index = app.subagent.active.as_ref().map(|a| a.card_index);
+                        if let Some(idx) = card_index
+                            && let Some(ChatMessage::ToolCall(msg)) = app.chat.chat_messages.get_mut(idx)
+                            && let ToolCallVariant::Subagent(card) = &mut msg.variant
+                        {
+                            card.status = SubagentStatus::Done;
+                            card.expanded = false; // collapse by default when done
+                        }
+                        app.invalidate_subagent_card();
                         app.subagent.clear();
+                        app.maybe_auto_scroll();
                     }
                     AgentEvent::Done(Err(reason)) => {
-                        // The child was cancelled or failed. The parent's
-                        // `agent` tool finalizes the card via its own
-                        // `ToolCallDone` event; clear the active state so the
-                        // next Esc routes to the parent (or the next subagent).
+                        // The child was cancelled or failed. Finalize the card
+                        // here (the parent's `ToolCallDone` arrives after the
+                        // oneshot resolves); the parent's `ToolCallDone` then
+                        // sets the result string via `last_card_index`. Clear
+                        // the active state so the next Esc routes to the parent
+                        // (or the next subagent).
                         tracing::info!("Subagent {id} aborted: {reason:?}");
+                        let card_index = app.subagent.active.as_ref().map(|a| a.card_index);
+                        if let Some(idx) = card_index
+                            && let Some(ChatMessage::ToolCall(msg)) = app.chat.chat_messages.get_mut(idx)
+                            && let ToolCallVariant::Subagent(card) = &mut msg.variant
+                        {
+                            card.status = match &reason {
+                                AbortReason::UserCancelled => SubagentStatus::Cancelled,
+                                _ => SubagentStatus::Error,
+                            };
+                            card.expanded = false; // collapse by default when done
+                        }
+                        app.invalidate_subagent_card();
                         app.subagent.clear();
+                        app.maybe_auto_scroll();
                     }
                     _ => {
                         // Other events (hook messages, skill activations,

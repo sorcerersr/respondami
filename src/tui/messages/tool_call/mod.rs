@@ -32,7 +32,7 @@ pub use edit::EditToolCall;
 #[doc(inline)]
 pub use read::ReadToolCall;
 #[doc(inline)]
-pub use subagent::{NestedToolCall, SubagentStatus, SubagentToolCall};
+pub use subagent::{NestedToolCall, SubagentActivity, SubagentStatus, SubagentToolCall};
 #[doc(inline)]
 pub use unknown::UnknownToolCall;
 #[doc(inline)]
@@ -265,14 +265,14 @@ impl HeightAware for ToolCallMessage {
 }
 
 impl ToolCallMessage {
-    pub fn render_into(&self, area: Rect, buf: &mut Buffer, theme: &Theme, rtk_active: bool) {
+    pub fn render_into(&self, area: Rect, buf: &mut Buffer, theme: &Theme, rtk_active: bool, sweep_pos: usize) {
         if area.width == 0 || area.height == 0 {
             return;
         }
 
         // Subagent card: pinned status bar + nested transcript.
         if let ToolCallVariant::Subagent(msg) = &self.variant {
-            msg.render_into(area, buf, theme);
+            msg.render_into(area, buf, theme, sweep_pos);
             return;
         }
 

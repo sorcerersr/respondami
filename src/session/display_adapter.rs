@@ -6,7 +6,7 @@
 
 use crate::hooks::HookEvent;
 use crate::session::{AgentMessage, SessionEntry};
-use crate::tui::messages::tool_call::{build_tool_call_variant, SubagentStatus, SubagentToolCall};
+use crate::tui::messages::tool_call::{build_tool_call_variant, SubagentActivity, SubagentStatus, SubagentToolCall};
 use crate::tui::messages::{
     AssistantMessage, ChatMessage, HookMessage, ToolCallMessage, UserMessage,
 };
@@ -215,9 +215,11 @@ impl SessionDisplayAdapter {
         // parent's `agent` tool call args, which are in the main context). Use
         // a generic label for the reloaded card.
         let card = SubagentToolCall {
+            id: subagent_id.to_string(),
             name: "subagent".to_string(),
             task,
             status: SubagentStatus::Done,
+            activity: SubagentActivity::Streaming, // run ended; bottom bar shows the terminal state
             step_limited: false,
             result: if result.trim().is_empty() {
                 None

@@ -99,11 +99,11 @@ impl ChatMessage {
     /// Render this message into the given area using the buffer.
     /// Messages render in full (no clipping — `ScrollView` handles viewport).
     #[expect(clippy::too_many_arguments, reason = "render signature unified across all message types")]
-    pub fn render_into(&self, area: Rect, display: ThinkingDisplay, max_lines: usize, hook_display: HookDisplay, buf: &mut ratatui::buffer::Buffer, theme: &Theme, rtk_active: bool, est: &TokenEstimator) {
+    pub fn render_into(&self, area: Rect, display: ThinkingDisplay, max_lines: usize, hook_display: HookDisplay, buf: &mut ratatui::buffer::Buffer, theme: &Theme, rtk_active: bool, est: &TokenEstimator, sweep_pos: usize) {
         match self {
             ChatMessage::User(msg) => msg.render_into(area, buf, theme),
             ChatMessage::Assistant(msg) => msg.render_into(area, buf, theme),
-            ChatMessage::ToolCall(msg) => msg.render_into(area, buf, theme, rtk_active),
+            ChatMessage::ToolCall(msg) => msg.render_into(area, buf, theme, rtk_active, sweep_pos),
             ChatMessage::Thinking(msg) => msg.render_into(area, display, max_lines, buf, theme, est),
             ChatMessage::Compaction(msg) => msg.render_into(area, buf, theme),
             ChatMessage::System(msg) => msg.render_into(area, buf, theme),
@@ -235,7 +235,7 @@ impl ChatRenderer {
                     height: msg_h as u16,
                 };
                 let mut buf = Buffer::empty(temp_area);
-                message.render_into(temp_area, display, max_lines, hook_display, &mut buf, theme, rtk_active, &est);
+                message.render_into(temp_area, display, max_lines, hook_display, &mut buf, theme, rtk_active, &est, app.ui.activity_indicator.sweep_pos);
 
                 // Copy visible rows to frame
                 let target_y = (msg_visible_start - scroll_offset) as u16;

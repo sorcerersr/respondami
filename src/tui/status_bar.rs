@@ -188,6 +188,7 @@ pub fn get_activity(state: &AppState, theme: &Theme) -> (&'static str, Color, bo
     match state {
         AppState::Streaming     => ("◐ Streaming ◐", theme.blue, true),
         AppState::ToolExec      => ("◆ Tool Exec ◆", theme.orange, true),
+        AppState::Subagent      => ("◐ Subagent ◐", theme.purple, true),
         AppState::Compacting    => ("◎ Compacting ◎", theme.purple, true),
         _ => ("● Ready ●", theme.green, false),
     }
