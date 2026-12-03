@@ -27,9 +27,11 @@ pub struct ActiveSubagent {
 #[derive(Debug, Default)]
 pub struct SubagentState {
     pub active: Option<ActiveSubagent>,
-    /// The most recent card index (kept after `clear()` so the parent's
-    /// `ToolCallDone` can still finalize the card with its result string —
-    /// the child's `Subagent{Done}` arrives first and clears `active`).
+    /// The most recent subagent card index.
+    ///
+    /// Kept after `clear()` so the parent's `ToolCallDone` can still finalize
+    /// the card with its result string; the child's `Subagent{Done}` arrives
+    /// first and clears `active`.
     pub last_card_index: Option<usize>,
 }
 

@@ -168,7 +168,7 @@ pub(crate) fn format_k(value: u32) -> String {
 ///          sweep         accent      accent      gradient       accent
 /// ```
 ///
-/// - Activity indicator: animated sweep for Streaming/ToolExec/Compacting, static for Idle
+/// - Activity indicator: animated sweep for Streaming/ToolExec/Subagent/Compacting, static for Idle
 /// - Percentage: input tokens / context window (current context usage)
 /// - ↑: cumulative input tokens (max prompt size observed — context growth,
 ///   assuming full prefix-cache hits; the raw sum of all requests would be

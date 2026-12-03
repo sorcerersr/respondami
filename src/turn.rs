@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::Backend;
 
 use crate::agent::token_estimation::TokenEstimator;
 use crate::session::CompactionSettings;
@@ -68,10 +68,12 @@ pub struct PendingTurn {
 /// - Hook execution errors (exit code != 0).
 /// - Agent streaming errors (network, serialization, context overflow).
 /// - Session persistence errors (file I/O).
-pub async fn start_turn(
+pub async fn start_turn<B: Backend>(
     app: &mut App,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-) -> anyhow::Result<bool> {
+    terminal: &mut Terminal<B>,
+) -> anyhow::Result<bool> where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     // In-progress guard: compaction is running — keep the typed text in the
     // editor (buffer untouched) so a single Enter re-sends once it ends.
     if app.compaction_task.is_some() {
@@ -180,11 +182,13 @@ fn parse_slash_command(input: &str) -> Option<(&'static str, String)> {
 }
 
 /// Handle `/skillname` activation. Returns `Some(quit)` if handled, `None` to continue.
-async fn handle_skill_activation(
+async fn handle_skill_activation<B: Backend>(
     app: &mut App,
     input: &str,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-) -> Option<bool> {
+    terminal: &mut Terminal<B>,
+) -> Option<bool> where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     let trimmed = input.trim();
     let rest = trimmed.strip_prefix('/')?;
     let (name, user_args) = if let Some(space_pos) = rest.find(' ') {
@@ -284,13 +288,15 @@ async fn handle_skill_activation(
     clippy::implicit_hasher,
     reason = "skill-name set; the default hasher is the only sensible representation"
 )]
-pub async fn run_turn_with_input(
+pub async fn run_turn_with_input<B: Backend>(
     app: &mut App,
     input: String,
     display_text: Option<String>,
     pre_turn_skills: HashSet<String>,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-) -> anyhow::Result<bool> {
+    terminal: &mut Terminal<B>,
+) -> anyhow::Result<bool> where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     // @path references are sent literally to the model.
     // The model uses `read` for files and `ls` for directories.
 
@@ -642,11 +648,13 @@ pub(crate) fn restart_agent(
 ///
 /// - Session persistence errors (file I/O).
 /// - Agent streaming errors (network, serialization, context overflow).
-pub async fn launch_agent_turn(
+pub async fn launch_agent_turn<B: Backend>(
     app: &mut App,
     user_msg: String,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-) -> anyhow::Result<bool> {
+    terminal: &mut Terminal<B>,
+) -> anyhow::Result<bool> where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     // A genuine user message starts a fresh task: reset the loop-recovery
     // budget, the loop-free decay counter, and the text-echo detector window.
     // (Loop-recovery and compaction restarts go through `restart_agent`

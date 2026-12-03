@@ -4,7 +4,7 @@
 //! resume), display toggles (thinking, reasoning), model switching, and quit.
 
 use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::Backend;
 
 use crate::config::Config;
 use crate::session::SessionStore;
@@ -20,11 +20,13 @@ use super::turn::run_turn_with_input;
 ///
 /// - Session persistence errors (file I/O).
 /// - Agent streaming errors during compaction.
-pub async fn execute_palette_command(
+pub async fn execute_palette_command<B: Backend>(
     app: &mut App,
     cmd_id: &str,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-) -> anyhow::Result<bool> {
+    terminal: &mut Terminal<B>,
+) -> anyhow::Result<bool> where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     match cmd_id {
         "new" => {
             // Guarded: a finished compaction plan applied to the replaced

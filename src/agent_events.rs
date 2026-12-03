@@ -9,14 +9,14 @@ use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyEventKind, MouseEventKind};
 use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::Backend;
 
 use std::fmt;
 
 use crate::agent::build_provider;
 use crate::session::{CompactionEngine, CompactionPlan, ContentBlock};
 use crate::tui::{AbortReason, AgentEvent, App, AppState, CompactionReason, Theme};
-use crate::tui::messages::tool_call::{NestedToolCall, SubagentActivity, SubagentStatus, SubagentToolCall};
+use crate::tui::messages::tool_call::{NestedToolCall, SubagentStatus, SubagentToolCall};
 use crate::tui::messages::{ChatMessage, ToolCallMessage, ToolCallVariant};
 
 /// Pending auto-compaction task and associated metadata.
@@ -48,13 +48,15 @@ impl fmt::Debug for PendingCompaction {
 ///
 /// `agent_handle` is the spawned agent task. On cancellation, we await this handle
 /// with a timeout to ensure the agent finishes cleanly before returning.
-pub async fn process_agent_events(
+pub async fn process_agent_events<B: Backend>(
     app: &mut App,
     mut agent_handle: tokio::task::JoinHandle<()>,
     mut cancel_tx: tokio::sync::watch::Sender<bool>,
     mut rx: tokio::sync::mpsc::Receiver<AgentEvent>,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-) {
+    terminal: &mut Terminal<B>,
+) where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     let mut done = false;
     let theme = Theme::gh_dark();
     // Pending auto-compaction task (spawn-and-poll pattern).
@@ -233,13 +235,7 @@ pub async fn process_agent_events(
                     // Still active (the `Subagent{Done}` hasn't arrived yet —
                     // rare ordering); finalize fully here.
                     if let Some(card) = app.subagent_card_mut() {
-                        card.status = if has_error {
-                            SubagentStatus::Error
-                        } else if cancelled {
-                            SubagentStatus::Cancelled
-                        } else {
-                            SubagentStatus::Done
-                        };
+                        card.status = SubagentStatus::from_outcome(has_error, cancelled);
                         card.result = Some(result.clone());
                         card.expanded = false; // collapse by default when done
                     }
@@ -262,13 +258,7 @@ pub async fn process_agent_events(
                     && card.status != SubagentStatus::Running
                 {
                     card.result = Some(result.clone());
-                    card.status = if has_error {
-                        SubagentStatus::Error
-                    } else if cancelled {
-                        SubagentStatus::Cancelled
-                    } else {
-                        SubagentStatus::Done
-                    };
+                    card.status = SubagentStatus::from_outcome(has_error, cancelled);
                 }
                 // Invalidate the height cache *before* clearing the index, so
                 // the invalidation can find the card (the result string
@@ -485,20 +475,13 @@ pub async fn process_agent_events(
                     AgentEvent::Token(text) => {
                         if let Some(card) = app.subagent_card_mut() {
                             card.text.push_str(&text);
-                            card.activity = SubagentActivity::Streaming;
                         }
                         app.invalidate_subagent_card();
                         app.maybe_auto_scroll();
                     }
-                    AgentEvent::Reasoning(text) => {
+                    AgentEvent::Reasoning(_text) => {
                         // Reasoning is hidden in the card (the transcript shows
-                        // visible text only); counted for nothing here. But it
-                        // is the model generating, so the bottom bar shows
-                        // Streaming.
-                        let _ = text;
-                        if let Some(card) = app.subagent_card_mut() {
-                            card.activity = SubagentActivity::Streaming;
-                        }
+                        // visible text only); nothing to update here.
                         app.invalidate_subagent_card();
                     }
                     AgentEvent::ToolCallStart {
@@ -508,17 +491,11 @@ pub async fn process_agent_events(
                     } => {
                         if let Some(card) = app.subagent_card_mut() {
                             card.nested_tool_calls.push(NestedToolCall::from_args(&tool_name, &tool_args));
-                            card.activity = SubagentActivity::ToolExec;
                         }
                         app.invalidate_subagent_card();
                         app.maybe_auto_scroll();
                     }
                     AgentEvent::ToolCallDone { .. } => {
-                        // A child tool finished: the model resumes generating,
-                        // so the bottom bar returns to Streaming.
-                        if let Some(card) = app.subagent_card_mut() {
-                            card.activity = SubagentActivity::Streaming;
-                        }
                         app.invalidate_subagent_card();
                     }
                     AgentEvent::ToolOutput(text) => {
@@ -579,6 +556,13 @@ pub async fn process_agent_events(
                         }
                         app.invalidate_subagent_card();
                         app.subagent.clear();
+                        // Guarded transition: only drop to Streaming if we're
+                        // still in the Subagent state (don't clobber an open
+                        // HelpPopup or other modal). Matches the Token/
+                        // ThinkingStart pattern.
+                        if app.modal.state == AppState::Subagent {
+                            app.modal.state = AppState::Streaming;
+                        }
                         app.maybe_auto_scroll();
                     }
                     AgentEvent::Done(Err(reason)) => {
@@ -589,19 +573,21 @@ pub async fn process_agent_events(
                         // the active state so the next Esc routes to the parent
                         // (or the next subagent).
                         tracing::info!("Subagent {id} aborted: {reason:?}");
+                        let cancelled = matches!(&reason, AbortReason::UserCancelled);
                         let card_index = app.subagent.active.as_ref().map(|a| a.card_index);
                         if let Some(idx) = card_index
                             && let Some(ChatMessage::ToolCall(msg)) = app.chat.chat_messages.get_mut(idx)
                             && let ToolCallVariant::Subagent(card) = &mut msg.variant
                         {
-                            card.status = match &reason {
-                                AbortReason::UserCancelled => SubagentStatus::Cancelled,
-                                _ => SubagentStatus::Error,
-                            };
+                            card.status = SubagentStatus::from_outcome(!cancelled, cancelled);
                             card.expanded = false; // collapse by default when done
                         }
                         app.invalidate_subagent_card();
                         app.subagent.clear();
+                        // Guarded transition (see Done(Ok) arm above).
+                        if app.modal.state == AppState::Subagent {
+                            app.modal.state = AppState::Streaming;
+                        }
                         app.maybe_auto_scroll();
                     }
                     _ => {

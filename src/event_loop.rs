@@ -8,7 +8,7 @@
 use std::fmt;
 
 use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::Backend;
 
 use crate::session::CompactionPlan;
 use crate::tui::{App, AppState, Theme};
@@ -50,11 +50,13 @@ impl fmt::Display for CompactionResult {
 /// # Errors
 ///
 /// Returns an error if the terminal draw operation fails.
-pub fn draw_frame(
+pub fn draw_frame<B: Backend>(
     app: &mut App,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    terminal: &mut Terminal<B>,
     theme: &Theme,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<()> where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     terminal.draw(|frame| {
         let height = frame.area().height as usize;
         app.ui.terminal_height = height;
@@ -278,10 +280,12 @@ pub enum CompactionPollResult {
 /// compaction) or launches the agent for the deferred pre-prompt turn.
 /// A failed or panicked compaction still launches the pending turn — the
 /// agent loop's overflow path is the fallback.
-pub async fn poll_compaction_task(
+pub async fn poll_compaction_task<B: Backend>(
     app: &mut App,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-) -> CompactionPollResult {
+    terminal: &mut Terminal<B>,
+) -> CompactionPollResult where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     if !app
         .compaction_task
         .as_ref()

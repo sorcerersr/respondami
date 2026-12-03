@@ -646,7 +646,7 @@ async fn drive(app: &mut App, event: AgentEvent) {
     let handle = tokio::spawn(async {});
     let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(false);
     let mut terminal = ratatui::Terminal::with_options(
-        ratatui::backend::CrosstermBackend::new(std::io::stdout()),
+        ratatui::backend::TestBackend::new(80, 24),
         ratatui::TerminalOptions {
             viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 80, 24)),
         },
@@ -696,85 +696,6 @@ async fn parent_token_returns_subagent_to_streaming() {
     app.modal.state = crate::tui::AppState::Subagent;
     drive(&mut app, AgentEvent::Token("hello".to_string())).await;
     assert_eq!(app.modal.state, crate::tui::AppState::Streaming);
-}
-
-/// AC-5: child `Token`/`Reasoning` set `card.activity = Streaming`.
-#[tokio::test]
-async fn child_token_and_reasoning_set_streaming() {
-    let (mut app, _dir) = app_with_subagent_card();
-    // Start in ToolExec, then a child Token resets it to Streaming.
-    app.subagent_card_mut()
-        .unwrap()
-        .activity = crate::tui::messages::tool_call::SubagentActivity::ToolExec;
-    drive(&mut app, AgentEvent::Subagent {
-        id: "call-1".to_string(),
-        inner: Box::new(AgentEvent::Token("chunk".to_string())),
-    })
-    .await;
-    assert_eq!(
-        app.subagent_card_mut().unwrap().activity,
-        crate::tui::messages::tool_call::SubagentActivity::Streaming
-    );
-
-    // A child Reasoning also sets Streaming.
-    app.subagent_card_mut()
-        .unwrap()
-        .activity = crate::tui::messages::tool_call::SubagentActivity::ToolExec;
-    drive(&mut app, AgentEvent::Subagent {
-        id: "call-1".to_string(),
-        inner: Box::new(AgentEvent::Reasoning("thinking".to_string())),
-    })
-    .await;
-    assert_eq!(
-        app.subagent_card_mut().unwrap().activity,
-        crate::tui::messages::tool_call::SubagentActivity::Streaming
-    );
-}
-
-/// AC-5: child `ToolCallStart` sets `card.activity = ToolExec` and pushes a
-/// nested row.
-#[tokio::test]
-async fn child_tool_call_start_sets_tool_exec() {
-    let (mut app, _dir) = app_with_subagent_card();
-    drive(&mut app, AgentEvent::Subagent {
-        id: "call-1".to_string(),
-        inner: Box::new(AgentEvent::ToolCallStart {
-            tool_call_id: "c1".to_string(),
-            tool_name: "read".to_string(),
-            tool_args: serde_json::json!({"path": "src/auth.rs"}),
-            cancel_tx: None,
-        }),
-    })
-    .await;
-    let card = app.subagent_card_mut().unwrap();
-    assert_eq!(card.activity, crate::tui::messages::tool_call::SubagentActivity::ToolExec);
-    assert_eq!(card.nested_tool_calls.len(), 1);
-    assert_eq!(card.nested_tool_calls[0].name, "read");
-}
-
-/// AC-5: child `ToolCallDone` sets `card.activity = Streaming` (the model
-/// resumes generating).
-#[tokio::test]
-async fn child_tool_call_done_sets_streaming() {
-    let (mut app, _dir) = app_with_subagent_card();
-    app.subagent_card_mut()
-        .unwrap()
-        .activity = crate::tui::messages::tool_call::SubagentActivity::ToolExec;
-    drive(&mut app, AgentEvent::Subagent {
-        id: "call-1".to_string(),
-        inner: Box::new(AgentEvent::ToolCallDone {
-            tool_call_id: "c1".to_string(),
-            result: "ok".to_string(),
-            has_error: false,
-            cancelled: false,
-            rtk_original: None,
-        }),
-    })
-    .await;
-    assert_eq!(
-        app.subagent_card_mut().unwrap().activity,
-        crate::tui::messages::tool_call::SubagentActivity::Streaming
-    );
 }
 
 /// H-1: the child's `Subagent{Done}` arrives before the parent's `ToolCallDone`
@@ -881,4 +802,48 @@ async fn subagent_done_error_sets_error_status() {
         crate::tui::messages::tool_call::SubagentStatus::Error
     );
     assert!(!sub.expanded);
+}
+
+/// R-1: a child `Subagent{Done}` (both `Ok` and `Err`) drops the status bar to
+/// `Streaming` so it doesn't show `◐ Subagent ◐` during the parent's
+/// time-to-first-token.
+#[tokio::test]
+async fn subagent_done_sets_streaming_state() {
+    // Ok arm: the state drops to Streaming after the card is finalized.
+    let (mut app, _dir) = app_with_subagent_card();
+    app.modal.state = crate::tui::AppState::Subagent;
+    drive(&mut app, AgentEvent::Subagent {
+        id: "call-1".to_string(),
+        inner: Box::new(AgentEvent::Done(Ok(()))),
+    })
+    .await;
+    assert_eq!(app.modal.state, crate::tui::AppState::Streaming);
+
+    // Err arm: the state also drops to Streaming on a failed/cancelled run.
+    let (mut app, _dir) = app_with_subagent_card();
+    app.modal.state = crate::tui::AppState::Subagent;
+    drive(&mut app, AgentEvent::Subagent {
+        id: "call-1".to_string(),
+        inner: Box::new(AgentEvent::Done(Err(crate::tui::AbortReason::Error(
+            "provider failed".to_string(),
+        )))),
+    })
+    .await;
+    assert_eq!(app.modal.state, crate::tui::AppState::Streaming);
+
+    // Guarded transition: if the state is not Subagent (e.g. the user opened
+    // the help popup with F1 during the subagent run), the Done event must not
+    // clobber it. The state stays HelpPopup.
+    let (mut app, _dir) = app_with_subagent_card();
+    app.modal.state = crate::tui::AppState::HelpPopup;
+    drive(&mut app, AgentEvent::Subagent {
+        id: "call-1".to_string(),
+        inner: Box::new(AgentEvent::Done(Ok(()))),
+    })
+    .await;
+    assert_eq!(
+        app.modal.state,
+        crate::tui::AppState::HelpPopup,
+        "Done must not clobber an open HelpPopup"
+    );
 }
