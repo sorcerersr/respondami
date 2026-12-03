@@ -14,6 +14,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 use tachyonfx::{EffectTimer, Interpolation, Motion, fx};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::App;
 use super::mode::{AppState, WorkMode};
@@ -199,13 +200,18 @@ pub fn get_activity(state: &AppState, theme: &Theme) -> (&'static str, Color, bo
 /// Loaded: `●` green / `○` orange / `?` muted. Vision: `◉` accent, shown only
 /// when supported. The loaded icon is omitted for `openai` (the concept
 /// doesn't apply; `loaded` is `None`), so the leading space is the only gap there.
+///
+/// `compact` removes all inter-segment whitespace (see `build_status_spans`).
 #[must_use]
-pub fn build_model_spans(app: &App, theme: &Theme) -> Vec<Span<'static>> {
+pub fn build_model_spans(app: &App, theme: &Theme, compact: bool) -> Vec<Span<'static>> {
     let is_llamacpp = matches!(
         app.config.config.provider.settings,
         crate::provider::ProviderSettings::LlamaCpp(_)
     );
-    let mut spans: Vec<Span<'static>> = vec![Span::raw(" ")];
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    if !compact {
+        spans.push(Span::raw(" "));
+    }
     if is_llamacpp {
         let (icon, color) = match app.config.loaded {
             Some(true) => ("●", theme.green),
@@ -213,16 +219,24 @@ pub fn build_model_spans(app: &App, theme: &Theme) -> Vec<Span<'static>> {
             None => ("?", theme.text_muted),
         };
         spans.push(Span::styled(icon, Style::default().fg(color)));
-        spans.push(Span::raw(" "));
+        if !compact {
+            spans.push(Span::raw(" "));
+        }
     }
     spans.push(Span::styled(
         app.config.model_name.clone(),
         Style::default().fg(theme.accent),
     ));
     if app.config.vision {
-        spans.push(Span::styled(" ◉", Style::default().fg(theme.accent)));
+        spans.push(Span::styled(
+            if compact { "◉" } else { " ◉" },
+            Style::default().fg(theme.accent),
+        ));
     }
-    spans.push(Span::styled(" │", Style::default().fg(theme.accent)));
+    spans.push(Span::styled(
+        if compact { "│" } else { " │" },
+        Style::default().fg(theme.accent),
+    ));
     spans
 }
 
@@ -230,9 +244,9 @@ pub fn build_model_spans(app: &App, theme: &Theme) -> Vec<Span<'static>> {
 ///
 /// The leftmost item: the work-mode label, color-coded per mode so the two are
 /// instantly distinguishable. `sdd` is purple (the workflow is "on"); `normal`
-/// is muted (free-form). Trailing ` │` separator.
+/// is muted (free-form). Trailing ` │` separator (`│` in compact mode).
 #[must_use]
-pub fn build_mode_spans(mode: WorkMode, theme: &Theme) -> Vec<Span<'static>> {
+pub fn build_mode_spans(mode: WorkMode, theme: &Theme, compact: bool) -> Vec<Span<'static>> {
     let color = match mode {
         WorkMode::Sdd => theme.purple,
         WorkMode::Normal => theme.text_muted,
@@ -242,7 +256,10 @@ pub fn build_mode_spans(mode: WorkMode, theme: &Theme) -> Vec<Span<'static>> {
             mode.label(),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" │", Style::default().fg(theme.accent)),
+        Span::styled(
+            if compact { "│" } else { " │" },
+            Style::default().fg(theme.accent),
+        ),
     ]
 }
 
@@ -271,11 +288,13 @@ pub fn phase_label<S: BuildHasher>(active_skills: &HashSet<String, S>) -> Option
 /// Shows the current workflow phase (derived from the active skill). During
 /// `impl`, the planning sub-phase `(N/M)` is appended when `sub_phase` is
 /// `Some`. Returns an empty `Vec` when no workflow skill is active (no segment).
+/// Compact mode drops the leading space; the separator becomes `│`.
 #[must_use]
 pub fn build_phase_spans<S: BuildHasher>(
     active_skills: &HashSet<String, S>,
     sub_phase: Option<(usize, usize)>,
     theme: &Theme,
+    compact: bool,
 ) -> Vec<Span<'static>> {
     let Some(label) = phase_label(active_skills) else {
         return Vec::new();
@@ -284,14 +303,242 @@ pub fn build_phase_spans<S: BuildHasher>(
         ("impl", Some((cur, total))) => format!("impl ({cur}/{total})"),
         _ => label.to_string(),
     };
-    vec![
-        Span::raw(" "),
-        Span::styled(
-            text,
-            Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" │", Style::default().fg(theme.accent)),
-    ]
+    let mut spans = Vec::new();
+    if !compact {
+        spans.push(Span::raw(" "));
+    }
+    spans.push(Span::styled(
+        text,
+        Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
+    ));
+    spans.push(Span::styled(
+        if compact { "│" } else { " │" },
+        Style::default().fg(theme.accent),
+    ));
+    spans
+}
+
+/// Truncate `s` to at most `max_width` display columns with a middle ellipsis.
+///
+/// Returns `s` unchanged when it already fits. Otherwise the `…` (1 column)
+/// takes one column and the remaining budget splits between head and tail, the
+/// head getting the extra column on odd budgets: `"respondami"` at 8 →
+/// `"resp…ami"`. `max_width <= 1` → `"…"`. Operates on display width, so wide
+/// (CJK) characters are never split across a boundary.
+pub(crate) fn truncate_middle(s: &str, max_width: usize) -> String {
+    let total = s.width();
+    if total <= max_width {
+        return s.to_string();
+    }
+    if max_width <= 1 {
+        return '…'.to_string();
+    }
+    let budget = max_width - 1;
+    let head_budget = budget.div_ceil(2);
+    let tail_budget = budget / 2;
+    let mut head = String::new();
+    let mut w = 0;
+    for c in s.chars() {
+        let cw = c.width().unwrap_or(0);
+        if w + cw > head_budget {
+            break;
+        }
+        head.push(c);
+        w += cw;
+    }
+    let mut tail = String::new();
+    let mut w = 0;
+    for c in s.chars().rev() {
+        let cw = c.width().unwrap_or(0);
+        if w + cw > tail_budget {
+            break;
+        }
+        tail.insert(0, c);
+        w += cw;
+    }
+    format!("{head}…{tail}")
+}
+
+/// Compute the display-width budgets for the cwd and branch segments of the
+/// compact status line.
+///
+/// `base_width` is the compact line width with both segments empty; the line
+/// fits when `base_width + min(cwd_w, cwd_budget) + min(branch_w, branch_budget)
+/// <= area_width`. The longer of the two current names is shrunk first, one
+/// column per step, down to a floor of 1 (`…`). `branch` is `None` when there
+/// is no branch segment. Returns the `(cwd_budget, branch_budget)` pair; the
+/// caller renders each name via [`truncate_middle`].
+pub(crate) fn compact_budgets(
+    cwd: &str,
+    branch: Option<&str>,
+    base_width: usize,
+    area_width: usize,
+) -> (usize, usize) {
+    let cwd_w = cwd.width();
+    let branch_w = branch.map_or(0, UnicodeWidthStr::width);
+    let mut cwd_budget = cwd_w;
+    let mut branch_budget = branch_w;
+    loop {
+        let total = base_width + cwd_budget + branch_budget;
+        if total <= area_width {
+            return (cwd_budget, branch_budget);
+        }
+        let prefer_cwd = branch_w == 0 || (cwd_w > 0 && cwd_budget >= branch_budget);
+        if prefer_cwd && cwd_budget > 1 {
+            cwd_budget -= 1;
+        } else if branch_budget > 1 {
+            branch_budget -= 1;
+        } else if cwd_budget > 1 {
+            cwd_budget -= 1;
+        } else {
+            return (cwd_budget, branch_budget); // both at the floor
+        }
+    }
+}
+
+/// The computed values for one status-bar frame, shared by the normal and
+/// compact lines.
+#[derive(Clone, Debug)]
+pub(crate) struct StatusBarValues {
+    /// Pre-rendered activity indicator spans (sweep or static).
+    pub(crate) activity_spans: Vec<Span<'static>>,
+    /// Directory name shown in the `⌂` segment (raw name; truncated via
+    /// `truncate_middle` in `choose_status_line` for compact mode).
+    pub(crate) cwd: String,
+    /// Git branch state for the `⎇` segment (`None` = no segment).
+    pub(crate) branch: Option<GitBranch>,
+    /// Context percentage string (includes the `~` estimate prefix).
+    pub(crate) pct_str: String,
+    /// Context window as a k-formatted string.
+    pub(crate) context_window_str: String,
+    /// Gradient color for the percentage segment.
+    pub(crate) context_color: Color,
+    /// Cumulative session input tokens (↑).
+    pub(crate) cumulative_input: u32,
+    /// Cumulative session output tokens (↓).
+    pub(crate) cumulative_output: u32,
+    /// Planning sub-phase `(N/M)` for the `impl` phase label.
+    pub(crate) sub_phase: Option<(usize, usize)>,
+}
+
+/// Assemble the status-line spans in segment order: mode, phase, activity, cwd,
+/// branch, model, context, cumulative tokens.
+///
+/// `compact` removes all inter-segment whitespace; `false` reproduces the
+/// historical layout byte-for-byte.
+pub(crate) fn build_status_spans(
+    app: &App,
+    v: &StatusBarValues,
+    theme: &Theme,
+    compact: bool,
+) -> Vec<Span<'static>> {
+    let mut spans: Vec<Span<'_>> = Vec::new();
+    spans.extend(build_mode_spans(app.mode, theme, compact));
+    spans.extend(build_phase_spans(&app.active_skills, v.sub_phase, theme, compact));
+    if !compact {
+        spans.push(Span::styled(
+            " ",
+            Style::default().fg(theme.text).bg(theme.bg),
+        ));
+    }
+    spans.extend(v.activity_spans.iter().cloned());
+    spans.push(Span::styled(
+        if compact { "│" } else { " │ " },
+        Style::default().fg(theme.accent),
+    ));
+    spans.push(Span::styled(
+        if compact {
+            format!("⌂{}│", v.cwd)
+        } else {
+            format!("⌂ {} │", v.cwd)
+        },
+        Style::default().fg(theme.accent),
+    ));
+    match &v.branch {
+        Some(GitBranch::Ok(branch)) => {
+            spans.push(Span::styled(
+                if compact {
+                    format!("⎇{branch}│")
+                } else {
+                    format!(" ⎇ {branch} │")
+                },
+                Style::default().fg(theme.accent),
+            ));
+        }
+        Some(GitBranch::Error) => {
+            spans.push(Span::styled(
+                if compact { "⎇?│" } else { " ⎇? │" },
+                Style::default().fg(theme.text_muted),
+            ));
+        }
+        None => {}
+    }
+    spans.extend(build_model_spans(app, theme, compact));
+    spans.push(Span::styled(
+        if compact {
+            format!("{}/{}", v.pct_str, v.context_window_str)
+        } else {
+            format!(" {} / {}", v.pct_str, v.context_window_str)
+        },
+        v.context_color,
+    ));
+    spans.push(Span::styled(
+        if compact { "│" } else { " │ " },
+        Style::default().fg(theme.accent),
+    ));
+    spans.push(Span::styled(
+        if compact {
+            format!(
+                "↑{}↓{}",
+                format_k(v.cumulative_input),
+                format_k(v.cumulative_output)
+            )
+        } else {
+            format!(
+                "↑{} ↓{}",
+                format_k(v.cumulative_input),
+                format_k(v.cumulative_output)
+            )
+        },
+        Style::default().fg(theme.accent),
+    ));
+    spans
+}
+
+/// Choose the status line to render for `area_width` columns.
+///
+/// The normal line renders when it fits; otherwise the compact
+/// (whitespace-trimmed) line does, with cwd and branch middle-ellipsis
+/// truncated as a safety net (R-1, R-3).
+pub(crate) fn choose_status_line(
+    app: &App,
+    v: &StatusBarValues,
+    theme: &Theme,
+    area_width: usize,
+) -> Line<'static> {
+    let normal_line = Line::from(build_status_spans(app, v, theme, false));
+    if normal_line.width() <= area_width {
+        return normal_line;
+    }
+    // Base width: compact line with empty cwd/branch (Error/None kept as-is).
+    let mut base_values = v.clone();
+    base_values.cwd = String::new();
+    base_values.branch = match base_values.branch {
+        Some(GitBranch::Ok(_)) => Some(GitBranch::Ok(String::new())),
+        other => other,
+    };
+    let base_width = Line::from(build_status_spans(app, &base_values, theme, true)).width();
+    let branch_name = match &v.branch {
+        Some(GitBranch::Ok(b)) => Some(b.as_str()),
+        _ => None,
+    };
+    let (cwd_budget, branch_budget) = compact_budgets(&v.cwd, branch_name, base_width, area_width);
+    let mut compact_values = v.clone();
+    compact_values.cwd = truncate_middle(&v.cwd, cwd_budget);
+    if let Some(GitBranch::Ok(b)) = &mut compact_values.branch {
+        *b = truncate_middle(b, branch_budget);
+    }
+    Line::from(build_status_spans(app, &compact_values, theme, true))
 }
 
 pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
@@ -419,55 +666,27 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &mut App, theme: &T
         app.ui.activity_indicator.render_static(activity_label, activity_color, theme)
     };
 
-    // Build status line segments. The mode indicator is the first (leftmost)
-    // item, followed by the phase indicator (when a workflow skill is active),
-    // then the activity indicator and the rest of the bar.
-    let mut spans: Vec<Span<'_>> = Vec::new();
-    spans.extend(build_mode_spans(app.mode, theme));
     // The `impl` sub-phase `(N/M)` is read from the active plan (1s TTL cache).
     let sub_phase = phase_cached(&app.config.cwd, &mut app.ui.phase_cache);
-    spans.extend(build_phase_spans(&app.active_skills, sub_phase, theme));
-    spans.push(Span::styled(
-        " ",
-        Style::default().fg(theme.text).bg(theme.bg),
-    ));
-    spans.extend(activity_spans);
 
-    // Separator after activity indicator
-    spans.push(Span::styled(
-        " │ ",
-        Style::default().fg(theme.accent),
-    ));
-    spans.push(Span::styled(
-        format!("⌂ {cwd} │"),
-        Style::default().fg(theme.accent),
-    ));
-    match git_branch {
-        Some(GitBranch::Ok(branch)) => {
-            spans.push(Span::styled(
-                format!(" ⎇ {branch} │"),
-                Style::default().fg(theme.accent),
-            ));
-        }
-        Some(GitBranch::Error) => {
-            spans.push(Span::styled(" ⎇? │", Style::default().fg(theme.text_muted)));
-        }
-        None => {}
-    }
+    let values = StatusBarValues {
+        activity_spans: activity_spans
+            .iter()
+            .map(|s| Span::styled(s.content.to_string(), s.style))
+            .collect(),
+        cwd,
+        branch: git_branch,
+        pct_str,
+        context_window_str,
+        context_color,
+        cumulative_input,
+        cumulative_output,
+        sub_phase,
+    };
 
-    spans.extend(build_model_spans(app, theme));
-
-    spans.push(Span::styled(
-        format!(" {pct_str} / {context_window_str}"),
-        Style::default().fg(context_color),
-    ));
-    spans.push(Span::styled(" │ ", Style::default().fg(theme.accent)));
-    spans.push(Span::styled(
-        format!("↑{} ↓{}", format_k(cumulative_input), format_k(cumulative_output)),
-        Style::default().fg(theme.accent),
-    ));
-
-    let status_line = Line::from(spans);
+    // Fit check: the normal line renders when it fits; otherwise the compact
+    // line does, with cwd/branch truncation as a safety net (R-1, R-3).
+    let status_line = choose_status_line(app, &values, theme, usize::from(area.width));
 
     let paragraph = Paragraph::new(status_line)
         .style(Style::default().bg(theme.bg));
