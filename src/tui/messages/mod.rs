@@ -17,9 +17,6 @@ use tool_call::ANIMATION_DURATION;
 use std::time::Instant;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::text::Text;
-use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use tachyonfx::{EffectTimer, fx, Interpolation};
 
@@ -113,9 +110,6 @@ impl ChatMessage {
     }
 }
 
-/// Height of the blank separator row between messages.
-const SEPARATOR_HEIGHT: usize = 1;
-
 /// Chat area renderer.
 #[derive(Debug)]
 pub struct ChatRenderer;
@@ -151,9 +145,7 @@ impl ChatRenderer {
                 messages[i].height(width, display, max_lines, hook_display, theme)
             })
         };
-        // Separators between messages (N messages → N-1 separators)
-        let separator_height: usize = messages.len().saturating_sub(1) * SEPARATOR_HEIGHT;
-        let total_height = msg_heights + separator_height;
+        let total_height = msg_heights;
 
         // Cache heights for scroll methods
         app.chat.last_total_height = total_height;
@@ -182,42 +174,15 @@ impl ChatRenderer {
         let mut row: usize = 0;
         let heights = &mut app.chat.heights;
         for (i, message) in messages.iter().enumerate() {
-            // Render separator before every message except the first
-            let sep_row = (i > 0).then(|| {
-                row += SEPARATOR_HEIGHT;
-                row - SEPARATOR_HEIGHT
-            });
-
             let msg_h = heights.get_or_compute(i, key, || {
                 message.height(width, display, max_lines, hook_display, theme)
             });
             let msg_end = row + msg_h;
 
             // Skip if entirely outside viewport
-            if msg_end <= visible_start
-                && sep_row.map_or(0, |sr| sr + SEPARATOR_HEIGHT) <= visible_start
-            {
+            if msg_end <= visible_start {
                 row = msg_end;
                 continue;
-            }
-
-            // Render separator if visible
-            if let Some(sr) = sep_row {
-                let sep_visible_start = sr.max(visible_start);
-                let sep_visible_end = (sr + SEPARATOR_HEIGHT).min(visible_end);
-                if sep_visible_end > sep_visible_start {
-                    let sep_y = (sep_visible_start - scroll_offset) as u16;
-                    let sep_h = (sep_visible_end - sep_visible_start) as u16;
-                    let sep_area = Rect {
-                        x: area.x,
-                        y: area.y + sep_y,
-                        width: area.width,
-                        height: sep_h,
-                    };
-                    let bg_fill =
-                        Paragraph::new(Text::default()).style(Style::default().bg(theme.bg));
-                    frame.render_widget(bg_fill, sep_area);
-                }
             }
 
             // Render message (with clipping)
@@ -261,9 +226,7 @@ impl ChatRenderer {
     /// Build total height for scroll calculations.
     #[must_use]
     pub fn total_height(messages: &[ChatMessage], width: usize, display: ThinkingDisplay, max_lines: usize, hook_display: HookDisplay, theme: &Theme) -> usize {
-        let msg_heights: usize = messages.iter().map(|m| m.height(width, display, max_lines, hook_display, theme)).sum();
-        let separator_height = messages.len().saturating_sub(1) * SEPARATOR_HEIGHT;
-        msg_heights + separator_height
+        messages.iter().map(|m| m.height(width, display, max_lines, hook_display, theme)).sum()
     }
 
     /// Add stretch effects for Pending tool calls within their animation window.
@@ -290,9 +253,6 @@ impl ChatRenderer {
         // Effect is added exactly once (effect_added flag) to avoid overlapping effects.
         let mut row: usize = 0;
         for (i, message) in messages.iter_mut().enumerate() {
-            if i > 0 {
-                row += SEPARATOR_HEIGHT;
-            }
             let msg_h = heights.get_or_compute(i, key, || {
                 message.height(width, display, max_lines, hook_display, theme)
             });
