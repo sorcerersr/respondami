@@ -154,15 +154,28 @@ impl WelcomeScreen {
     #[must_use]
     pub(crate) fn build_skills_content(
         skills: &[crate::skills::Skill],
-        dim_color: Color,
+        theme: &Theme,
     ) -> Vec<Line<'static>> {
         if skills.is_empty() {
             vec![Line::from(Span::styled(
                 "No skills loaded",
-                Style::default().fg(dim_color),
+                Style::default().fg(theme.text_dim),
             ))]
         } else {
-            skills.iter().map(|s| Line::from(s.name.clone())).collect()
+            skills
+                .iter()
+                .map(|s| {
+                    let color = match s.source {
+                        crate::skills::SkillSource::Embedded => theme.purple,
+                        crate::skills::SkillSource::Global => theme.text_muted,
+                        crate::skills::SkillSource::Project => theme.text_dim,
+                    };
+                    Line::from(Span::styled(
+                        s.name.clone(),
+                        Style::default().fg(color),
+                    ))
+                })
+                .collect()
         }
     }
 
@@ -220,7 +233,7 @@ impl WelcomeScreen {
         let hook_registry = &app.config.hook_registry;
 
         // Build panel content
-        let skills_content = Self::build_skills_content(skills, theme.text_dim);
+        let skills_content = Self::build_skills_content(skills, theme);
         let hooks_content = Self::build_hooks_content(hook_registry, theme.text_dim);
         let context_content = Self::build_context_content(cwd, agents_md_path, theme.text_dim);
 

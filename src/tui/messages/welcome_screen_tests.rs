@@ -1,6 +1,7 @@
 use super::welcome_screen::WelcomeScreen;
 use crate::config::Config;
 use crate::hooks::{Hook, HookEvent, HookKind, HookSource, HookRegistry, ToolMatcher};
+use crate::skills::{Skill, SkillSource};
 use crate::tui::App;
 use crate::tui::theme::Theme;
 use ratatui::backend::TestBackend;
@@ -144,4 +145,51 @@ fn empty_event_types_are_skipped() {
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[0].spans[0].content.as_ref(), "PostToolUse:");
     assert_eq!(lines[1].spans[0].content.as_ref(), "  only-hook.sh");
+}
+
+fn make_skill(name: &str, source: SkillSource) -> Skill {
+    Skill {
+        name: name.to_string(),
+        description: format!("Test skill: {name}"),
+        license: None,
+        metadata: std::collections::HashMap::new(),
+        hooks: Vec::new(),
+        file_path: std::path::PathBuf::from(format!("/fake/{name}/SKILL.md")),
+        base_dir: std::path::PathBuf::from(format!("/fake/{name}")),
+        source,
+        embedded_body: None,
+    }
+}
+
+#[test]
+fn skills_content_colors_by_source() {
+    let theme = Theme::gh_dark();
+    let skills = vec![
+        make_skill("embedded-skill", SkillSource::Embedded),
+        make_skill("global-skill", SkillSource::Global),
+        make_skill("project-skill", SkillSource::Project),
+    ];
+    let lines = WelcomeScreen::build_skills_content(&skills, &theme);
+    assert_eq!(lines.len(), 3);
+
+    // Embedded → purple
+    assert_eq!(lines[0].spans[0].content.as_ref(), "embedded-skill");
+    assert_eq!(lines[0].spans[0].style.fg, Some(theme.purple));
+
+    // Global → text_muted
+    assert_eq!(lines[1].spans[0].content.as_ref(), "global-skill");
+    assert_eq!(lines[1].spans[0].style.fg, Some(theme.text_muted));
+
+    // Project → text_dim
+    assert_eq!(lines[2].spans[0].content.as_ref(), "project-skill");
+    assert_eq!(lines[2].spans[0].style.fg, Some(theme.text_dim));
+}
+
+#[test]
+fn skills_content_empty_uses_text_dim() {
+    let theme = Theme::gh_dark();
+    let lines = WelcomeScreen::build_skills_content(&[], &theme);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].spans[0].content.as_ref(), "No skills loaded");
+    assert_eq!(lines[0].spans[0].style.fg, Some(theme.text_dim));
 }
