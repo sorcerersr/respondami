@@ -248,6 +248,9 @@ fn build_system_prompt_with_agents_md() {
     assert!(prompt.contains("</project_context>"));
     assert!(prompt.contains("Current date:"));
     assert!(prompt.contains("Current working directory:"));
+    // R-3: the `## Skills` section triggers on "the skill is active" (covers
+    // pre-activation, not just "the user asked").
+    assert!(prompt.contains("whenever the skill is active"));
 }
 
 #[test]

@@ -712,8 +712,10 @@ pub fn format_skills_for_prompt(skills: &[Skill]) -> String {
 
     let mut xml = String::from(
         "\n\nThe following skills provide specialized instructions for specific tasks.\n\
-         When the user asks you to use a skill, you MUST first call `activate_skill` with the skill name.\n\
-         Do not follow a skill's instructions until you have activated it.\n\
+         You MUST follow a skill's instructions whenever the skill is active — whether\
+         you activated it with `activate_skill` or the system pre-activated it.\n\
+         When the user asks you to use a skill, call `activate_skill` with the skill name first.\n\
+         Do not follow a skill's instructions until the skill is active.\n\
          When a skill file references a relative path, resolve it against the skill\n\
          directory (parent of SKILL.md / dirname of the path) and use that absolute\n\
          path in tool commands.\n\n\

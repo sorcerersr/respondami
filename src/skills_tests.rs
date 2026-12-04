@@ -336,6 +336,8 @@ fn format_skills_for_prompt_single() {
     assert!(xml.contains("<name>pdf</name>"));
     assert!(xml.contains("<description>Handle PDF files</description>"));
     assert!(xml.contains("</available_skills>"));
+    // R-3: the header triggers on "the skill is active" (covers pre-activation).
+    assert!(xml.contains("whenever the skill is active"));
 }
 
 #[test]

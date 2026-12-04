@@ -111,8 +111,11 @@ pub async fn start_turn<B: Backend>(
         && let Some(skill) = app.config.skills.iter().find(|s| s.name == "refine")
         && let Some(content) = skill.body()
     {
-        let user_input =
-            format!("Skill: refine\n\n{}\n\nUser: {}", content.trim(), input);
+        let user_input = format!(
+            "The refine skill is now active. You MUST follow the refine skill instructions below for the user's request before doing anything else.\n\nSkill: refine\n\n{}\n\nUser: {}",
+            content.trim(),
+            input
+        );
         let pre_turn_skills = app.active_skills.clone();
         // Activate before the turn so the session header (the source of
         // truth for compaction re-injection) carries refine, and so a
@@ -213,11 +216,15 @@ async fn handle_skill_activation<B: Backend>(
             return Some(false);
         };
 
+        let header = format!(
+            "The {name} skill is now active. You MUST follow the {name} skill instructions below for the user's request before doing anything else."
+        );
         let user_input = if user_args.is_empty() {
-            format!("Skill: {}\n\n{}", name, content.trim())
+            format!("{}\n\nSkill: {}\n\n{}", header, name, content.trim())
         } else {
             format!(
-                "Skill: {}\n\n{}\n\nUser: {}",
+                "{}\n\nSkill: {}\n\n{}\n\nUser: {}",
+                header,
                 name,
                 content.trim(),
                 user_args

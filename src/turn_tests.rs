@@ -780,11 +780,15 @@ async fn sdd_first_prompt_prepend() {
     assert!(!quit);
     let pending = app.pending_turn.take().expect("pending turn captured");
 
-    // The model input is the refine body prepended to the raw prompt (the
-    // same shape as `/refine <prompt>`).
+    // The model input is the mandatory header + refine body prepended to the
+    // raw prompt (the same shape as `/refine <prompt>`).
     assert!(
-        pending.input.starts_with("Skill: refine\n\nRefine skill body."),
-        "model input must prepend the refine body: {}",
+        pending.input.starts_with(
+            "The refine skill is now active. You MUST follow the refine skill \
+             instructions below for the user's request before doing anything \
+             else.\n\nSkill: refine\n\nRefine skill body."
+        ),
+        "model input must open with the mandatory header + refine body: {}",
         pending.input
     );
     assert!(
@@ -804,6 +808,62 @@ async fn sdd_first_prompt_prepend() {
 
     // Refine is marked active.
     assert!(app.active_skills.contains("refine"));
+
+    if let Some(task) = app.compaction_task.take() {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn skillname_args_includes_mandatory_header() {
+    // The `/skillname <args>` path must open the model input with the same
+    // mandatory header as the SDD prepend (R-1, R-2).
+    let dir = tempfile::tempdir().unwrap().keep();
+    let mut app = App::new(deferral_config(), PathBuf::from("."));
+    app.session.session_store = SessionStore::new(&dir);
+    app.config.skills = vec![Skill {
+        name: "my-skill".to_string(),
+        description: "test".to_string(),
+        license: None,
+        metadata: std::collections::HashMap::new(),
+        hooks: Vec::new(),
+        file_path: PathBuf::from("/skills/my-skill/SKILL.md"),
+        base_dir: PathBuf::from("/skills/my-skill"),
+        source: SkillSource::Embedded,
+        embedded_body: Some("My skill body.".to_string()),
+    }];
+    app.mode = WorkMode::Normal;
+
+    app.editor.input_buffer = "/my-skill do the thing".to_string();
+    let mut terminal = make_terminal();
+
+    let quit = start_turn(&mut app, &mut terminal)
+        .await
+        .expect("start_turn");
+
+    assert!(!quit);
+    let pending = app.pending_turn.take().expect("pending turn captured");
+    assert!(
+        pending.input.starts_with(
+            "The my-skill skill is now active. You MUST follow the my-skill skill instructions below for the user's request before doing anything else.\n\nSkill: my-skill\n\nMy skill body."
+        ),
+        "model input must open with the mandatory header + skill body: {}",
+        pending.input
+    );
+    assert!(
+        pending.input.ends_with("\n\nUser: do the thing"),
+        "raw args must follow the body: {}",
+        pending.input
+    );
+
+    // The chat shows the typed text (not the injected prompt).
+    assert!(
+        app.chat
+            .chat_messages
+            .iter()
+            .any(|m| matches!(m, ChatMessage::User(u) if u.content == "/my-skill do the thing")),
+        "display must be the typed /skillname text"
+    );
 
     if let Some(task) = app.compaction_task.take() {
         task.abort();
