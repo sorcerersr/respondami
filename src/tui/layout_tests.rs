@@ -308,3 +308,113 @@ fn model_select_truncate_front_helper() {
     assert_eq!(t.chars().count(), 5);
 }
 
+// ---------------------------------------------------------------------------
+// ChatRenderer — separator + temp-buffer pre-fill
+// ---------------------------------------------------------------------------
+
+#[test]
+fn total_height_includes_separators() {
+    use crate::tui::hook_display::HookDisplay;
+    use crate::tui::messages::{ChatMessage, ChatRenderer, UserMessage};
+    use crate::tui::thinking_display::ThinkingDisplay;
+
+    let theme = Theme::gh_dark();
+    let messages = vec![
+        ChatMessage::User(UserMessage { content: "one".into() }),
+        ChatMessage::User(UserMessage { content: "two".into() }),
+        ChatMessage::User(UserMessage { content: "three".into() }),
+    ];
+    let sum: usize = messages
+        .iter()
+        .map(|m| m.height(80, ThinkingDisplay::Collapsed, 10, HookDisplay::Minimal, &theme))
+        .sum();
+    let total = ChatRenderer::total_height(
+        &messages,
+        80,
+        ThinkingDisplay::Collapsed,
+        10,
+        HookDisplay::Minimal,
+        &theme,
+    );
+    assert_eq!(total, sum + (messages.len() - 1), "N-1 separators");
+}
+
+#[test]
+fn render_empty_assistant_row_is_theme_bg() {
+    // Direct regression test for the black bar: an empty assistant message
+    // must render its row as theme.bg, never the terminal default background.
+    use crate::tui::messages::{AssistantMessage, ChatMessage, ChatRenderer};
+
+    let theme = Theme::gh_dark();
+    let width = 40u16;
+    let height = 10u16;
+    let mut app = App::new(Config::default(), std::path::PathBuf::from("."));
+    app.chat
+        .chat_messages
+        .push(ChatMessage::Assistant(AssistantMessage { content: String::new() }));
+
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    terminal
+        .draw(|frame| {
+            ChatRenderer::render(frame, Rect::new(0, 0, width, height), &mut app, &theme);
+        })
+        .expect("render");
+
+    let buf = terminal.backend().buffer();
+    for x in 0..width {
+        assert_eq!(
+            buf[(x, 0)].style().bg,
+            Some(theme.bg),
+            "row 0 cell {x} carries theme.bg, not the terminal default"
+        );
+    }
+}
+
+#[test]
+fn render_separator_rows_are_theme_bg() {
+    // With two messages, the row between them (the separator) must carry
+    // theme.bg in the frame buffer.
+    use crate::tui::messages::{ChatMessage, ChatRenderer, UserMessage};
+
+    let theme = Theme::gh_dark();
+    let width = 40u16;
+    let height = 10u16;
+    let mut app = App::new(Config::default(), std::path::PathBuf::from("."));
+    app.chat
+        .chat_messages
+        .push(ChatMessage::User(UserMessage { content: "one".into() }));
+    app.chat
+        .chat_messages
+        .push(ChatMessage::User(UserMessage { content: "two".into() }));
+
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    terminal
+        .draw(|frame| {
+            ChatRenderer::render(frame, Rect::new(0, 0, width, height), &mut app, &theme);
+        })
+        .expect("render");
+
+    let buf = terminal.backend().buffer();
+    // The first message's height is computed via `height()`; the separator
+    // sits on the row immediately after it (`sep_y`).
+    let msg_h = app.chat
+        .chat_messages[0]
+        .height(
+            width as usize,
+            crate::tui::thinking_display::ThinkingDisplay::Collapsed,
+            10,
+            crate::tui::hook_display::HookDisplay::Minimal,
+            &theme,
+        );
+    let sep_y = msg_h as u16;
+    for x in 0..width {
+        assert_eq!(
+            buf[(x, sep_y)].style().bg,
+            Some(theme.bg),
+            "separator row {sep_y} cell {x} carries theme.bg"
+        );
+    }
+}
+

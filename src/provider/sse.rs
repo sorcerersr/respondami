@@ -149,8 +149,13 @@ pub(crate) async fn process_sse_chunk(
                     let _ = tx.send(ChatChunk::Thinking(false)).await;
                     state.in_thinking = false;
                 }
-                let _ = tx.send(ChatChunk::Content(text.clone())).await;
-                state.chunks_received += 1;
+                // Empty content deltas (e.g. qwen4's leading empty text block)
+                // must not create empty messages downstream — mirror the
+                // reasoning filter above.
+                if !text.is_empty() {
+                    let _ = tx.send(ChatChunk::Content(text.clone())).await;
+                    state.chunks_received += 1;
+                }
             }
 
             // Tool calls

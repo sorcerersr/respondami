@@ -149,6 +149,86 @@ use super::sse::{ParseState, SseChoice, SseChunk, append_utf8_safe, process_sse_
     }
 
     // ---------------------------------------------------------------------------
+    // process_sse_chunk — empty content filter
+    // ---------------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn process_sse_chunk_empty_content_sends_nothing() {
+        // An empty content delta must send no chunk and must not increment
+        // chunks_received (qwen4 emits a leading empty text block).
+        let json = r#"{"choices":[{"delta":{"content":""}}]}"#;
+        let chunk: SseChunk = serde_json::from_str(json).unwrap();
+
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut state = ParseState::new();
+
+        process_sse_chunk(chunk, &tx, &mut state).await;
+        drop(tx);
+
+        assert!(rx.try_recv().is_err(), "no chunk sent for empty content");
+        assert_eq!(state.chunks_received, 0);
+    }
+
+    #[tokio::test]
+    async fn process_sse_chunk_empty_content_closes_thinking_phase() {
+        // An empty content delta arriving during an open thinking phase still
+        // closes the phase (T+, R, T-) but sends no Content.
+        let reasoning = r#"{"choices":[{"delta":{"reasoning_content":"hmm"}}]}"#;
+        let empty = r#"{"choices":[{"delta":{"content":""}}]}"#;
+
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut state = ParseState::new();
+
+        process_sse_chunk(serde_json::from_str(reasoning).unwrap(), &tx, &mut state).await;
+        process_sse_chunk(serde_json::from_str(empty).unwrap(), &tx, &mut state).await;
+        drop(tx);
+
+        let mut chunks = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            chunks.push(msg);
+        }
+
+        let expected: Vec<&str> = chunks
+            .iter()
+            .map(|c| match c {
+                super::ChatChunk::Thinking(true) => "T+",
+                super::ChatChunk::Thinking(false) => "T-",
+                super::ChatChunk::Reasoning(_) => "R",
+                super::ChatChunk::Content(_) => "C",
+                _ => "?",
+            })
+            .collect();
+        assert_eq!(expected, vec!["T+", "R", "T-"]);
+        assert_eq!(state.chunks_received, 0);
+    }
+
+    #[tokio::test]
+    async fn process_sse_chunk_mixed_empty_and_real_content() {
+        // "" then "hi" sends exactly one Content("hi") and counts one chunk.
+        let empty = r#"{"choices":[{"delta":{"content":""}}]}"#;
+        let text = r#"{"choices":[{"delta":{"content":"hi"}}]}"#;
+
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut state = ParseState::new();
+
+        process_sse_chunk(serde_json::from_str(empty).unwrap(), &tx, &mut state).await;
+        process_sse_chunk(serde_json::from_str(text).unwrap(), &tx, &mut state).await;
+        drop(tx);
+
+        let mut chunks = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            chunks.push(msg);
+        }
+
+        assert_eq!(chunks.len(), 1);
+        assert!(
+            matches!(&chunks[0], super::ChatChunk::Content(t) if t == "hi"),
+            "the single chunk is Content(\"hi\")"
+        );
+        assert_eq!(state.chunks_received, 1);
+    }
+
+    // ---------------------------------------------------------------------------
     // append_utf8_safe — multibyte chars split across chunks (L-17)
     // ---------------------------------------------------------------------------
 

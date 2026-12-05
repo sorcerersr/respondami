@@ -345,6 +345,11 @@ impl App {
 
     /// Push a token to the streaming content and update display.
     pub fn push_token(&mut self, token: &str) {
+        // Defensive: an empty token must not create an empty Assistant message
+        // (the SSE layer already filters these; this guards any other path).
+        if token.is_empty() {
+            return;
+        }
         self.agent.streaming_content.push_str(token);
         // Ensure the last message is an Assistant message.
         // After tool execution, the last message is a Tool result,

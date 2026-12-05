@@ -728,3 +728,51 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(app.mode, crate::tui::WorkMode::Sdd);
         assert_eq!(app.config.config.mode, crate::tui::WorkMode::Sdd);
     }
+
+    // ---------------------------------------------------------------------------
+    // push_token — empty token guard
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn push_token_empty_creates_no_message() {
+        // A fresh app whose last message is a user message: push_token("")
+        // must not create an empty Assistant message.
+        let mut app = App::new(
+            crate::config::Config::default(),
+            std::path::PathBuf::from("."),
+        );
+        app.add_user_message("hello");
+        let before = app.chat.chat_messages.len();
+
+        app.push_token("");
+
+        assert_eq!(app.chat.chat_messages.len(), before, "no new message");
+        assert!(
+            matches!(app.chat.chat_messages.last(), Some(ChatMessage::User(_))),
+            "last message is still the user message"
+        );
+        assert_eq!(app.agent.streaming_content, "");
+    }
+
+    #[test]
+    fn push_token_empty_after_assistant_is_noop() {
+        // After a real assistant message exists, push_token("") must not
+        // append to it.
+        let mut app = App::new(
+            crate::config::Config::default(),
+            std::path::PathBuf::from("."),
+        );
+        app.add_user_message("hello");
+        app.push_token("world");
+        assert!(
+            matches!(app.chat.chat_messages.last(), Some(ChatMessage::Assistant(m)) if m.content == "world"),
+            "assistant message created with 'world'"
+        );
+
+        app.push_token("");
+
+        assert!(
+            matches!(app.chat.chat_messages.last(), Some(ChatMessage::Assistant(m)) if m.content == "world"),
+            "assistant content unchanged after empty token"
+        );
+    }
