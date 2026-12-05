@@ -346,8 +346,10 @@ pub struct UiConfig {
     #[serde(default = "default_file_show_hidden")]
     pub file_show_hidden: bool,
     /// Gitignore-style patterns whose matches remain visible in the file
-    /// autocomplete popup even when covered by the project `.gitignore`.
-    /// The config file value replaces this default wholesale.
+    /// autocomplete popup even when covered by the project `.gitignore` or
+    /// excluded by binary-file detection. The 1 MB size cap and hard-excluded
+    /// directories still apply. The config file value replaces this default
+    /// wholesale.
     #[serde(default = "default_file_always_visible")]
     pub file_always_visible: Vec<String>,
 }
@@ -365,7 +367,16 @@ fn default_file_show_hidden() -> bool {
 }
 
 fn default_file_always_visible() -> Vec<String> {
-    vec!["docs/plans/".to_string(), "docs/reviews/".to_string()]
+    vec![
+        "docs/plans/".to_string(),
+        "docs/reviews/".to_string(),
+        "*.png".to_string(),
+        "*.jpg".to_string(),
+        "*.jpeg".to_string(),
+        "*.gif".to_string(),
+        "*.webp".to_string(),
+        "*.jsonl".to_string(),
+    ]
 }
 
 impl Default for UiConfig {
@@ -659,13 +670,21 @@ impl Config {
                     && p.and_then(|p| p.get("models")).is_some()
             };
 
-        let config: Self = serde_json::from_value(raw)
+        let mut config: Self = serde_json::from_value(raw)
             .with_context(|| format!("Failed to parse config {}", path.display()))?;
 
         config.validate()?;
 
+        // Migrate: upgrade old file_always_visible default to new expanded list
+        let old_default = vec!["docs/plans/", "docs/reviews/"];
+        let mut needs_save = needs_migration;
+        if config.ui.file_always_visible == old_default {
+            config.ui.file_always_visible = default_file_always_visible();
+            needs_save = true;
+        }
+
         // Migrate: write defaults if newer sections were absent
-        if needs_migration {
+        if needs_save {
             config.save()?;
         }
         Ok(config)

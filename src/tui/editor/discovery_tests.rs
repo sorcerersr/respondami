@@ -424,3 +424,97 @@ use tempfile::TempDir;
         assert!(!paths.contains(&"target"), "hard noise-dir exclusion cannot be force-included");
         assert!(!paths.contains(&"target/build.txt"), "child of noise dir must stay hidden");
     }
+
+    // ---------------------------------------------------------------------------
+    // discover_entries: binary bypass for always-visible patterns
+    // ---------------------------------------------------------------------------
+
+    /// Create a temp dir with a binary file (contains null bytes) and a plain text file.
+    fn fixture_binary_project() -> (TempDir, std::path::PathBuf) {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().to_path_buf();
+
+        // Binary file with null bytes (simulates PNG/JPEG)
+        fs::write(root.join("screenshot.png"), [0x89, 0x50, 0x4e, 0x47, 0x00, 0x00, 0x00, 0x0d]).unwrap();
+        // Plain text file
+        fs::write(root.join("readme.txt"), "hello").unwrap();
+        // Binary file that won't match any pattern
+        fs::write(root.join("data.bin"), [0x00, 0x01, 0x02, 0x03]).unwrap();
+
+        (dir, root)
+    }
+
+    #[test]
+    fn discover_entries_binary_file_bypassed_by_always_visible() {
+        // AC-1: PNG file with null bytes appears when *.png is in always_visible
+        let (_dir, root) = fixture_binary_project();
+        let patterns = vec!["*.png".to_string()];
+        let entries = FileDiscovery::discover_entries(&root, &patterns);
+        let paths = paths_of(&entries);
+        assert!(
+            paths.contains(&"screenshot.png"),
+            "binary PNG must be visible when *.png is in always_visible, got: {paths:?}"
+        );
+    }
+
+    #[test]
+    fn discover_entries_binary_file_excluded_without_always_visible() {
+        // AC-4: Binary file NOT matching any pattern is still excluded
+        let (_dir, root) = fixture_binary_project();
+        let patterns: Vec<String> = vec![]; // no patterns
+        let entries = FileDiscovery::discover_entries(&root, &patterns);
+        let paths = paths_of(&entries);
+        assert!(
+            !paths.contains(&"screenshot.png"),
+            "binary PNG must be excluded when no pattern matches, got: {paths:?}"
+        );
+        assert!(
+            !paths.contains(&"data.bin"),
+            "binary .bin must be excluded when no pattern matches, got: {paths:?}"
+        );
+        // Plain text file should still appear
+        assert!(paths.contains(&"readme.txt"), "text file must always be visible");
+    }
+
+    #[test]
+    fn discover_entries_jsonl_bypasses_gitignore_via_always_visible() {
+        // AC-2: .jsonl file gitignored but visible via *.jsonl in always_visible
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().to_path_buf();
+
+        fs::write(root.join(".gitignore"), "*.jsonl\n").unwrap();
+        fs::write(root.join("session.jsonl"), "{\"type\":\"session\"}").unwrap();
+        fs::write(root.join("readme.txt"), "hello").unwrap();
+
+        let patterns = vec!["*.jsonl".to_string()];
+        let entries = FileDiscovery::discover_entries(&root, &patterns);
+        let paths = paths_of(&entries);
+        assert!(
+            paths.contains(&"session.jsonl"),
+            "gitignored .jsonl must be visible when *.jsonl is in always_visible, got: {paths:?}"
+        );
+    }
+
+    #[test]
+    fn discover_entries_large_file_excluded_even_if_always_visible() {
+        // AC-5: File >1MB matching always_visible is still excluded (size cap is unconditional)
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().to_path_buf();
+
+        // Create a >1MB file with .png extension
+        let large_content = vec![0u8; 1_000_001];
+        fs::write(root.join("huge.png"), &large_content).unwrap();
+        fs::write(root.join("small.png"), [0x89, 0x50, 0x4e, 0x47, 0x00]).unwrap();
+
+        let patterns = vec!["*.png".to_string()];
+        let entries = FileDiscovery::discover_entries(&root, &patterns);
+        let paths = paths_of(&entries);
+        assert!(
+            !paths.contains(&"huge.png"),
+            "file >1MB must be excluded even if matching always_visible, got: {paths:?}"
+        );
+        assert!(
+            paths.contains(&"small.png"),
+            "small PNG must be visible, got: {paths:?}"
+        );
+    }

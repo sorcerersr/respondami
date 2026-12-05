@@ -2,8 +2,9 @@
 //!
 //! Walks the project directory (excluding `.git`, `node_modules`, `target`, etc.)
 //! and collects file and directory entries. Respects `.gitignore` — paths
-//! matching the always-visible pattern list remain visible anyway — and skips
-//! binary files and files > 1MB. Provides `fuzzy_match()` for query filtering.
+//! matching the always-visible pattern list remain visible anyway. Skips
+//! binary files unless the path matches an always-visible pattern; skips files
+//! over 1 MB unconditionally. Provides `fuzzy_match()` for query filtering.
 
 use std::path::Path;
 
@@ -90,8 +91,8 @@ impl FileDiscovery {
     /// Entries matched by the project `.gitignore` are skipped unless the path
     /// or an ancestor directory matches a gitignore-style pattern in
     /// `always_visible` (non-negated patterns only). Hard exclusions (noise
-    /// dirs), the 1 MB size cap, and the binary-file check cannot be
-    /// overridden.
+    /// dirs) and the 1 MB size cap cannot be overridden. The binary-file check
+    /// is bypassed for paths matching `always_visible` patterns.
     #[must_use]
     pub fn discover_entries(cwd: &Path, always_visible: &[String]) -> Vec<FileMatch> {
         let excluded_dirs = [".git", "node_modules", "target", ".respondami", "__pycache__"];
@@ -138,8 +139,8 @@ impl FileDiscovery {
                 if entry.metadata().is_ok_and(|m| m.len() > 1_000_000) {
                     continue;
                 }
-                // Skip binary files
-                if Self::is_binary(entry.path()) {
+                // Skip binary files unless force-included by always-visible patterns
+                if !force_included && Self::is_binary(entry.path()) {
                     continue;
                 }
                 entries.push(FileMatch {

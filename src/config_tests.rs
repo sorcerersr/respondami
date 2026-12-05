@@ -421,7 +421,7 @@ fn config_default_ui() {
     assert!(config.ui.file_show_hidden);
     assert_eq!(
         config.ui.file_always_visible,
-        vec!["docs/plans/", "docs/reviews/"]
+        vec!["docs/plans/", "docs/reviews/", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.jsonl"]
     );
 }
 
@@ -460,7 +460,7 @@ fn config_full_roundtrip_with_ui() {
 fn ui_config_file_always_visible_serde_default() {
     let json = r"{}";
     let ui: UiConfig = serde_json::from_str(json).unwrap();
-    assert_eq!(ui.file_always_visible, vec!["docs/plans/", "docs/reviews/"]);
+    assert_eq!(ui.file_always_visible, vec!["docs/plans/", "docs/reviews/", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.jsonl"]);
 }
 
 #[test]
