@@ -53,7 +53,7 @@ Each app state composes layers: `InputLayer` → `NavigationLayer` → `StateTra
 cargo build                                    # debug build
 cargo run                                      # run the app
 cargo build --release                          # optimized build (LTO, strip)
-cargo test --workspace                         # all tests (1431 total)
+cargo test --workspace                         # all tests (1671 total)
 cargo clippy --all-targets --all-features      # must be clean (0 warnings)
 ```
 
@@ -82,7 +82,7 @@ cargo test --workspace                       # all tests pass
 
 ### Test Count
 
-`cargo test --workspace` should report **1431 tests** (1203 root + 44 ratatui-widgets + 184 ratatui-md). If the count drops, a test file was likely removed or renamed.
+`cargo test --workspace` should report **1671 tests** (1443 root + 44 ratatui-widgets + 184 ratatui-md). If the count drops, a test file was likely removed or renamed.
 
 ## Known Pitfalls
 
@@ -329,7 +329,7 @@ cargo test --workspace                       # all tests pass
 
 ## Test Files
 
-### Root Crate Tests (1203 tests)
+### Root Crate Tests (1443 tests)
 
 | Test File                                     | Coverage                                                         |
 | --------------------------------------------- | ---------------------------------------------------------------- |
@@ -370,7 +370,7 @@ cargo test --workspace                       # all tests pass
 | `src/sse_debug_tests.rs`                      | SSE debug utilities                                     |
 | `src/tools/activate_skill_tests.rs`           | activate_skill tool                                     |
 | `src/tools/mod_tests.rs`                  | CancelGuard (new/clones/cancel propagation)   |
-| `src/tools/bash_tests.rs`                     | Bash tool execution, truncation, cancellation (pre-cancelled, mid-execution, success) |
+| `src/tools/bash_tests.rs`                     | Bash tool execution, truncation, cancellation (pre-cancelled, mid-execution, success), timeout enforcement (kill, output + retry hint), background-grandchild bound (symmetric + asymmetric pipe holder) |
 | `src/tools/edit_diff_tests.rs`                | Diff generation for edit tool                           |
 | `src/tools/file_queue_tests.rs`               | File queue operations                                   |
 | `src/tools/read_tests.rs`                     | Read tool with offset/limit                             |

@@ -3,14 +3,19 @@
 //! Spawns shell commands via `tokio::process::Command`, captures stdout/stderr
 //! with streaming output, and sanitizes ANSI escape sequences and control
 //! characters before returning results to the LLM context. Supports cooperative
-//! cancellation via `CancelGuard`.
+//! cancellation via `CancelGuard`. Commands that exceed their timeout are
+//! killed (whole process group) and return an error carrying the collected
+//! output and a retry hint; a backgrounded grandchild holding the pipes after
+//! foreground exit is bounded by a drain grace window.
 
 use super::{CancelGuard, ToolDefinition, ToolHandler, ToolOutput};
 use async_trait::async_trait;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 /// Polling interval for the cooperative cancellation check in the bash tool.
 ///
@@ -18,6 +23,32 @@ use tokio::sync::mpsc;
 /// a second) while keeping the busy loop cheap. Changing this only affects how
 /// quickly Esc is observed, not correctness.
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Grace window for the post-exit reader drain.
+///
+/// After the foreground child exits, its stdout/stderr readers should EOF
+/// within milliseconds. If they are still running after this window, a
+/// backgrounded grandchild is holding the pipes; the group is killed and the
+/// tool returns the output collected so far. 2s covers a slow-finishing
+/// command's tail output while keeping a stray child from stalling a turn.
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+/// Flush window after a kill, for readers to drain and append what they hold.
+///
+/// After SIGKILL the pipe write ends close, so pending reads return the
+/// buffered tail or EOF immediately; 500ms covers scheduler jitter and large
+/// buffered tails. If readers still haven't finished when `execute` returns,
+/// the `JoinSet`'s `Drop` aborts them — no lingering tasks, no new leak class.
+const FLUSH_GRACE: Duration = Duration::from_millis(500);
+
+/// Grace window for the post-kill reap.
+///
+/// SIGKILL is immediate for a healthy child, but a process stuck in
+/// uninterruptible sleep (hard NFS/FUSE) or a frozen cgroup ignores it until
+/// the kernel releases it. Bounding the reap keeps the tool call within its
+/// timeout guarantee; the price is a transient zombie entry in that rare case,
+/// reaped when this process exits.
+const REAP_GRACE: Duration = Duration::from_millis(500);
 
 pub struct BashTool;
 
@@ -36,7 +67,7 @@ impl ToolDefinition for BashTool {
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": "Shell command to execute"},
-                    "timeout": {"type": "number", "description": "Timeout in seconds (default: 30)"}
+                    "timeout": {"type": "number", "description": "Timeout in seconds (default: 30). Increase for commands expected to run longer, e.g. builds or test suites."}
                 },
                 "required": ["command"],
                 "additionalProperties": false
@@ -121,23 +152,27 @@ impl ToolHandler for BashTool {
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
 
+        // Shared output buffer: readers append every line as it arrives. The
+        // buffer — not the drain futures — is the single source of output
+        // truth, so partial output survives any path that abandons a drain
+        // (grace expiry, bounded flush).
+        let output_buf = Arc::new(Mutex::new(String::new()));
+
         // Clone cancel guard for stream readers
         let cancel_stdout = cancel.clone();
         let cancel_stderr = cancel.clone();
 
-        // Spawn stream readers as abortable tasks to prevent pipe deadlock on timeout.
-        // When timeout fires, these tasks are aborted (dropped), breaking the cycle
-        // where a child blocked on a full pipe buffer would prevent `child.kill()` from running.
         let tx_stdout = output_tx.cloned();
         let tx_stderr = output_tx.cloned();
 
-        let stdout_handle = tokio::spawn(read_stream(stdout, tx_stdout, cancel_stdout));
-        let stderr_handle = tokio::spawn(read_stream(stderr, tx_stderr, cancel_stderr));
-
-        // Wait for process exit with timeout (runs concurrently with stream reads)
-        let wait_fut = async {
-            tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await
-        };
+        // Reader tasks live in a JoinSet, not bare handles: `join_next` is
+        // cancel-safe (source-verified), so a timed-out drain can be retried
+        // after the kill. Re-polling `&mut JoinHandle` instead would panic —
+        // a completed handle enters `Stage::Consumed` and tokio panics on the
+        // second read.
+        let mut readers = JoinSet::new();
+        readers.spawn(read_stream(stdout, tx_stdout, cancel_stdout, output_buf.clone()));
+        readers.spawn(read_stream(stderr, tx_stderr, cancel_stderr, output_buf.clone()));
 
         // Poll cancellation in a loop — fires when CancelGuard is set
         let cancel_fut = async {
@@ -149,73 +184,165 @@ impl ToolHandler for BashTool {
             }
         };
 
-        // Race: streams+wait complete, or user cancels
-        let result = tokio::select! {
-            result = async {
-                let wait = wait_fut.await;
-                let stdout = stdout_handle.await;
-                let stderr = stderr_handle.await;
-                (stdout, stderr, wait)
-            } => Some(result),
-            () = cancel_fut => None,
+        // Three-way race, polled top-to-bottom (`biased;`) so coinciding
+        // outcomes are deterministic: a normal exit beats a coinciding
+        // deadline, and a user cancel beats one too. The deadline races the
+        // exit directly — the old code nested the timeout inside a branch
+        // that then awaited the readers, which only EOF once the child
+        // exited, putting the group kill behind an unreachable await. That
+        // nesting was the hang.
+        let outcome = tokio::select! {
+            biased;
+            status = child.wait() => Outcome::Exited(status),
+            () = cancel_fut => Outcome::Cancelled,
+            () = tokio::time::sleep(Duration::from_secs(timeout_secs)) => Outcome::TimedOut,
         };
 
-        if let Some((stdout_res, stderr_res, exit_result)) = result {
-            let (stdout_output, _) = stdout_res.unwrap_or_else(|e| (format!("[spawn error: {e}]"), 0));
-            let (stderr_output, _) = stderr_res.unwrap_or_else(|e| (format!("[spawn error: {e}]"), 0));
-            let combined = format!("{stdout_output}{stderr_output}");
+        match outcome {
+            Outcome::Exited(status) => {
+                // Bounded drain: with the child gone, the readers should EOF
+                // within milliseconds. A grandchild holding the pipes would
+                // block them forever — bound the wait, then kill the group
+                // and give the readers a bounded flush window.
+                let drained =
+                    tokio::time::timeout(DRAIN_GRACE, drain_readers(&mut readers)).await;
 
-            let exit_code = match exit_result {
-                Ok(Ok(status)) => status.code().unwrap_or(-1),
-                Ok(Err(_)) => -1,
-                Err(_) => {
-                    // Timed out — kill the whole process group and return collected output
-                    kill_process_group(&mut child, pgid).await;
-                    let sanitized = sanitize_output(&combined);
-                    let output_text = if sanitized.len() > MAX_OUTPUT_BYTES {
-                        let truncated = truncate_to_bytes(&sanitized, MAX_OUTPUT_BYTES);
-                        format!(
-                            "{}\n\n... (output truncated at 50KB, {} bytes total)\nCommand timed out after {} seconds",
-                            truncated,
-                            sanitized.len(),
-                            timeout_secs,
-                        )
-                    } else {
-                        format!(
-                            "{}\nCommand timed out after {} seconds",
-                            sanitized.trim_end(),
-                            timeout_secs,
-                        )
-                    };
-                    return Err(anyhow::anyhow!(output_text));
+                if drained.is_err() {
+                    kill_lingering_group(pgid);
+                    let _ =
+                        tokio::time::timeout(FLUSH_GRACE, drain_readers(&mut readers)).await;
                 }
-            };
 
-            // Sanitize output: strip ANSI escape codes and control characters.
-            // Without this, raw terminal output (colored ls, progress bars, etc.)
-            // injects ESC bytes and control chars into the LLM context, which can
-            // corrupt the chat template and cause the model to return empty responses.
-            // Modeled on pi-coding-agent's stripAnsi() + sanitizeBinaryOutput().
-            let sanitized = sanitize_output(&combined);
+                let exit_code = match status {
+                    Ok(s) => s.code().unwrap_or(-1),
+                    Err(_) => -1,
+                };
+                let combined = take_output(&output_buf);
+                Ok(ToolOutput::text(build_exit_output(&combined, exit_code)))
+            }
+            Outcome::TimedOut => {
+                // Kill immediately — this is the fix: the old code's kill sat
+                // behind an await on the readers and never ran. Then give the
+                // readers a bounded window to flush what they already hold.
+                kill_process_group(&mut child, pgid).await;
+                let _ = tokio::time::timeout(FLUSH_GRACE, drain_readers(&mut readers)).await;
 
-            let output_text = if sanitized.len() > MAX_OUTPUT_BYTES {
-                let truncated = truncate_to_bytes(&sanitized, MAX_OUTPUT_BYTES);
-                format!(
-                    "{}\n\n... (output truncated at 50KB, {} bytes total)\nExit code: {}",
-                    truncated,
-                    sanitized.len(),
-                    exit_code,
-                )
-            } else {
-                format!("{}\nExit code: {}", sanitized.trim_end(), exit_code)
-            };
-
-            Ok(ToolOutput::text(output_text))
-        } else {
-            // Cancelled — kill the whole process group, discard partial output
-            kill_process_group(&mut child, pgid).await;
-            Err(anyhow::anyhow!("Operation cancelled"))
+                let combined = take_output(&output_buf);
+                Err(anyhow::anyhow!(build_timeout_output(&combined, timeout_secs)))
+            }
+            Outcome::Cancelled => {
+                // Unchanged: kill the whole process group, discard partial output.
+                kill_process_group(&mut child, pgid).await;
+                Err(anyhow::anyhow!("Operation cancelled"))
+            }
         }
+    }
+}
+
+/// Terminal outcome of the exit/cancel/deadline race.
+enum Outcome {
+    /// The child exited; the payload is its `wait()` result.
+    Exited(std::io::Result<std::process::ExitStatus>),
+    /// The deadline elapsed before exit or cancel.
+    TimedOut,
+    /// The user cancelled (Esc).
+    Cancelled,
+}
+
+/// Await every reader task in the set to completion.
+///
+/// `JoinSet::join_next` is cancel-safe (tokio source, `join_set.rs`: a dropped
+/// `join_next` removes no tasks from the set), so a timed-out drain can be
+/// retried after the kill and the remaining readers picked up where the first
+/// drain left off.
+async fn drain_readers(readers: &mut JoinSet<()>) {
+    while readers.join_next().await.is_some() {}
+}
+
+/// SIGKILL stray process-group members after the foreground child exited.
+///
+/// The child itself was already reaped by the completed `wait()`, so this
+/// does not reap — it only kills whatever the group still holds (a
+/// backgrounded grandchild keeping the output pipes open). Orphaned
+/// grandchildren reparent to init, which reaps them there.
+///
+/// # Residual race (accepted)
+///
+/// The child is reaped before this runs, so its pid could theoretically be
+/// recycled within the ≤2s drain window — but that requires a full pid-space
+/// wraparound AND the recycled pid leading its own process group. The
+/// timeout/cancel path (`kill_process_group`) kills before reap and is immune.
+/// `pidfd` cannot target a process *group*, so there is no clean mechanical
+/// fix; the compounded rarity makes documentation the right resolution.
+///
+/// # Safety
+///
+/// `libc::kill` is a raw syscall. It is only called with a pgid captured
+/// from a child we spawned (the group leader's pid) and `SIGKILL`, so no UB
+/// is possible; the unsafe block is confined to the single FFI call.
+#[cfg(unix)]
+fn kill_lingering_group(pgid: Option<libc::pid_t>) {
+    if let Some(pgid) = pgid.filter(|p| *p > 0) {
+        // Safety: single FFI call with a pid we own and SIGKILL.
+        let _ = unsafe { libc::kill(-pgid, libc::SIGKILL) };
+    }
+}
+
+/// Non-Unix fallback: no process groups, nothing to kill here. The bounded
+/// flush window still bounds the tool call; stray readers die when their
+/// pipes EOF or cancellation fires.
+#[cfg(not(unix))]
+fn kill_lingering_group(_pgid: Option<u32>) {}
+
+/// Take the collected output from the shared buffer, leaving it empty.
+///
+/// Recovers from a poisoned lock: the critical section is a plain string
+/// move, so a panic elsewhere says nothing about the buffer's contents.
+fn take_output(buf: &Mutex<String>) -> String {
+    let mut guard = buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::take(&mut *guard)
+}
+
+/// Build the tool output for an exited command: sanitized, truncated at
+/// 50KB, exit code appended.
+///
+/// Sanitization strips ANSI escape codes and control characters — without
+/// this, raw terminal output (colored ls, progress bars, etc.) injects ESC
+/// bytes and control chars into the LLM context, which can corrupt the chat
+/// template and cause the model to return empty responses.
+fn build_exit_output(combined: &str, exit_code: i32) -> String {
+    let sanitized = sanitize_output(combined);
+    if sanitized.len() > MAX_OUTPUT_BYTES {
+        let truncated = truncate_to_bytes(&sanitized, MAX_OUTPUT_BYTES);
+        format!(
+            "{}\n\n... (output truncated at 50KB, {} bytes total)\nExit code: {exit_code}",
+            truncated,
+            sanitized.len(),
+        )
+    } else {
+        format!("{}\nExit code: {exit_code}", sanitized.trim_end())
+    }
+}
+
+/// Build the timeout error: output plus retry guidance.
+///
+/// The guidance suggests an explicit doubled timeout so weaker models can fix
+/// their timeout parameter without guessing. Output is sanitized and truncated
+/// at 50KB as usual.
+fn build_timeout_output(combined: &str, timeout_secs: u64) -> String {
+    let note = format!(
+        "Command timed out after {timeout_secs} seconds and was killed. If this command is expected to run longer (e.g. a build or test run), retry it with an explicit timeout parameter — e.g. \"timeout\": {} for roughly double the allowance.",
+        timeout_secs.saturating_mul(2),
+    );
+    let sanitized = sanitize_output(combined);
+    if sanitized.len() > MAX_OUTPUT_BYTES {
+        let truncated = truncate_to_bytes(&sanitized, MAX_OUTPUT_BYTES);
+        format!(
+            "{truncated}\n\n... (output truncated at 50KB, {} bytes total)\n{note}",
+            sanitized.len(),
+        )
+    } else {
+        format!("{}\n{note}", sanitized.trim_end())
     }
 }
 
@@ -239,8 +366,10 @@ async fn kill_process_group(child: &mut tokio::process::Child, pgid: Option<libc
         // Safety: single FFI call with a pid we own and SIGKILL.
         let ret = unsafe { libc::kill(-pgid, libc::SIGKILL) };
         if ret == 0 {
-            // Reap the child so its resources are released.
-            let _ = child.wait().await;
+            // Reap the child so its resources are released — bounded, so a
+            // D-state child (hard NFS/FUSE) or frozen cgroup can't hang the
+            // tool call past its timeout. On expiry the zombie is transient.
+            let _ = tokio::time::timeout(REAP_GRACE, child.wait()).await;
             return;
         }
     }
@@ -417,35 +546,39 @@ pub(crate) fn truncate_to_bytes(input: &str, max_bytes: usize) -> &str {
 }
 
 /// Read a stream until EOF or cancellation.
-/// Optionally sends each line via a channel.
-/// Returns (`full_output`, `total_bytes`).
+///
+/// Forwards each line via `tx` (TUI streaming) and appends it to the shared
+/// `buf` (single source of output truth). The mutex lock is held only for the
+/// append — never across an await point.
 async fn read_stream(
     stream: impl AsyncRead + Unpin,
     tx: Option<mpsc::Sender<String>>,
     cancel: CancelGuard,
-) -> (String, usize) {
-    let mut output = String::new();
+    buf: Arc<Mutex<String>>,
+) {
     let mut reader = tokio::io::BufReader::new(stream);
-    let mut buf = Vec::new();
+    let mut chunk = Vec::new();
 
     loop {
         if cancel.is_cancelled() {
             break;
         }
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
+        chunk.clear();
+        match reader.read_until(b'\n', &mut chunk).await {
             Ok(0) => break, // EOF
             Ok(_) => {
-                let text = String::from_utf8_lossy(&buf).to_string();
+                let text = String::from_utf8_lossy(&chunk).to_string();
+                // Append to the buffer BEFORE streaming: a slow consumer on
+                // the bounded channel must not starve the source of truth —
+                // the returned result keeps every line even if the send blocks.
+                buf.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push_str(&text);
                 if let Some(tx) = &tx {
-                    let _ = tx.send(text.clone()).await;
+                    let _ = tx.send(text).await;
                 }
-                output.push_str(&text);
             }
             Err(_) => break,
         }
     }
-
-    let len = output.len();
-    (output, len)
 }

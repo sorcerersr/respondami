@@ -372,3 +372,140 @@ use std::time::Duration;
         assert!(out.contains("hello"), "expected 'hello' in output, got: {out}");
         assert!(out.contains("Exit code: 0"), "expected exit code 0, got: {out}");
     }
+
+    // -----------------------------------------------------------------------
+    // Timeout enforcement
+    // -----------------------------------------------------------------------
+
+    /// Regression (R-1): a command exceeding its timeout must be killed and
+    /// return an error automatically — no manual Esc. On the old code the
+    /// timeout fired inside a select branch that then blocked on the stream
+    /// readers, which only EOF when the child exited, so the group kill was
+    /// unreachable and this hung until cancellation.
+    #[tokio::test]
+    async fn bash_timeout_kills_process() {
+        let tool = BashTool;
+        let guard = CancelGuard::new();
+
+        let start = std::time::Instant::now();
+        let result = tool
+            .execute(
+                serde_json::json!({ "command": "sleep 30", "timeout": 1 }),
+                Path::new("."),
+                None,
+                &guard,
+            )
+            .await;
+        let elapsed = start.elapsed();
+
+        assert!(result.is_err(), "timed-out command must produce an error");
+        let err = result.unwrap_err().to_string();
+        assert!(
+            err.contains("timed out after 1 seconds"),
+            "expected timeout note, got: {err}"
+        );
+        // Timeout of 1s must return promptly — not after the 30s sleep, and
+        // not waiting on any Esc.
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "timeout must return promptly, took {elapsed:?}"
+        );
+    }
+
+    /// R-2: the timeout error must carry the output collected so far plus a
+    /// concrete retry hint, so weaker models can fix their timeout without
+    /// guessing.
+    #[tokio::test]
+    async fn bash_timeout_includes_output_and_hint() {
+        let tool = BashTool;
+        let guard = CancelGuard::new();
+
+        let result = tool
+            .execute(
+                serde_json::json!({ "command": "(echo hello; sleep 30)", "timeout": 1 }),
+                Path::new("."),
+                None,
+                &guard,
+            )
+            .await;
+
+        assert!(result.is_err());
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("hello"), "partial output must be included, got: {err}");
+        assert!(
+            err.contains("timed out after 1 seconds"),
+            "expected timeout note, got: {err}"
+        );
+        assert!(
+            err.contains("\"timeout\": 2"),
+            "retry hint must suggest a doubled timeout, got: {err}"
+        );
+    }
+
+    /// R-3: a command that exits but leaves a backgrounded child holding the
+    /// output pipes must return bounded: the drain grace expires, the group
+    /// is killed, and the collected output comes back with the real exit
+    /// code. On the old code this hung until the background child ended (or
+    /// forever); the assertion bound proves neither the 60s sleep nor the
+    /// 5s timeout was waited out.
+    #[tokio::test]
+    async fn bash_background_grandchild_bounded() {
+        let tool = BashTool;
+        let guard = CancelGuard::new();
+
+        let start = std::time::Instant::now();
+        let result = tool
+            .execute(
+                serde_json::json!({ "command": "echo done; sleep 60 &", "timeout": 5 }),
+                Path::new("."),
+                None,
+                &guard,
+            )
+            .await;
+        let elapsed = start.elapsed();
+
+        assert!(result.is_ok(), "foreground command succeeded: {result:?}");
+        let out = result.unwrap().content;
+        assert!(out.contains("done"), "expected 'done' in output, got: {out}");
+        assert!(out.contains("Exit code: 0"), "expected exit code 0, got: {out}");
+        // DRAIN_GRACE (2s) + FLUSH_GRACE (0.5s) + margin — must not wait out
+        // the 60s background sleep or the 5s timeout.
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "must return within drain grace + margin, took {elapsed:?}"
+        );
+    }
+
+    /// Regression: a grandchild holding exactly ONE pipe lets one reader
+    /// complete during the first (timed-out) drain. Re-polling that completed
+    /// `JoinHandle` panics (`"JoinHandle polled after completion"`); the
+    /// `JoinSet`-based drain is cancel-safe and retries cleanly. The symmetric
+    /// test above (`sleep 60 &` holds both pipes) misses this path.
+    #[tokio::test]
+    async fn bash_asymmetric_pipe_holder_bounded() {
+        let tool = BashTool;
+        let guard = CancelGuard::new();
+
+        let start = std::time::Instant::now();
+        let result = tool
+            .execute(
+                // `1>&-` closes the background child's stdout: the stdout pipe
+                // EOFs when the foreground shell exits (that reader completes
+                // mid-drain) while the stderr pipe stays held by `sleep 60`.
+                serde_json::json!({ "command": "echo done; sleep 60 1>&- &", "timeout": 5 }),
+                Path::new("."),
+                None,
+                &guard,
+            )
+            .await;
+        let elapsed = start.elapsed();
+
+        assert!(result.is_ok(), "foreground command succeeded: {result:?}");
+        let out = result.unwrap().content;
+        assert!(out.contains("done"), "expected 'done' in output, got: {out}");
+        assert!(out.contains("Exit code: 0"), "expected exit code 0, got: {out}");
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "must return within drain grace + margin, took {elapsed:?}"
+        );
+    }
