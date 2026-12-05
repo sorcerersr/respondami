@@ -165,11 +165,18 @@ Applies to the Acceptance phase. No design spec linked: mark Acceptance complete
 
 Applies to the Review phase of code tasks in a git repo. Non-git repo: mark Review complete with a note in `progress.md`; Delivery skips the commit.
 
-1. When the last implementation phase is complete, run `git add -A` and mark the Review phase `in_progress`.
+1. When the last implementation phase is complete, stage only files tracked in `progress.md` as modified during implementation:
+   - Read `progress.md` to extract the list of files modified during implementation phases
+   - Stage only those files: `git add <file1> <file2> ...`
+   - If `progress.md` doesn't have a clear file list, fall back to `git status --short` and stage only files that look related to the task (source code, tests, docs)
+   - Run completeness check: verify all tracked files are staged (`git diff --cached --name-only` vs progress.md list); if missing, stage them and log warning
+   - Run purity check: verify no unrelated files are staged (screenshots, logs, temp files, build artifacts); if found, unstage them (`git restore --staged <file>`) and log warning
+   - Log final staged set in `progress.md` under the Review phase entry
+   - Mark the Review phase `in_progress`
 2. Call the `agent` tool with `agent: review` and a task of the form "Review the staged changes" (the review skill's staged scope). **Do not include any previous pass's findings in the task** — each pass must be an independent review.
 3. Read the summary table of the report the subagent wrote (its result carries the report path).
 4. 0 Critical/High/Medium → mark Review `complete`, proceed to Delivery.
-5. ≥1 C/H/M → append a Fix phase after Review: one checkbox per finding, each citing the finding id (C-1, H-2, M-3). Mark it `in_progress`. Completion: every finding fixed and changes re-staged (`git add -A`).
+5. ≥1 C/H/M → append a Fix phase after Review: one checkbox per finding, each citing the finding id (C-1, H-2, M-3). Mark it `in_progress`. Completion: every finding fixed and changes re-staged using selective staging logic (stage only files modified during the fix, run completeness and purity checks, auto-fix and log warnings).
 6. Fix phase complete → back to step 2 (a fresh report is written).
 7. After 3 fix cycles with C/H/M findings remaining → stop the loop and escalate to the user: list the open findings and what was tried; mark the Review phase `blocked`, stop (3-Strike rule).
 
