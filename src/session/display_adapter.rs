@@ -227,9 +227,7 @@ impl SessionDisplayAdapter {
             },
             prompt_tokens,
             context_window,
-            nested_tool_calls: Vec::new(),
-            text: String::new(),
-            expanded: false, // collapsed by default on reload
+            transcript: Vec::new(),
         };
 
         (ChatMessage::ToolCall(ToolCallMessage { variant: crate::tui::messages::tool_call::ToolCallVariant::Subagent(card) }), end)

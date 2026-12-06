@@ -531,8 +531,8 @@ impl App {
     ///
     /// Uses `active.card_index` while the subagent is running, and falls back
     /// to `last_card_index` after `Subagent{Done}` has cleared `active` (the
-    /// parent's `ToolCallDone` sets `card.result` there, which changes the
-    /// collapsed card's height from 3 rows to up to 17).
+    /// parent's `ToolCallDone` sets `card.result` there, which switches the
+    /// card from its fixed-height live body to the unbounded finished result).
     pub fn invalidate_subagent_card(&mut self) {
         let idx = self
             .subagent
@@ -659,8 +659,9 @@ impl App {
 
     /// Toggle expand/collapse state for all tool call output messages.
     /// Flips the global state and applies it to all completed tool calls.
-    /// Pending messages are skipped (not expandable). Subagent cards toggle
-    /// their transcript body (the status bar always stays visible).
+    /// Pending messages are skipped (not expandable). Subagent cards are
+    /// deliberately unaffected: a running card always shows its transcript and
+    /// a finished card always shows its full result.
     pub fn toggle_all_tool_output(&mut self) {
         self.config.tool_output_expanded = !self.config.tool_output_expanded;
         let expanded = self.config.tool_output_expanded;
@@ -671,9 +672,7 @@ impl App {
         for msg in &mut self.chat.chat_messages {
             if let ChatMessage::ToolCall(tool_msg) = msg {
                 match &mut tool_msg.variant {
-                    ToolCallVariant::Subagent(card) => {
-                        card.expanded = expanded;
-                    }
+                    ToolCallVariant::Subagent(_card) => {}
                     ToolCallVariant::Bash(m) => {
                         if m.content_lines().len() > MAX_CONTENT_LINES {
                             m.expanded = expanded;

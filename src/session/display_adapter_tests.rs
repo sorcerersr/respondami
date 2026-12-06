@@ -1,9 +1,14 @@
-//! Tests for `SessionDisplayAdapter` — hook instruction box reconstruction (M3).
+//! Tests for `SessionDisplayAdapter` — hook instruction box reconstruction (M3)
+//! and the reloaded subagent card (R-9).
+
+use ratatui_md::HeightAware;
 
 use super::SessionEntry;
 use super::display_adapter::SessionDisplayAdapter;
 use crate::session::AgentMessage;
+use crate::tui::messages::tool_call::{SubagentStatus, ToolCallVariant};
 use crate::tui::messages::ChatMessage;
+use crate::tui::theme::Theme;
 
 fn user_entry(content: &str) -> SessionEntry {
     SessionEntry::new_message(
@@ -95,4 +100,75 @@ fn malformed_framing_falls_through_to_user_bubble() {
             other => panic!("expected User fallback, got {other:?}"),
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Subagent card rebuild on reload (R-9)
+// ---------------------------------------------------------------------------
+
+/// A resumed session rebuilds the subagent card in the finished shape: `Done`
+/// status, the full final message as `result`, and an empty transcript — the
+/// live interleaved stream is not persisted.
+#[test]
+fn subagent_entries_rebuild_as_a_finished_card() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![
+        user_entry("do the research"),
+        SessionEntry::new_subagent_message(
+            "call-1".to_string(),
+            None,
+            AgentMessage::user("subtask".to_string()),
+        ),
+        SessionEntry::new_subagent_message(
+            "call-1".to_string(),
+            None,
+            AgentMessage::assistant("the answer".to_string(), String::new(), Vec::new(), None),
+        ),
+        user_entry("back to the parent"),
+    ];
+
+    let messages = adapter.build_messages(&entries);
+    assert_eq!(messages.len(), 3, "task, one subagent card, trailing user");
+
+    let ChatMessage::ToolCall(card) = &messages[1] else {
+        panic!("expected a tool call card");
+    };
+    let ToolCallVariant::Subagent(sub) = &card.variant else {
+        panic!("expected a subagent card");
+    };
+
+    assert_eq!(sub.id, "call-1");
+    assert_eq!(sub.status, SubagentStatus::Done);
+    assert!(sub.transcript.is_empty(), "the transcript is not persisted");
+    assert_eq!(sub.result.as_deref(), Some("the answer"));
+    assert!(sub.task.contains("subtask"), "the task is the first subagent message");
+
+    // The finished body is the full result, unbounded (R-8): one wrapped line
+    // plus the 2-row header.
+    assert_eq!(card.height(80, &Theme::gh_dark()), 3);
+}
+
+/// A subagent block with no assistant text still builds a card — `result`
+/// stays `None` and the card falls back to `(no output)`.
+#[test]
+fn subagent_without_result_rebuilds_with_no_result() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![SessionEntry::new_subagent_message(
+        "call-2".to_string(),
+        None,
+        AgentMessage::user("subtask".to_string()),
+    )];
+
+    let messages = adapter.build_messages(&entries);
+    assert_eq!(messages.len(), 1);
+
+    let ChatMessage::ToolCall(card) = &messages[0] else {
+        panic!("expected a tool call card");
+    };
+    let ToolCallVariant::Subagent(sub) = &card.variant else {
+        panic!("expected a subagent card");
+    };
+
+    assert_eq!(sub.status, SubagentStatus::Done);
+    assert_eq!(sub.result, None);
 }

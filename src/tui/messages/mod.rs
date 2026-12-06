@@ -103,7 +103,7 @@ impl ChatMessage {
         match self {
             ChatMessage::User(msg) => msg.render_into(area, buf, theme),
             ChatMessage::Assistant(msg) => msg.render_into(area, buf, theme),
-            ChatMessage::ToolCall(msg) => msg.render_into(area, buf, theme, rtk_active),
+            ChatMessage::ToolCall(msg) => msg.render_into(area, buf, theme, rtk_active, est),
             ChatMessage::Thinking(msg) => msg.render_into(area, display, max_lines, buf, theme, est),
             ChatMessage::Compaction(msg) => msg.render_into(area, buf, theme),
             ChatMessage::System(msg) => msg.render_into(area, buf, theme),

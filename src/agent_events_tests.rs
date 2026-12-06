@@ -721,7 +721,8 @@ async fn subagent_done_finalizes_card_and_parent_toolcalldone_sets_result() {
         panic!("expected a subagent card")
     };
     assert_eq!(sub.status, crate::tui::messages::tool_call::SubagentStatus::Done);
-    assert!(!sub.expanded, "the card must collapse when done");
+    // The finished body is the whole result — there is no collapsed state.
+    assert!(sub.result.is_none(), "the parent's ToolCallDone supplies the result");
     assert!(app.subagent.active.is_none(), "active must be cleared");
     assert_eq!(app.subagent.last_card_index, Some(0), "last_card_index must be kept");
 
@@ -776,7 +777,7 @@ async fn subagent_done_cancelled_sets_cancelled_status() {
         sub.status,
         crate::tui::messages::tool_call::SubagentStatus::Cancelled
     );
-    assert!(!sub.expanded);
+    assert!(sub.result.is_none());
 }
 
 /// H-1: a child `Subagent{Done(Err(Error))}` sets `status = Error`.
@@ -801,7 +802,7 @@ async fn subagent_done_error_sets_error_status() {
         sub.status,
         crate::tui::messages::tool_call::SubagentStatus::Error
     );
-    assert!(!sub.expanded);
+    assert!(sub.result.is_none());
 }
 
 /// R-1: a child `Subagent{Done}` (both `Ok` and `Err`) drops the status bar to

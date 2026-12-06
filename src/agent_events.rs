@@ -14,9 +14,9 @@ use ratatui::backend::Backend;
 use std::fmt;
 
 use crate::agent::build_provider;
-use crate::session::{CompactionEngine, CompactionPlan, ContentBlock};
+use crate::session::{CompactionEngine, CompactionPlan};
 use crate::tui::{AbortReason, AgentEvent, App, AppState, CompactionReason, Theme};
-use crate::tui::messages::tool_call::{NestedToolCall, SubagentStatus, SubagentToolCall};
+use crate::tui::messages::tool_call::{SubagentStatus, SubagentToolCall};
 use crate::tui::messages::{ChatMessage, ToolCallMessage, ToolCallVariant};
 
 /// Pending auto-compaction task and associated metadata.
@@ -216,7 +216,7 @@ pub async fn process_agent_events<B: Backend>(
                 app.agent.tracker.pause_timing(); // Exclude tool exec time from streaming time
                 // The `agent` tool finalizes the subagent card (the id is the
                 // subagent's id, set by the `ToolCallStart` arm). The child's
-                // `Subagent{Done}` already set the status + collapsed the card
+                // `Subagent{Done}` already set the status
                 // (it arrives first, before the oneshot resolves); here we set
                 // the result string + reconcile the status. `active` is already
                 // cleared, so use `last_card_index` to locate the card. Other
@@ -237,7 +237,6 @@ pub async fn process_agent_events<B: Backend>(
                     if let Some(card) = app.subagent_card_mut() {
                         card.status = SubagentStatus::from_outcome(has_error, cancelled);
                         card.result = Some(result.clone());
-                        card.expanded = false; // collapse by default when done
                     }
                     app.invalidate_subagent_card();
                     app.subagent.clear();
@@ -245,9 +244,9 @@ pub async fn process_agent_events<B: Backend>(
                     app.maybe_auto_scroll();
                     return;
                 }
-                // The `Subagent{Done}` already finalized the card (status +
-                // collapsed); set the result string via `last_card_index` and
-                // reconcile the status with the parent's authoritative flags.
+                // The `Subagent{Done}` already finalized the card (status);
+                // set the result string via `last_card_index` and reconcile the
+                // status with the parent's authoritative flags.
                 // Only when the card is a subagent card (avoids updating a
                 // stale card on a subsequent non-agent tool's `ToolCallDone`).
                 if app.subagent.active.is_none()
@@ -410,9 +409,10 @@ pub async fn process_agent_events<B: Backend>(
                 // Subagent (child agent loop) event. The id is the parent
                 // `agent` tool call's tool_call_id; it drives persistence
                 // tagging and card routing. Save events persist the
-                // transcript tagged with the id; streaming events update the
-                // nested card; the result travels back to the parent tool via
-                // the oneshot (not the channel).
+                // transcript tagged with the id and never touch the card;
+                // *streaming* events build the card's ordered transcript; the
+                // result travels back to the parent tool via the oneshot (not
+                // the channel).
                 match *inner {
                     AgentEvent::SaveAssistantMessage { content, usage } => {
                         if app.session.session_store.has_active_session() {
@@ -428,15 +428,14 @@ pub async fn process_agent_events<B: Backend>(
                                 tracing::error!("Failed to save subagent assistant message: {e}");
                             }
                         }
-                        // Update the card's streamed text (the child's visible
-                        // answer; the last text-bearing save wins).
-                        if let Some(card) = app.subagent_card_mut() {
-                            if let Some(text) = subagent_text(&content) {
-                                card.text = text;
-                            }
-                            if let Some(u) = &usage {
-                                card.prompt_tokens = u.prompt_tokens;
-                            }
+                        // Persistence only. The card's transcript was built
+                        // from the `Token` stream; overwriting it here is what
+                        // used to replace the whole interleaved stream with the
+                        // final paragraph.
+                        if let Some(card) = app.subagent_card_mut()
+                            && let Some(u) = &usage
+                        {
+                            card.prompt_tokens = u.prompt_tokens;
                         }
                         app.invalidate_subagent_card();
                     }
@@ -463,55 +462,64 @@ pub async fn process_agent_events<B: Backend>(
                                 tracing::error!("Failed to save subagent tool result: {e}");
                             }
                         }
-                        // Mark the nested tool call as done (or errored).
-                        if let Some(card) = app.subagent_card_mut()
-                            && let Some(call) = card.nested_tool_calls.iter_mut().rev().find(|c| c.pending)
-                        {
-                            call.pending = false;
-                            call.has_error = result.starts_with("Error");
-                        }
+                        // Persistence only. The row's outcome comes from the
+                        // child's `ToolCallDone`, which carries the error and
+                        // cancellation flags this event does not.
                         app.invalidate_subagent_card();
                     }
                     AgentEvent::Token(text) => {
                         if let Some(card) = app.subagent_card_mut() {
-                            card.text.push_str(&text);
+                            card.push_text(&text);
                         }
                         app.invalidate_subagent_card();
                         app.maybe_auto_scroll();
                     }
-                    AgentEvent::Reasoning(_text) => {
-                        // Reasoning is hidden in the card (the transcript shows
-                        // visible text only); nothing to update here.
+                    AgentEvent::Reasoning(text) => {
+                        if let Some(card) = app.subagent_card_mut() {
+                            card.push_reasoning(&text);
+                        }
+                        app.invalidate_subagent_card();
+                        app.maybe_auto_scroll();
+                    }
+                    // The provider emits `ThinkingStart` per block; opening a row
+                    // here keeps two adjacent thinking blocks from merging into
+                    // one whose token count is the sum.
+                    AgentEvent::ThinkingStart => {
+                        if let Some(card) = app.subagent_card_mut() {
+                            card.start_reasoning_block();
+                        }
                         app.invalidate_subagent_card();
                     }
                     AgentEvent::ToolCallStart {
+                        tool_call_id,
                         tool_name,
                         tool_args,
                         ..
                     } => {
                         if let Some(card) = app.subagent_card_mut() {
-                            card.nested_tool_calls.push(NestedToolCall::from_args(&tool_name, &tool_args));
+                            card.push_tool(&tool_call_id, &tool_name, &tool_args);
                         }
                         app.invalidate_subagent_card();
                         app.maybe_auto_scroll();
                     }
-                    AgentEvent::ToolCallDone { .. } => {
-                        app.invalidate_subagent_card();
-                    }
-                    AgentEvent::ToolOutput(text) => {
-                        // Nested tool output streams into the card's body
-                        // (appended to the last pending nested call's target
-                        // for now; the full output is shown on expand via the
-                        // persisted transcript on reload).
-                        if let Some(card) = app.subagent_card_mut()
-                            && let Some(call) = card.nested_tool_calls.iter_mut().rev().find(|c| c.pending)
-                        {
-                            let line: String = text.lines().next().unwrap_or("").to_string();
-                            if !line.is_empty() {
-                                call.target = line;
-                            }
+                    AgentEvent::ToolCallDone {
+                        tool_call_id,
+                        result,
+                        has_error,
+                        cancelled,
+                        ..
+                    } => {
+                        if let Some(card) = app.subagent_card_mut() {
+                            card.finish_tool(&tool_call_id, &result, has_error, cancelled);
                         }
                         app.invalidate_subagent_card();
+                        app.maybe_auto_scroll();
+                    }
+                    AgentEvent::ToolOutput(_) => {
+                        // Nested output is deliberately not shown: a row keeps
+                        // the call's arguments, and the outcome token is derived
+                        // from the result. Overwriting the target with the first
+                        // output line destroyed the row's meaning.
                         app.maybe_auto_scroll();
                     }
                     AgentEvent::Usage(usage) => {
@@ -552,7 +560,6 @@ pub async fn process_agent_events<B: Backend>(
                             && let ToolCallVariant::Subagent(card) = &mut msg.variant
                         {
                             card.status = SubagentStatus::Done;
-                            card.expanded = false; // collapse by default when done
                         }
                         app.invalidate_subagent_card();
                         app.subagent.clear();
@@ -580,7 +587,6 @@ pub async fn process_agent_events<B: Backend>(
                             && let ToolCallVariant::Subagent(card) = &mut msg.variant
                         {
                             card.status = SubagentStatus::from_outcome(!cancelled, cancelled);
-                            card.expanded = false; // collapse by default when done
                         }
                         app.invalidate_subagent_card();
                         app.subagent.clear();
@@ -1135,25 +1141,4 @@ pub fn get_chat_visible_height(app: &App) -> usize {
     app.ui
         .terminal_height
         .saturating_sub(input_height + status_height)
-}
-
-/// Extract the visible text from an assistant message's content blocks, if
-/// any text block is present (the subagent card's streamed text).
-fn subagent_text(blocks: &[ContentBlock]) -> Option<String> {
-    let text: String = blocks
-        .iter()
-        .filter_map(|b| {
-            if let ContentBlock::Text { text } = b {
-                Some(text.as_str())
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("");
-    if text.trim().is_empty() {
-        None
-    } else {
-        Some(text)
-    }
 }
