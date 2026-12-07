@@ -1,6 +1,6 @@
 ---
 name: review
-description: Systematic multi-pass code review for Rust, TypeScript, Java — whole project, single file, commit, or staged changes. Findings report in docs/reviews/. Use when the user asks to review code, or when the implement skill's Review phase runs.
+description: Systematic multi-pass code review for Rust, TypeScript, Java — whole project, single file, commit, or staged changes. Findings report in docs/reviews/ by default, or at the path the task names. Use when the user asks to review code, or when the implement skill's Review phase runs.
 hooks:
   PreCompact:
     - hooks:
@@ -12,7 +12,7 @@ hooks:
 
 # Review
 
-A systematic five-pass code review for Rust, TypeScript, and Java. Review scope: whole project, single file, or changeset. Output: a findings report in `docs/reviews/YYYY-MM-DD-<suffix>-review.md`.
+A systematic five-pass code review for Rust, TypeScript, and Java. Review scope: whole project, single file, or changeset. Output: a findings report at the path resolved by **Report Location** (`docs/reviews/YYYY-MM-DD-<suffix>-review.md` by default).
 
 ## Scope Mode
 
@@ -61,7 +61,7 @@ Before any review, establish context. Perform 3-5 quick actions:
 
 This produces a mental model of what the project does and what patterns may be intentional. Do not write this to the report — it is working context carried into subsequent passes.
 
-After Pass 0, create the report with the header (see Report) and write its relative path to `docs/reviews/.active_report`. Fill in the exact scope numbers (file count, LOC) from file discovery.
+After Pass 0, create the report at the resolved path (see Report Location) with the header (see Report) and write its relative path to `docs/reviews/.active_report`. Fill in the exact scope numbers (file count, LOC) from file discovery.
 
 ## Pass 1 — Correctness (Critical/High)
 
@@ -145,16 +145,28 @@ For **Critical** and **High** findings, append a verification line:
 
 Prefix: `C-` (Critical), `H-` (High), `M-` (Medium), `L-` (Low). Number sequentially within each severity.
 
+## Report Location
+
+Resolve the output path before Pass 0:
+
+1. **The task names a report path** — write there, **verbatim**. No suffix derivation, no `-2`/`-3` collision counter: the caller owns the name.
+2. **The task names a directory** — write `YYYY-MM-DD-<suffix>-review.md` inside it, suffix per the table under Report.
+3. **Neither** — default to `docs/reviews/YYYY-MM-DD-<suffix>-review.md`.
+
+A task-named path is used exactly as given. The caller tracks pass numbers, so a second review of the same pass overwrites rather than renumbers.
+
+In every case, write the resolved relative path to `docs/reviews/.active_report` after Pass 0 and clear it on completion. The pointer's location is fixed; its *content* is the report path, so the PreCompact hook follows the report wherever it lives.
+
 ## Report
 
-`docs/reviews/YYYY-MM-DD-<suffix>-review.md`, where the suffix is:
+The path comes from **Report Location**. Under the default location it is `docs/reviews/YYYY-MM-DD-<suffix>-review.md`, where the suffix is:
 
 - Project: `code` (e.g., `2026-10-25-code-review.md`)
 - File: the file name (e.g., `2026-10-25-parser.rs-review.md`)
 - Commit: the short SHA (e.g., `2026-10-25-a1b2c3d-review.md`)
 - Staged: `staged` (e.g., `2026-10-25-staged-review.md`)
 
-If a report with the same name already exists that day, append a counter: `-2`, `-3`, …
+Under the default location only: if a report with the same name already exists that day, append a counter: `-2`, `-3`, …
 
 The report is built incrementally: the header is written at creation (after Pass 0), findings are appended as they are generated, and the report is finalized on completion. The final report contains:
 
@@ -174,5 +186,5 @@ On completion, append the summary table, the compliance table, and (if Pass 3 ra
 ## Respondami notes
 
 - The `PreCompact` hook re-emits the in-progress report (marker-wrapped) into the compaction summary, so a long review that triggers compaction resumes with the full findings context instead of re-reviewing covered files.
-- `docs/reviews/.active_report` pins the active report's relative path; the hook no-ops when the state file is missing (e.g., after completion) or when the path doesn't resolve.
+- `docs/reviews/.active_report` pins the active report's relative path; the hook no-ops when the state file is missing (e.g., after completion) or when the path doesn't resolve. The pointer stays at this fixed path in both modes — it may point into the active plan directory.
 - The language-specific guideline skills are user-provided (not embedded). This skill instructs the model to activate whatever guideline skills are available for the detected languages.

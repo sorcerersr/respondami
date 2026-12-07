@@ -59,6 +59,47 @@ fn research_prompt_covers_design_sources() {
 }
 
 #[test]
+fn review_prompt_defers_report_path_to_task() {
+    let review = find_subagent("review").unwrap();
+    let prompt = review.system_prompt.to_lowercase();
+    // The report path comes from the task, not a hardcoded directory: the
+    // Review Gate names it so reports can live with their plan.
+    assert!(
+        prompt.contains("the report file the task names"),
+        "must defer the report path to the task"
+    );
+    assert!(
+        !prompt.contains("only to the report file in `docs/reviews/`"),
+        "must not restrict writes to docs/reviews/ only"
+    );
+    // The pointer write must stay permitted: the review skill writes and clears
+    // `docs/reviews/.active_report` in every mode, and a prompt that forbids it
+    // would silently cost the PreCompact re-emission.
+    assert!(
+        prompt.contains(".active_report"),
+        "must permit the .active_report pointer write the skill requires"
+    );
+    // The default is still stated, so a task that names no path is well-defined.
+    assert!(prompt.contains("docs/reviews/"), "must state the default location");
+    assert!(
+        prompt.contains("never modify source"),
+        "must keep the read-only-source rule"
+    );
+
+    // The `agent` tool definition points the caller at the same convention.
+    let (_, description, _) = AgentTool.definition();
+    let description = description.to_lowercase();
+    assert!(
+        description.contains("the path the task names"),
+        "tool description must defer the path to the task: {description}"
+    );
+    assert!(
+        description.contains("docs/reviews/"),
+        "tool description must state the default location: {description}"
+    );
+}
+
+#[test]
 fn depth_limit_agent_absent_from_all_toolsets() {
     // A subagent structurally cannot spawn a subagent.
     for s in BUILT_IN_SUBAGENTS {

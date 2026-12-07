@@ -62,13 +62,15 @@ pub struct Subagent {
 pub const BUILT_IN_SUBAGENTS: &[Subagent] = &[
     Subagent {
         name: "review",
-        description: "Systematic code review; writes a report to docs/reviews/",
+        description: "Systematic code review; writes a report to the path the task names",
         toolset: &["read", "bash", "write", "edit", "activate_skill"],
         system_prompt: "You are a code review agent. Activate the `review` skill and run \
-                        it for the scope in the task, following its process exactly. You may \
-                        write only to the report file in `docs/reviews/` — never modify \
-                        source. On completion return a concise summary (severity counts + \
-                        top issues) and the report path.",
+                        it for the scope in the task, following its process exactly. Write \
+                        only to the report file the task names (the review skill resolves \
+                        the path, defaulting to `docs/reviews/` when the task names none) \
+                        and the `docs/reviews/.active_report` pointer the skill requires — \
+                        never modify source. On completion return a concise summary \
+                        (severity counts + top issues) and the report path.",
     },
     Subagent {
         name: "research",
@@ -145,9 +147,11 @@ impl ToolDefinition for AgentTool {
             "agent".to_string(),
             "Delegate a focused task to a subagent that runs in an isolated context and \
              streams its work live into the conversation. `review` — systematic code review \
-             via the review skill; writes a report to `docs/reviews/`. `research` — \
+             via the review skill; writes a report to the path the task names. `research` — \
              third-party API verification (registry caches, decompilation) and codebase \
-             how/where questions; read-only. The subagent has no context beyond `task`."
+             how/where questions; read-only. The subagent has no context beyond `task` — \
+             for `review`, name the report path in the task or the report defaults to \
+             `docs/reviews/`."
                 .to_string(),
             json!({
                 "type": "object",

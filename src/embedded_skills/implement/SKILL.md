@@ -173,8 +173,8 @@ Applies to the Review phase of code tasks in a git repo. Non-git repo: mark Revi
    - Run purity check: verify no unrelated files are staged (screenshots, logs, temp files, build artifacts); if found, unstage them (`git restore --staged <file>`) and log warning
    - Log final staged set in `progress.md` under the Review phase entry
    - Mark the Review phase `in_progress`
-2. Call the `agent` tool with `agent: review` and a task of the form "Review the staged changes" (the review skill's staged scope). **Do not include any previous pass's findings in the task** — each pass must be an independent review.
-3. Read the summary table of the report the subagent wrote (its result carries the report path).
+2. Call the `agent` tool with `agent: review` and a task of the form "Review the staged changes. Write the report to `<active plan dir>/review-N.md`" (the review skill's staged scope). `<active plan dir>` is the directory `plan_resolve` returned; N is one more than the highest pass recorded in `progress.md` (1 for the first review). The review skill writes a task-named report path verbatim — omit it and the report lands in `docs/reviews/` instead. **Do not include any previous pass's findings in the task** — each pass must be an independent review.
+3. Read the summary table of the report the subagent wrote (its result carries the report path). Append the pass number and the report path **the subagent returned** — not the one you asked for — to the Review phase entry in `progress.md`, so a fallback to `docs/reviews/` shows up as a wrong path instead of being papered over.
 4. 0 Critical/High/Medium → mark Review `complete`, proceed to Delivery.
 5. ≥1 C/H/M → append a Fix phase after Review: one checkbox per finding, each citing the finding id (C-1, H-2, M-3). Mark it `in_progress`. Completion: every finding fixed and changes re-staged using selective staging logic (stage only files modified during the fix, run completeness and purity checks, auto-fix and log warnings).
 6. Fix phase complete → back to step 2 (a fresh report is written).

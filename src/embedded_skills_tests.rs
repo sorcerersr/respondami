@@ -246,3 +246,115 @@ fn implement_review_gate_delegates_to_agent_tool() {
         "matrix research row must persist the answer to findings.md"
     );
 }
+
+// R-1/R-3/R-4: the Review Gate names a plan-dir report path in the task, derives
+// the pass number from progress.md, and logs the path the subagent returned.
+#[test]
+fn implement_review_gate_names_plan_dir_report() {
+    let implement = embedded_skills()
+        .into_iter()
+        .find(|s| s.name == "implement")
+        .expect("implement skill");
+    let body = implement.body().expect("implement must have a body");
+
+    let gate = body
+        .split("## Review Gate")
+        .nth(1)
+        .and_then(|rest| rest.split("## The 3-Strike Error Protocol").next())
+        .expect("Review Gate section");
+
+    // Step 2: the task carries the report path inside the active plan directory.
+    assert!(
+        gate.contains("<active plan dir>/review-N.md"),
+        "gate must name the per-pass report path in the task"
+    );
+    assert!(
+        gate.contains("plan_resolve"),
+        "gate must resolve the plan directory via plan_resolve"
+    );
+    // The pass number is derived from progress.md, not hardcoded to 1.
+    assert!(
+        gate.contains("highest pass recorded in `progress.md`"),
+        "gate must derive N from the highest pass in progress.md"
+    );
+    // Step 3: the *returned* path is logged, so a fallback is visible.
+    assert!(
+        gate.contains("the subagent returned"),
+        "gate must log the path the subagent returned"
+    );
+    assert!(
+        gate.contains("docs/reviews/"),
+        "gate must state the fallback location when the path is omitted"
+    );
+}
+
+// R-2/R-6: a task-named report path is used verbatim; the docs/reviews/ default,
+// its collision counter, and the .active_report pointer all survive.
+#[test]
+fn review_skill_honors_task_named_report_path() {
+    let review = embedded_skills()
+        .into_iter()
+        .find(|s| s.name == "review")
+        .expect("review skill");
+    let body = review.body().expect("review must have a body");
+
+    let section = body
+        .split("## Report Location")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## Report\n").next())
+        .expect("Report Location section");
+
+    // (a) a task-named path wins, verbatim, with no collision counter.
+    assert!(
+        section.contains("verbatim"),
+        "task-named path must be used verbatim"
+    );
+    assert!(
+        section.contains("collision counter"),
+        "section must waive the collision counter for task-named paths"
+    );
+    // (b) the default location is unchanged.
+    assert!(
+        section.contains("docs/reviews/YYYY-MM-DD-<suffix>-review.md"),
+        "default location must still be docs/reviews/"
+    );
+    // (c) the pointer is written in every mode.
+    assert!(
+        section.contains(".active_report"),
+        "section must still write the .active_report pointer"
+    );
+
+    // The counter is scoped to the default location only.
+    let report = body
+        .split("\n## Report\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## Scope\n").next())
+        .expect("Report section");
+    assert!(
+        report.contains("Under the default location only"),
+        "the -2/-3 counter must apply to the default location only"
+    );
+}
+
+// R-5/R-6: the PreCompact hook arg is unchanged — the pointer stays at its fixed
+// path in both modes, so no frontmatter or hook plumbing moved.
+#[test]
+fn review_skill_precompact_pointer_unchanged() {
+    let review = embedded_skills()
+        .into_iter()
+        .find(|s| s.name == "review")
+        .expect("review skill");
+
+    assert_eq!(review.hooks.len(), 1, "hooks: {:?}", review.hooks);
+    let hook = &review.hooks[0];
+    assert_eq!(hook.event, crate::hooks::HookEvent::PreCompact);
+    assert_eq!(hook.kind, crate::hooks::HookKind::Native);
+    assert_eq!(
+        hook.native_fn,
+        Some(crate::hooks::NativeHookFn::EmitFile)
+    );
+    assert_eq!(
+        hook.native_args,
+        vec!["docs/reviews/.active_report".to_string()]
+    );
+}
