@@ -23,6 +23,7 @@ pub mod provider;
 pub mod session;
 pub mod skills;
 pub mod sse_debug;
+pub mod terminal_guard;
 pub mod tools;
 pub mod tui;
 pub mod turn;
@@ -52,6 +53,8 @@ mod skills_tests;
 #[cfg(test)]
 mod sse_debug_tests;
 #[cfg(test)]
+mod terminal_guard_tests;
+#[cfg(test)]
 mod turn_tests;
 
 use std::path::PathBuf;
@@ -59,12 +62,12 @@ use std::time::Duration;
 
 use crossterm::event::{
     Event, EventStream, KeyEventKind, KeyboardEnhancementFlags, MouseEventKind,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::execute;
-use ratatui::crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
+use ratatui::crossterm::terminal::EnterAlternateScreen;
 use futures_util::StreamExt;
 use tokio::time::sleep;
 
@@ -137,6 +140,10 @@ pub async fn run() -> anyhow::Result<()> {
 
     // Setup terminal — enter raw mode first to disable echo and canonical mode.
     crossterm::terminal::enable_raw_mode()?;
+    // From here on, every exit path — setup failure, main-loop error, panic
+    // unwind, or normal quit — must restore the terminal. The guard's Drop
+    // runs the teardown sequence unconditionally (review finding H-1).
+    let _terminal_guard = terminal_guard::TerminalGuard::new(terminal_guard::production_sink());
     execute!(
         std::io::stdout(),
         EnterAlternateScreen,
@@ -195,7 +202,11 @@ pub async fn run() -> anyhow::Result<()> {
             event_loop::CompactionPollResult::NotFinished
             | event_loop::CompactionPollResult::Idle => {}
             event_loop::CompactionPollResult::TurnLaunched { quit: true } => {
-                shutdown_terminal(endpoint_check).await?;
+                if let Some(handle) = endpoint_check {
+                    handle.await.ok();
+                }
+                tracing::info!("Quitting respondami");
+                drop(_terminal_guard);
                 return Ok(());
             }
             event_loop::CompactionPollResult::TurnLaunched { quit: false } => {}
@@ -290,7 +301,11 @@ pub async fn run() -> anyhow::Result<()> {
                     let was_compacting = app.modal.state == AppState::Compacting;
 
                     if key_handler::handle_key_event(&mut app, &key, &mut terminal).await? {
-                        shutdown_terminal(endpoint_check).await?;
+                        if let Some(handle) = endpoint_check {
+                            handle.await.ok();
+                        }
+                        tracing::info!("Quitting respondami");
+                        drop(_terminal_guard);
                         return Ok(());
                     }
 
@@ -337,33 +352,4 @@ pub async fn run() -> anyhow::Result<()> {
             }
         }
     }
-}
-
-/// Tear down the terminal after a quit request.
-///
-/// Shared by the Ctrl+D path and a quit triggered while a deferred turn
-/// is running. Awaits the endpoint check task (if any) so its result is
-/// logged before shutdown. `llamacpp` has no endpoint check (the model fetch
-/// is the reachability signal), so the handle is `None`.
-///
-/// # Errors
-///
-/// - Terminal restore commands fail if the terminal is already gone.
-async fn shutdown_terminal(
-    endpoint_check: Option<tokio::task::JoinHandle<()>>,
-) -> anyhow::Result<()> {
-    execute!(std::io::stdout(), crate::mouse::DisableMouseScroll)?;
-    execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste)?;
-    execute!(std::io::stdout(), PopKeyboardEnhancementFlags)?;
-    execute!(
-        std::io::stdout(),
-        LeaveAlternateScreen,
-        crossterm::style::ResetColor
-    )?;
-    let _ = crossterm::terminal::disable_raw_mode();
-    if let Some(handle) = endpoint_check {
-        handle.await.ok();
-    }
-    tracing::info!("Quitting respondami");
-    Ok(())
 }
