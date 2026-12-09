@@ -19,7 +19,9 @@ use super::turn::run_turn_with_input;
 /// # Errors
 ///
 /// - Session persistence errors (file I/O).
-/// - Agent streaming errors during compaction.
+/// - Provider build errors (`"model"` and `"compact"` arms).
+/// - Config persistence errors on toggle arms (`"thinking"`, `"tool_output"`,
+///   `"hook_mode"`).
 pub async fn execute_palette_command<B: Backend>(
     app: &mut App,
     cmd_id: &str,
@@ -224,16 +226,20 @@ pub async fn execute_compact(app: &mut App, keep: Option<usize>) -> anyhow::Resu
         return Ok(false);
     }
 
+    // Build the provider BEFORE any state change: a build failure must not
+    // leave a phantom `Compacting` state or a misleading transcript message
+    // (review finding H-2 in the M-20 fix review).
+    let entries = app.session.session_store.entries().to_vec();
+    let live_config = app.config.live_config();
+    let engine = crate::session::CompactionEngine::from_config(&live_config);
+    let provider = crate::agent::build_provider(&live_config)?;
+
     // Close the prompt/palette, show "Compacting..." message, and spawn the
     // strategy's compute task in the background.
     app.modal.state = AppState::Compacting;
     app.add_system_message("Compacting session context...");
     app.chat.auto_scroll = true;
 
-    let entries = app.session.session_store.entries().to_vec();
-    let live_config = app.config.live_config();
-    let engine = crate::session::CompactionEngine::from_config(&live_config);
-    let provider = crate::agent::build_provider(&live_config)?;
     let config = live_config;
     let cwd = app.config.cwd.clone();
     let skills = app.config.skills.clone();

@@ -95,3 +95,54 @@ fn palette_command_reload_hooks_replaces_registry() {
     assert!(msg.contains("Hooks reloaded"));
     assert!(msg.contains("active"));
 }
+
+// --- Regression tests (M-20 fix review, pass 1) ---
+
+/// H-1: the palette Send arm must propagate `execute_palette_command`'s
+/// `Ok(true)` quit signal — selecting `quit` in the palette must exit.
+#[tokio::test]
+async fn palette_quit_command_returns_quit_signal() {
+    let mut app = crate::tui::App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    );
+    let mut terminal = ratatui::Terminal::with_options(
+        ratatui::backend::TestBackend::new(80, 24),
+        ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 80, 24)),
+        },
+    )
+    .expect("test terminal");
+    let quit = crate::commands::execute_palette_command(&mut app, "quit", &mut terminal)
+        .await
+        .expect("quit must not error");
+    assert!(quit, "quit must return Ok(true) so the caller exits");
+}
+
+/// `execute_compact` with no active session returns at the early guard
+/// without any state change — no phantom `Compacting` state, no
+/// "Compacting..." message.
+///
+/// Note: this does NOT exercise the H-2 reordering (`build_provider` before
+/// the state change) — `Provider::from_settings` is infallible for both
+/// variants, so the provider-build failure path is unreachable in
+/// production and the reordering is purely defensive; it is verified by
+/// code read, not by a test that cannot trigger it.
+#[tokio::test]
+async fn compact_without_session_returns_early_without_state_change() {
+    let mut app = crate::tui::App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    );
+    let before = app.modal.state.clone();
+    crate::commands::execute_compact(&mut app, None).await.unwrap();
+    assert_eq!(app.modal.state, before, "no phantom Compacting state on early return");
+    assert!(
+        !app.chat.chat_messages.iter().any(|m| matches!(
+            m,
+            crate::tui::messages::ChatMessage::System(sys)
+                if sys.content.contains("Compacting session context")
+        )),
+        "no misleading Compacting message on early return"
+    );
+}

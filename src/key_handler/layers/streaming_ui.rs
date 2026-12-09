@@ -20,7 +20,8 @@ use crate::tui::{App, AppState};
 ///
 /// # Errors
 ///
-/// - Config persistence fails if the config file is unwritable.
+/// Never: config persistence failures are logged and swallowed (review
+/// finding M-20), so the `Result` is kept only for signature stability.
 pub fn handle_ui_shortcuts(app: &mut App, key: &KeyEvent) -> anyhow::Result<bool> {
     // F1 — open help popup
     if key.code == KeyCode::F(1) {
@@ -35,7 +36,11 @@ pub fn handle_ui_shortcuts(app: &mut App, key: &KeyEvent) -> anyhow::Result<bool
     if is_reasoning_toggle {
         app.config.thinking_display = app.config.thinking_display.toggle();
         app.chat.auto_scroll = true;
-        app.save_config()?;
+        // A persistence failure must not kill the app (review finding M-20):
+        // the in-memory toggle still applies; log and continue.
+        if let Err(e) = app.save_config() {
+            tracing::warn!("Failed to persist thinking display toggle: {e}");
+        }
         return Ok(true);
     }
 
@@ -44,7 +49,9 @@ pub fn handle_ui_shortcuts(app: &mut App, key: &KeyEvent) -> anyhow::Result<bool
         && key.modifiers.contains(KeyModifiers::CONTROL);
     if is_expand_toggle {
         app.toggle_all_tool_output();
-        app.save_config()?;
+        if let Err(e) = app.save_config() {
+            tracing::warn!("Failed to persist tool output toggle: {e}");
+        }
         return Ok(true);
     }
 

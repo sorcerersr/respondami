@@ -898,10 +898,18 @@ pub async fn process_agent_events<B: Backend>(
                                 // Don't set done yet — wait for the agent to finish
                                 // The Done event will be sent when the agent finishes
                             }
-                            _ if crate::key_handler::layers::streaming_ui::handle_ui_shortcuts(
+                            _ if match crate::key_handler::layers::streaming_ui::handle_ui_shortcuts(
                                 app, &key,
-                            )
-                            .unwrap_or(false) =>
+                            ) {
+                                Ok(true) => true,
+                                Ok(false) => false,
+                                // Never swallow silently (review finding M-20):
+                                // log, then let the key fall through.
+                                Err(e) => {
+                                    tracing::warn!("UI shortcut failed: {e}");
+                                    false
+                                }
+                            } =>
                             {
                                 // UI shortcut handled (F1, Ctrl+O, Ctrl+T)
                             }

@@ -87,7 +87,18 @@ impl KeyHandler for CommandPaletteHandler {
                             app.modal.state = AppState::CompactKeepPrompt;
                             return Ok(false);
                         }
-                        return crate::commands::execute_palette_command(app, cmd.id, terminal).await;
+                        // A command failure (e.g. provider config error) must not
+                        // kill the app (review finding M-20): surface it as a
+                        // system message. `Ok(true)` is the quit signal and is
+                        // propagated so `/quit` from the palette still exits.
+                        match crate::commands::execute_palette_command(app, cmd.id, terminal).await {
+                            Ok(quit) => return Ok(quit),
+                            Err(e) => {
+                                app.add_system_message(&format!("⚠ Command failed: {e}"));
+                                app.chat.auto_scroll = true;
+                                return Ok(false);
+                            }
+                        }
                     }
                     return Ok(false);
                 }

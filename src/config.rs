@@ -542,6 +542,11 @@ pub struct Config {
     pub retry: RetryConfig,
     #[serde(default)]
     pub loop_detection: LoopDetectionConfig,
+    /// Test-only seam: when set, [`Self::save`] writes here instead of the
+    /// real config path, letting tests inject persistence failures (M-20
+    /// regression tests). Never populated in production.
+    #[serde(skip)]
+    pub(crate) config_path_override: Option<PathBuf>,
 }
 
 fn default_compaction_enabled() -> bool {
@@ -600,6 +605,7 @@ impl Default for Config {
             rtk: RtkConfig::default(),
             retry: RetryConfig::default(),
             loop_detection: LoopDetectionConfig::default(),
+            config_path_override: None,
         }
     }
 }
@@ -701,7 +707,10 @@ impl Config {
     /// - Serialization fails if the config contains non-serializable values.
     /// - File write fails due to I/O errors.
     pub fn save(&self) -> anyhow::Result<()> {
-        let path = Self::config_path();
+        let path = self
+            .config_path_override
+            .clone()
+            .unwrap_or_else(Self::config_path);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).context("Failed to create config dir")?;
         }
