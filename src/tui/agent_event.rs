@@ -165,6 +165,12 @@ pub enum AbortReason {
     StreamAborted,
     /// An actual error occurred (with message).
     Error(String),
+    /// The stream retry budget was exhausted (with message).
+    ///
+    /// Set only by `handle_retry` on exhaustion, so downstream consumers
+    /// (e.g. the subagent forwarder) can label the failure as transient
+    /// without string-sniffing the message.
+    RetriesExhausted(String),
 }
 
 impl std::fmt::Display for AbortReason {
@@ -173,6 +179,7 @@ impl std::fmt::Display for AbortReason {
             AbortReason::UserCancelled => write!(f, "Operation cancelled by user"),
             AbortReason::StreamAborted => write!(f, "Streaming aborted"),
             AbortReason::Error(msg) => write!(f, "{msg}"),
+            AbortReason::RetriesExhausted(msg) => write!(f, "{msg}"),
         }
     }
 }

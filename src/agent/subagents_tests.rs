@@ -326,6 +326,87 @@ fn provider(scripts: Vec<Vec<ChatChunk>>) -> Provider {
     Provider::from_trait(Box::new(ScriptedProvider::new(scripts)))
 }
 
+/// A provider that fails its first `failures` requests with a retryable HTTP
+/// 400 carrying a transient body, then streams the given script.
+struct FailThenScriptProvider {
+    remaining_failures: Arc<std::sync::atomic::AtomicU32>,
+    scripts: Arc<std::sync::Mutex<Vec<Vec<ChatChunk>>>>,
+}
+
+#[async_trait]
+impl ProviderTrait for FailThenScriptProvider {
+    fn clone_box(&self) -> Box<dyn ProviderTrait> {
+        Box::new(FailThenScriptProvider {
+            // Share the counter: `stream_response_from_messages` clones the
+            // provider per stream attempt, and a copied counter would reset
+            // the failure budget on every retry.
+            remaining_failures: Arc::clone(&self.remaining_failures),
+            scripts: Arc::clone(&self.scripts),
+        })
+    }
+    async fn stream_chat(
+        &self,
+        _req: &ChatRequest,
+        tx: mpsc::Sender<ChatChunk>,
+        _cancel_rx: watch::Receiver<bool>,
+    ) -> Result<(), ProviderError> {
+        let mut n = self.remaining_failures.load(std::sync::atomic::Ordering::SeqCst);
+        loop {
+            if n == 0 {
+                break;
+            }
+            match self.remaining_failures.compare_exchange_weak(
+                n,
+                n - 1,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            ) {
+                Ok(_) => {
+                    return Err(ProviderError::Http {
+                        status: 400,
+                        body: "Resource temporarily unavailable (os error 11)".to_string(),
+                        retry_after: None,
+                    });
+                }
+                Err(current) => n = current,
+            }
+        }
+        let script = {
+            let mut scripts = self.scripts.lock().expect("scripts lock poisoned");
+            if scripts.len() > 1 {
+                scripts.remove(0)
+            } else {
+                scripts.first().cloned().unwrap_or_default()
+            }
+        };
+        for chunk in script {
+            tx.send(chunk)
+                .await
+                .map_err(|_e| ProviderError::IncompleteStream { detail: "channel closed".into() })?;
+        }
+        Ok(())
+    }
+    async fn complete(&self, _req: &ChatRequest) -> Result<CompletionResponse, ProviderError> {
+        Ok(CompletionResponse {
+            content: String::new(),
+            usage: None,
+        })
+    }
+    async fn ping(&self, _model: &str) -> Result<(), ProviderError> {
+        Ok(())
+    }
+    async fn list_models(&self) -> Result<Vec<crate::provider::DiscoveredModel>, ProviderError> {
+        Ok(Vec::new())
+    }
+}
+
+fn fail_then_provider(failures: u32, scripts: Vec<Vec<ChatChunk>>) -> Provider {
+    Provider::from_trait(Box::new(FailThenScriptProvider {
+        remaining_failures: Arc::new(std::sync::atomic::AtomicU32::new(failures)),
+        scripts: Arc::new(std::sync::Mutex::new(scripts)),
+    }))
+}
+
 /// Owned locals that a `ToolCallCtx` borrows; kept alive for the test's
 /// duration by the returned struct.
 struct CtxLocals {
@@ -845,4 +926,127 @@ async fn spawn_cancel_channel_is_independent_of_parent() {
     assert!(!*handle.cancel.borrow());
     let _ = handle.outcome.await;
     handle.task.await.expect("task panicked");
+}
+
+// ---------------------------------------------------------------------------
+// R-2: subagent stream retry (transient 400) and exhaustion note
+// ---------------------------------------------------------------------------
+
+/// Fast retry config: retry enabled with a tiny base delay so the test's
+/// backoff sleeps are negligible.
+fn fast_retry_config(max_retries: u32) -> Config {
+    let mut config = Config::default();
+    config.retry.enabled = true;
+    config.retry.max_retries = max_retries;
+    config.retry.base_delay_ms = 1;
+    config
+}
+
+#[tokio::test]
+async fn subagent_retries_transient_error_in_place() {
+    // The child's first stream fails with a retryable transient 400; the retry
+    // succeeds. The parent's tool result is the success text — no Failed.
+    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+    let config = fast_retry_config(3);
+    let tc = agent_tool_call("research", "run the command");
+    let mut context = Vec::new();
+    let mut digests = Vec::new();
+    let mut locals = ctx_locals();
+    let mut ctx = agent_tool_ctx(&tx, &config, &tc, &mut context, &mut digests, &mut locals);
+
+    let child = fail_then_provider(1, vec![text_chunks("Recovered after retry.")]);
+
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        super::execute_agent_tool_with_provider(&mut ctx, &tc, Some(child)),
+    )
+    .await
+    .expect("execute_agent_tool timed out");
+    assert!(matches!(outcome, super::ToolCallOutcome::Continue));
+
+    let mut saw_retry_start = false;
+    let mut done_result = String::new();
+    loop {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+            .await
+            .expect("timed out")
+            .expect("channel closed");
+        // Child events arrive wrapped in `Subagent { id, inner }`.
+        let inner = match &ev {
+            AgentEvent::Subagent { inner, .. } => inner,
+            other => other,
+        };
+        match inner {
+            AgentEvent::RetryStart { attempt, .. } => {
+                assert_eq!(*attempt, 1);
+                saw_retry_start = true;
+            }
+            AgentEvent::ToolCallDone { result, has_error, .. } => {
+                assert!(!has_error, "transient failure must not surface as an error");
+                done_result = result.clone();
+            }
+            _ => {}
+        }
+        if !done_result.is_empty() {
+            break;
+        }
+    }
+    assert!(saw_retry_start, "the child must have retried the transient 400");
+    assert_eq!(done_result, "Recovered after retry.");
+}
+
+#[tokio::test]
+async fn subagent_failed_after_max_retries() {
+    // The child's stream always fails retryably; after max_retries the outcome
+    // is Failed with the retry-exhausted note in the error string.
+    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+    let config = fast_retry_config(1);
+    let tc = agent_tool_call("research", "run the command");
+    let mut context = Vec::new();
+    let mut digests = Vec::new();
+    let mut locals = ctx_locals();
+    let mut ctx = agent_tool_ctx(&tx, &config, &tc, &mut context, &mut digests, &mut locals);
+
+    let child = fail_then_provider(u32::MAX, vec![text_chunks("never reached")]);
+
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        super::execute_agent_tool_with_provider(&mut ctx, &tc, Some(child)),
+    )
+    .await
+    .expect("execute_agent_tool timed out");
+    assert!(matches!(outcome, super::ToolCallOutcome::Continue));
+
+    let mut done_result = String::new();
+    let mut saw_failed = false;
+    loop {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+            .await
+            .expect("timed out")
+            .expect("channel closed");
+        match &ev {
+            AgentEvent::Subagent { inner, .. } => {
+                if let AgentEvent::Done(Err(_)) = &**inner {
+                    saw_failed = true;
+                }
+            }
+            AgentEvent::ToolCallDone { result, has_error, .. } => {
+                assert!(has_error, "exhausted retries must surface as an error");
+                done_result = result.clone();
+            }
+            _ => {}
+        }
+        if !done_result.is_empty() {
+            break;
+        }
+    }
+    assert!(saw_failed, "child must end with Done(Err) after exhaustion");
+    assert!(
+        done_result.contains("exhausted retries"),
+        "tool result must carry the retry-exhausted note: {done_result}"
+    );
+    assert!(
+        done_result.contains("retries"),
+        "tool result must mention the retry count: {done_result}"
+    );
 }

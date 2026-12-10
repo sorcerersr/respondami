@@ -472,6 +472,60 @@ use super::{Message, ProviderError, ToolDef, ToolCallDelta, accumulate_tool_call
         assert!(!err.is_retryable());
     }
 
+    #[test]
+    fn transient_400_body_is_retryable() {
+        let err = ProviderError::Http {
+            status: 400,
+            body: "Resource temporarily unavailable (os error 11)".to_string(),
+            retry_after: None,
+        };
+        assert!(err.is_retryable());
+    }
+
+    #[test]
+    fn transient_400_body_eagain_is_retryable() {
+        let err = ProviderError::Http {
+            status: 400,
+            body: "EAGAIN: could not allocate slot".to_string(),
+            retry_after: None,
+        };
+        assert!(err.is_retryable());
+    }
+
+    #[test]
+    fn genuine_400_stays_non_retryable() {
+        let err = ProviderError::Http {
+            status: 400,
+            body: r#"{"error":{"message":"invalid request"}}"#.to_string(),
+            retry_after: None,
+        };
+        assert!(!err.is_retryable());
+    }
+
+    #[test]
+    fn transient_body_on_5xx_still_retryable() {
+        // Regression: transient wording on a 5xx must stay retryable (it already
+        // is via the status match — the transient check must not change that).
+        let err = ProviderError::Http {
+            status: 503,
+            body: "Resource temporarily unavailable".to_string(),
+            retry_after: None,
+        };
+        assert!(err.is_retryable());
+    }
+
+    #[test]
+    fn billing_error_with_transient_wording_stays_non_retryable() {
+        // The billing check runs before the transient check, so a body with both
+        // "quota exceeded" and "try again" stays non-retryable — pins the ordering.
+        let err = ProviderError::Http {
+            status: 429,
+            body: "quota exceeded — please try again next month".to_string(),
+            retry_after: None,
+        };
+        assert!(!err.is_retryable());
+    }
+
     // ---------------------------------------------------------------------------
     // parse_tool_call_arguments
     // ---------------------------------------------------------------------------

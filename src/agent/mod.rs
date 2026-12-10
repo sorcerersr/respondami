@@ -37,6 +37,7 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::agent::token_estimation::TokenEstimator;
 use crate::config::Config;
 use crate::history_guard::{HistoryGuard, MessageDigest, message_digest};
 use crate::hooks::HookRegistry;
@@ -439,18 +440,14 @@ async fn run_agent_loop(
                         "Received agent response"
                     );
                     if resp.is_empty() {
-                        // Log context on first empty response (before any retry)
-                        if stream_retry_count == 0 {
-                            log_context_before_retry(&current_context);
-                        }
-                        if !handle_retry(
+                        if !retry_or_exhausted(
                             &tx,
                             &cancel_rx,
                             &mut stream_retry_count,
                             max_stream_retries,
                             base_delay_ms,
                             "Provider returned empty response",
-                            None,
+                            &current_context,
                         )
                         .await
                         {
@@ -465,6 +462,59 @@ async fn run_agent_loop(
                             context_digests.pop();
                         }
                         continue;
+                    }
+                    // Runaway thinking guard: a thinking-only response (no text,
+                    // no tool calls) whose thinking exceeds the budget is a
+                    // degenerate stall — drop it and retry like an empty response.
+                    // `max_thinking_tokens: 0` disables the guard; with retry
+                    // disabled (`max_stream_retries == 0`) the guard is inert so
+                    // a valid reasoning-only response is never turned into a
+                    // hard failure.
+                    if resp.has_thinking()
+                        && !has_tool_calls
+                        && resp.text().trim().is_empty()
+                        && config.retry.max_thinking_tokens > 0
+                        && max_stream_retries > 0
+                    {
+                        let thinking_text = resp.thinking();
+                        let est = TokenEstimator::from_messages(&current_context);
+                        // Char-based estimate: `estimate_tokens` divides byte
+                        // length, which over-counts multi-byte scripts (CJK) ~3x
+                        // and would spuriously drop legitimate thinking. Use the
+                        // calibrated ratio directly — no text copy needed.
+                        let thinking_tokens =
+                            (thinking_text.chars().count() as f64 / est.chars_per_token()).ceil() as u32;
+                        if thinking_tokens > config.retry.max_thinking_tokens {
+                            tracing::warn!(
+                                thinking_tokens = thinking_tokens,
+                                budget = config.retry.max_thinking_tokens,
+                                "Thinking block exceeds budget; dropping and retrying"
+                            );
+                            if !retry_or_exhausted(
+                                &tx,
+                                &cancel_rx,
+                                &mut stream_retry_count,
+                                max_stream_retries,
+                                base_delay_ms,
+                                &format!(
+                                    "Thinking block exceeds budget ({} tokens > {})",
+                                    thinking_tokens, config.retry.max_thinking_tokens
+                                ),
+                                &current_context,
+                            )
+                            .await
+                            {
+                                break AgentResponse {
+                                    content: Vec::new(),
+                                    usage: None,
+                                };
+                            }
+                            // No context pop needed: the streamed response is
+                            // never pushed into `current_context` (pushes happen
+                            // only after tool execution, as assistant+tool pairs),
+                            // so there is nothing to remove before the retry.
+                            continue;
+                        }
                     }
                     // Success after retries
                     if stream_retry_count > 0 {
@@ -1360,7 +1410,7 @@ async fn spawn_and_await_subagent(
         .outcome
         .await
         .unwrap_or(SubagentOutcome::Failed {
-            error: "subagent result was dropped".to_string(),
+            error: "Subagent failed: subagent result was dropped".to_string(),
         });
     // The outcome resolves when the forwarder finishes; the joiner task is
     // then complete (or about to be) — await for clean teardown.
@@ -1387,11 +1437,7 @@ async fn spawn_and_await_subagent(
             false,
             true,
         ),
-        SubagentOutcome::Failed { error } => (
-            format!("Subagent failed: {error}"),
-            true,
-            false,
-        ),
+        SubagentOutcome::Failed { error } => (error, true, false),
     };
 
     // Signal TUI: tool call finished (finalizes the subagent card). `cancelled`
@@ -1901,6 +1947,31 @@ fn truncate_content(content: &str, max_chars: usize) -> String {
     }
 }
 
+/// Retry with first-attempt context logging, for local drop-and-retry triggers
+/// (empty response, runaway-thinking guard).
+///
+/// Returns `true` if the caller should retry (continue the loop).
+/// Returns `false` if retries are exhausted or cancelled (caller should break).
+///
+/// Logs the context before the first retry only, matching the diagnostic
+/// behavior of the retryable-error branch. The context-pop decision (if any)
+/// stays at the call site — the two triggers differ in whether the dropped
+/// response was pushed into context.
+async fn retry_or_exhausted(
+    tx: &mpsc::Sender<AgentEvent>,
+    cancel_rx: &watch::Receiver<bool>,
+    retry_count: &mut u32,
+    max_retries: u32,
+    base_delay_ms: u64,
+    error_msg: &str,
+    context: &[AgentMessage],
+) -> bool {
+    if *retry_count == 0 {
+        log_context_before_retry(context);
+    }
+    handle_retry(tx, cancel_rx, retry_count, max_retries, base_delay_ms, error_msg, None).await
+}
+
 /// Handle a retry attempt with exponential backoff.
 ///
 /// Returns `true` if the caller should retry (continue the loop).
@@ -1933,9 +2004,12 @@ async fn handle_retry(
             })
             .await;
         let _ = tx
-            .send(AgentEvent::Done(Err(AbortReason::Error(format!(
+            .send(AgentEvent::Done(Err(AbortReason::RetriesExhausted(format!(
                 "Provider error after {} retries: {}",
-                *retry_count, error_msg
+                // Retries actually performed: the counter is incremented before
+                // the exhaustion check, so it is one higher than the real count.
+                *retry_count - 1,
+                error_msg
             )))))
             .await;
         return false;

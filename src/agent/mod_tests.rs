@@ -1312,3 +1312,186 @@ async fn subagent_small_context_threshold_does_not_fail() {
     );
     assert!(saw_done_ok, "the child must continue to Done(Ok)");
 }
+
+// ---------------------------------------------------------------------------
+// R-3: runaway thinking guard
+// ---------------------------------------------------------------------------
+
+/// A thinking-only response: `ThinkingStart`, reasoning deltas, `ThinkingEnd`.
+fn thinking_chunks(text: &str) -> Vec<crate::provider::ChatChunk> {
+    let mut chunks = vec![crate::provider::ChatChunk::Thinking(true)];
+    // Chunk the text so the streaming accumulator appends across deltas.
+    for piece in text.as_bytes().chunks(4096) {
+        chunks.push(crate::provider::ChatChunk::Reasoning(
+            String::from_utf8_lossy(piece).to_string(),
+        ));
+    }
+    chunks.push(crate::provider::ChatChunk::Thinking(false));
+    chunks
+}
+
+/// Run one agent turn with the given provider/config and collect events until
+/// `Done`. Returns the events seen.
+async fn run_turn_collecting(
+    provider: crate::provider::Provider,
+    config: crate::config::Config,
+) -> Vec<AgentEvent> {
+    use crate::tools::rtk::RtkState;
+    use crate::tools::ToolRegistry;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::{mpsc, watch};
+
+    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+    let tool_registry = ToolRegistry::new();
+    let hook_registry = crate::hooks::HookRegistry::new();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let _ = cancel_tx;
+    let history_guard = Arc::new(Mutex::new(crate::history_guard::HistoryGuard::new()));
+
+    let context = vec![
+        AgentMessage::system("You are a test agent.".to_string()),
+        AgentMessage::user("Do the thing.".to_string()),
+    ];
+
+    super::run_agent_with_snapshot_with_provider(
+        provider,
+        context,
+        "Do the thing.".to_string(),
+        config,
+        PathBuf::from("."),
+        tool_registry,
+        hook_registry,
+        Vec::new(),
+        tx,
+        cancel_rx,
+        RtkState { path: None, version_ok: false },
+        history_guard,
+        Some(10),
+        None,
+    )
+    .await;
+
+    let mut events = Vec::new();
+    while let Ok(Some(ev)) = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv()).await {
+        let done = matches!(ev, AgentEvent::Done(_));
+        events.push(ev);
+        if done {
+            break;
+        }
+    }
+    events
+}
+
+fn fast_retry_config() -> crate::config::Config {
+    let mut config = crate::config::Config::default();
+    config.retry.base_delay_ms = 1;
+    config
+}
+
+#[tokio::test]
+async fn thinking_over_budget_is_dropped_and_retried() {
+    // resp1: thinking-only, ~130k chars ≈ 32.5k tokens > 30k budget → dropped.
+    // resp2: normal text answer → turn completes.
+    let provider = scripted_provider(vec![
+        thinking_chunks(&"x".repeat(130_000)),
+        vec![crate::provider::ChatChunk::Content("Finally.".to_string())],
+    ]);
+    let events = run_turn_collecting(provider, fast_retry_config()).await;
+
+    let retries: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::RetryStart { .. }))
+        .collect();
+    assert_eq!(retries.len(), 1, "over-budget thinking must trigger exactly one retry");
+    if let Some(AgentEvent::RetryStart { error, .. }) = retries.first() {
+        assert!(
+            error.contains("Thinking block exceeds budget"),
+            "retry message must name the guard: {error}"
+        );
+    }
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Done(Ok(())))),
+        "the turn must complete after the retry"
+    );
+    // The dropped response must not be in the saved transcript.
+    for ev in &events {
+        if let AgentEvent::SaveAssistantMessage { content, .. } = ev {
+            assert!(
+                !content.iter().any(|b| matches!(b, ContentBlock::Thinking { .. })),
+                "the over-budget thinking response must not be saved"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn thinking_under_budget_is_valid() {
+    // A thinking-only response under budget is accepted — no retry.
+    let provider = scripted_provider(vec![
+        vec![
+            crate::provider::ChatChunk::Thinking(true),
+            crate::provider::ChatChunk::Reasoning("hmm".to_string()),
+            crate::provider::ChatChunk::Thinking(false),
+            crate::provider::ChatChunk::Content("Done thinking.".to_string()),
+        ],
+    ]);
+    let events = run_turn_collecting(provider, fast_retry_config()).await;
+
+    assert!(
+        !events.iter().any(|e| matches!(e, AgentEvent::RetryStart { .. })),
+        "under-budget thinking must not retry"
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Done(Ok(())))),
+        "the turn must complete"
+    );
+}
+
+#[tokio::test]
+async fn thinking_with_tool_calls_ignores_budget() {
+    // Over-budget thinking + a tool call → the guard must not trip.
+    let provider = scripted_provider(vec![
+        vec![
+            crate::provider::ChatChunk::Thinking(true),
+            crate::provider::ChatChunk::Reasoning("x".repeat(130_000)),
+            crate::provider::ChatChunk::Thinking(false),
+            sc_tool_call("tc-1", "bash", r#"{"command":"echo hi"}"#),
+        ],
+        vec![crate::provider::ChatChunk::Content("Done.".to_string())],
+    ]);
+    let events = run_turn_collecting(provider, fast_retry_config()).await;
+
+    assert!(
+        !events.iter().any(|e| matches!(e, AgentEvent::RetryStart { .. })),
+        "thinking with tool calls must never trip the guard"
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Done(Ok(())))),
+        "the turn must complete"
+    );
+}
+
+#[tokio::test]
+async fn max_thinking_tokens_zero_disables_guard() {
+    // Over-budget thinking is accepted when the guard is disabled (0).
+    let mut config = fast_retry_config();
+    config.retry.max_thinking_tokens = 0;
+    let provider = scripted_provider(vec![
+        vec![
+            crate::provider::ChatChunk::Thinking(true),
+            crate::provider::ChatChunk::Reasoning("x".repeat(130_000)),
+            crate::provider::ChatChunk::Thinking(false),
+            crate::provider::ChatChunk::Content("Accepted.".to_string()),
+        ],
+    ]);
+    let events = run_turn_collecting(provider, config).await;
+
+    assert!(
+        !events.iter().any(|e| matches!(e, AgentEvent::RetryStart { .. })),
+        "max_thinking_tokens: 0 must disable the guard"
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Done(Ok(())))),
+        "the turn must complete"
+    );
+}

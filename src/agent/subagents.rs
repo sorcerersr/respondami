@@ -270,8 +270,15 @@ pub fn spawn_subagent(
                         step_limited,
                     },
                     Err(AbortReason::UserCancelled) => SubagentOutcome::Cancelled,
+                    // `RetriesExhausted` is set only by `handle_retry` on
+                    // exhaustion — label it structurally so the parent model can
+                    // distinguish a transient failure (worth re-invoking) from a
+                    // genuine one, without string-sniffing the message.
+                    Err(AbortReason::RetriesExhausted(msg)) => SubagentOutcome::Failed {
+                        error: format!("Subagent failed after exhausted retries: {msg}"),
+                    },
                     Err(e) => SubagentOutcome::Failed {
-                        error: e.to_string(),
+                        error: format!("Subagent failed: {e}"),
                     },
                 });
             }
@@ -284,7 +291,7 @@ pub fn spawn_subagent(
             }
         }
         let _ = outcome_tx.send(outcome.unwrap_or(SubagentOutcome::Failed {
-            error: "subagent exited without a result".to_string(),
+            error: "Subagent failed: subagent exited without a result".to_string(),
         }));
     });
 

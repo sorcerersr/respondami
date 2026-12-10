@@ -426,6 +426,13 @@ pub struct RetryConfig {
     pub max_retries: u32,
     #[serde(default = "default_retry_base_delay_ms")]
     pub base_delay_ms: u64,
+    /// Token budget for a single thinking block in a thinking-only response.
+    ///
+    /// A response with no text and no tool calls whose thinking exceeds this
+    /// budget is treated like an empty response: dropped from context and
+    /// retried. `0` disables the guard.
+    #[serde(default = "default_retry_max_thinking_tokens")]
+    pub max_thinking_tokens: u32,
 }
 
 fn default_retry_enabled() -> bool {
@@ -440,12 +447,20 @@ fn default_retry_base_delay_ms() -> u64 {
     2000
 }
 
+fn default_retry_max_thinking_tokens() -> u32 {
+    // 30k tokens: far above any legitimate single thinking block observed in
+    // practice, low enough to catch the runaway-stall failure mode (a model
+    // emitting tens of thousands of thinking tokens with no output).
+    30_000
+}
+
 impl Default for RetryConfig {
     fn default() -> Self {
         Self {
             enabled: default_retry_enabled(),
             max_retries: default_retry_max_retries(),
             base_delay_ms: default_retry_base_delay_ms(),
+            max_thinking_tokens: default_retry_max_thinking_tokens(),
         }
     }
 }

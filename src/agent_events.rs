@@ -828,7 +828,9 @@ pub async fn process_agent_events<B: Backend>(
                 app.maybe_auto_scroll();
                 done = true;
             }
-            Ok(Some(AgentEvent::Done(Err(AbortReason::Error(e))))) => {
+            Ok(Some(AgentEvent::Done(Err(
+                AbortReason::Error(e) | AbortReason::RetriesExhausted(e),
+            )))) => {
                 // Real error — drain remaining events (including Usage).
                 // Done may arrive while tokens are still buffered.
                 app.drain_pending_events(&mut rx);

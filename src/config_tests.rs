@@ -662,3 +662,24 @@ fn invalid_mode_rejects_config() {
     let result: Result<crate::config::Config, _> = serde_json::from_str(json);
     assert!(result.is_err(), "invalid mode should reject the config");
 }
+
+#[test]
+fn config_default_max_thinking_tokens_is_30000() {
+    assert_eq!(crate::config::RetryConfig::default().max_thinking_tokens, 30_000);
+}
+
+#[test]
+fn retry_config_deserializes_without_max_thinking_tokens() {
+    // Existing config files lack the field — serde default must keep 30_000.
+    let json = r#"{"enabled": true, "max_retries": 5, "base_delay_ms": 1000}"#;
+    let config: crate::config::RetryConfig = serde_json::from_str(json).unwrap();
+    assert_eq!(config.max_thinking_tokens, 30_000);
+    assert_eq!(config.max_retries, 5);
+}
+
+#[test]
+fn retry_config_deserializes_max_thinking_tokens_zero() {
+    let json = r#"{"max_thinking_tokens": 0}"#;
+    let config: crate::config::RetryConfig = serde_json::from_str(json).unwrap();
+    assert_eq!(config.max_thinking_tokens, 0);
+}

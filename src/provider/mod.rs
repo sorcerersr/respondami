@@ -585,11 +585,30 @@ impl ProviderError {
                 if is_context_overflow(*status, body) {
                     return false;
                 }
+                // Transient 4xx: the server reported a temporary condition inside
+                // a 400-class response (e.g. llama.cpp "Resource temporarily
+                // unavailable"). Only 400/425 need the body check — 408/409/429
+                // are retryable unconditionally below.
+                if matches!(*status, 400 | 425) && Self::is_transient_body(&body_lower) {
+                    return true;
+                }
                 // Rate limits and server errors are retryable
                 // 429 (rate limit), 5xx (server errors), 408/409 (timeout/conflict)
                 matches!(*status, 408 | 409 | 429 | 500..=599)
             }
         }
+    }
+
+    /// Check if error body text indicates a transient condition (retryable).
+    ///
+    /// Narrow patterns only: a genuine 400 ("invalid request") matches none of
+    /// these and stays non-retryable. The 3-strike retry cap bounds the damage
+    /// if a provider embeds transient wording in a permanent error.
+    fn is_transient_body(body_lower: &str) -> bool {
+        // "temporarily unavailable" subsumes "resource temporarily unavailable".
+        body_lower.contains("temporarily unavailable")
+            || body_lower.contains("os error 11")
+            || body_lower.contains("eagain")
     }
 
     /// Check if error body text indicates a billing/quota limit (non-retryable).

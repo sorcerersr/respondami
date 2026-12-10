@@ -133,6 +133,7 @@ Controls automatic retry on transient provider errors (empty responses, network 
 | `enabled` | boolean | `true` | Whether automatic retry is enabled. |
 | `max_retries` | integer | `3` | Maximum number of retry attempts before giving up. |
 | `base_delay_ms` | integer | `2000` | Base delay between retries in milliseconds. Uses exponential backoff (delay doubles each attempt). |
+| `max_thinking_tokens` | integer | `30000` | Token budget for a thinking-only response (no text, no tool calls). If the model's thinking exceeds this estimate, the response is dropped and retried like an empty response. Set to `0` to disable the guard. |
 
 ## Loop Detection
 
