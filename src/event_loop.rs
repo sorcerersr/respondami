@@ -136,6 +136,11 @@ pub async fn handle_compaction_result(
             ) {
                 Ok((tb, ta, mr)) => {
                     app.add_compaction_message(tb.saturating_sub(ta), mr);
+                    // Snapshot the live counters at the compaction boundary so
+                    // resume restores them exactly even if the tail is later
+                    // cut (the snapshot sits at the file's tail and survives
+                    // the next compaction's rewrite).
+                    app.session.session_store.append_usage_snapshot(crate::agent_events::usage_snapshot(&app.session));
                     // Fire the PostCompact hooks (side-effect-only). The trigger
                     // is carried on the App by the compaction launcher. A blocked
                     // PostCompact (exit 2) cannot undo the compaction, so it is

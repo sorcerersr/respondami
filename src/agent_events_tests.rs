@@ -569,9 +569,9 @@ async fn subagent_compaction() {
         30000,
     );
 
-    // The tagged group was compacted: a Compaction entry replaced the cut
-    // entries, and the group's messages are fewer than before (4 → 1 summary
-    // + kept tail, with usage cleared on the kept tail).
+    // The tagged group keeps its full history (R-11): a Compaction entry is
+    // appended after the pre-cut entries, and no transcript message is
+    // removed or rewritten.
     let entries = app.session.session_store.entries();
     let subagent_compactions = entries
         .iter()
@@ -585,7 +585,7 @@ async fn subagent_compaction() {
         .iter()
         .filter(|e| matches!(e, crate::session::SessionEntry::Message { .. }))
         .count();
-    assert!(subagent_msgs < 4, "the cut must remove transcript messages: {subagent_msgs}");
+    assert_eq!(subagent_msgs, 4, "the full transcript must be preserved: {subagent_msgs}");
 
     // The active subagent survives (the child continues its run; the parent's
     // `agent` tool keeps blocking on its oneshot) and a system message was

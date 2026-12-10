@@ -7,7 +7,7 @@ use super::{
 };
     use crate::agent::canonical_args;
     use crate::agent::token_estimation::{estimate_tokens_from_messages, TokenEstimator};
-    use crate::session::{ContentBlock, ToolCall, Usage};
+    use crate::session::{ContentBlock, DisplayKind, ToolCall, Usage, UsageSnapshot};
     use std::fs;
     use std::path::PathBuf;
 
@@ -1211,7 +1211,7 @@ use super::{
     }
 
     #[test]
-    fn apply_subagent_compaction_replaces_block_only() {
+    fn apply_subagent_compaction_preserves_full_history() {
         let (_, mut manager) = store_with_main_and_subagent();
         let main_before: Vec<String> = manager
             .entries()
@@ -1225,7 +1225,7 @@ use super::{
             .unwrap();
         assert_eq!(tokens_before, 5000);
         assert!(tokens_after <= 5000);
-        assert_eq!(removed, 1); // 2-entry group, cut at 1 → 1 kept + 1 compaction entry
+        assert_eq!(removed, 0); // R-11: nothing is removed
 
         let entries = manager.entries();
         // Main entries untouched (same ids, same order).
@@ -1236,18 +1236,19 @@ use super::{
             .collect();
         assert_eq!(main_before, main_after);
 
-        // Subagent block = compaction entry + kept tail.
+        // Subagent block = full pre-cut history + compaction entry + kept tail.
         let sub: Vec<&SessionEntry> = entries.iter().filter(|e| e.subagent_id() == Some("call-1")).collect();
-        assert_eq!(sub.len(), 2);
-        assert!(matches!(sub[0], SessionEntry::Compaction { .. }));
-        assert!(matches!(sub[1], SessionEntry::Message { .. }));
+        assert_eq!(sub.len(), 3); // 2 original entries + 1 compaction entry
+        assert!(matches!(sub[0], SessionEntry::Message { .. })); // pre-cut entry kept
+        assert!(matches!(sub[1], SessionEntry::Compaction { .. }));
+        assert!(matches!(sub[2], SessionEntry::Message { .. })); // kept tail
 
         // Main context unchanged by the subagent compaction.
         assert_eq!(manager.build_context().len(), 2);
     }
 
     #[test]
-    fn apply_subagent_compaction_clears_kept_usage() {
+    fn apply_subagent_compaction_keeps_usage_data() {
         let dir = temp_dir();
         let mut manager = SessionStore::new(&dir);
         manager.create_session("llama3.2".to_string(), 32768, "/".to_string()).unwrap();
@@ -1287,16 +1288,24 @@ use super::{
         manager
             .apply_subagent_compaction("call-1", "s".to_string(), 1, 100)
             .unwrap();
-        let kept = manager
+        // R-11: usage data is preserved on subagent entries (the data is the
+        // point — they're excluded from the main-context compaction guard).
+        let usages: Vec<Option<u32>> = manager
             .entries()
             .iter()
-            .find(|e| matches!(e, SessionEntry::Message { .. }))
-            .unwrap();
-        if let SessionEntry::Message { message: AgentMessage::Assistant { usage, .. }, .. } = kept {
-            assert!(usage.is_none());
-        } else {
-            panic!("expected kept assistant message");
-        }
+            .filter_map(|e| {
+                if let SessionEntry::Message {
+                    message: AgentMessage::Assistant { usage, .. },
+                    ..
+                } = e
+                {
+                    Some(usage.as_ref().map(|u| u.prompt_tokens))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(usages, vec![Some(7), Some(42)]);
     }
     #[test]
     fn apply_subagent_compaction_unknown_id_errors() {
@@ -1305,4 +1314,183 @@ use super::{
             .apply_subagent_compaction("nope", "s".to_string(), 0, 100)
             .unwrap_err();
         assert!(err.to_string().contains("nope"));
+    }
+
+    // ---------------------------------------------------------------------------
+    // Usage snapshot persistence (AC-4/5/6)
+    // ---------------------------------------------------------------------------
+
+    /// AC-4: a snapshot appended before compaction survives `apply_compaction`
+    /// (Custom entries are kept) and `latest_usage_snapshot` returns the
+    /// pre-close counter values.
+    #[test]
+    fn usage_snapshot_survives_compaction_and_restores_counters() {
+        let dir = temp_dir();
+        let mut manager = SessionStore::new(&dir);
+        manager.create_session("llama3.2".to_string(), 32768, "/".to_string()).unwrap();
+        manager.append_message(None, AgentMessage::user("q".to_string())).unwrap();
+        manager
+            .append_message(
+                None,
+                AgentMessage::assistant(
+                    "a".to_string(),
+                    String::new(),
+                    Vec::new(),
+                    Some(Usage {
+                        prompt_tokens: 900,
+                        completion_tokens: 10,
+                        total_tokens: 910,
+                    }),
+                ),
+            )
+            .unwrap();
+
+        // The turn-end snapshot (what the Done handler writes).
+        manager.append_usage_snapshot(UsageSnapshot {
+            cumulative_input: 900,
+            cumulative_output: 10,
+            current_input: 900,
+            current_output: 10,
+        });
+
+        // Compaction rewrites the file but must keep the snapshot.
+        manager.apply_compaction("summary".to_string(), 0, 5000).unwrap();
+
+        let snapshot = manager.latest_usage_snapshot().expect("snapshot must survive compaction");
+        assert_eq!(snapshot.cumulative_input, 900);
+        assert_eq!(snapshot.cumulative_output, 10);
+        assert_eq!(snapshot.current_input, 900);
+        assert_eq!(snapshot.current_output, 10);
+    }
+
+    /// AC-5: with no snapshot present (loop-cut scenario), the fallback
+    /// recompute still yields a non-zero counter.
+    #[test]
+    fn fallback_recompute_nonzero_without_snapshot() {
+        let dir = temp_dir();
+        let mut manager = SessionStore::new(&dir);
+        manager.create_session("llama3.2".to_string(), 32768, "/".to_string()).unwrap();
+        manager.append_message(None, AgentMessage::user("q".to_string())).unwrap();
+        manager
+            .append_message(
+                None,
+                AgentMessage::assistant(
+                    "a".to_string(),
+                    String::new(),
+                    Vec::new(),
+                    Some(Usage {
+                        prompt_tokens: 700,
+                        completion_tokens: 5,
+                        total_tokens: 705,
+                    }),
+                ),
+            )
+            .unwrap();
+
+        assert!(manager.latest_usage_snapshot().is_none());
+        let (input, output) = manager.cumulative_usage();
+        assert_eq!(input, 700);
+        assert_eq!(output, 5);
+    }
+
+    /// AC-6: the snapshot's `current_input` feeds the context-% restore.
+    #[test]
+    fn snapshot_current_input_restores_context_percent() {
+        let dir = temp_dir();
+        let mut manager = SessionStore::new(&dir);
+        manager.create_session("llama3.2".to_string(), 32768, "/".to_string()).unwrap();
+        manager.append_usage_snapshot(UsageSnapshot {
+            cumulative_input: 1200,
+            cumulative_output: 30,
+            current_input: 1200,
+            current_output: 30,
+        });
+
+        let snapshot = manager.latest_usage_snapshot().unwrap();
+        assert_eq!(snapshot.current_input, 1200);
+    }
+
+    // ---------------------------------------------------------------------------
+    // Version gate (AC-11)
+    // ---------------------------------------------------------------------------
+
+    /// AC-11: a version-1 file is rejected by `load_session` with the exact
+    /// message, and still appears in `list_sessions`.
+    #[test]
+    fn version_one_file_rejected_but_listed() {
+        let dir = temp_dir();
+        let mut manager = SessionStore::new(&dir);
+        manager.create_session("llama3.2".to_string(), 32768, "/".to_string()).unwrap();
+        let path = manager
+            .sessions_dir()
+            .join(format!("{}.jsonl", manager.session_id().unwrap()));
+        drop(manager);
+
+        // Rewrite the header as version 1 (the old format).
+        let content = fs::read_to_string(&path).unwrap();
+        let rewritten: String = content
+            .lines()
+            .map(|line| {
+                if let Ok(SessionEntry::Session { .. }) = serde_json::from_str::<SessionEntry>(line)
+                {
+                    line.replace("\"version\":2", "\"version\":1")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&path, rewritten).unwrap();
+
+        let mut reloaded = SessionStore::new(&dir);
+        let err = reloaded.load_session(&path).unwrap_err();
+        assert_eq!(err.to_string(), "session file is an older and no longer supported format");
+        assert!(reloaded.entries().is_empty());
+
+        // The rejected session still shows up in the list.
+        let listed = reloaded.list_sessions().unwrap();
+        assert_eq!(listed.len(), 1, "version-1 file must still be listed");
+    }
+
+    // ---------------------------------------------------------------------------
+    // Display/Custom entries never enter the context (AC-12)
+    // ---------------------------------------------------------------------------
+
+    /// AC-12: `Display` and `Custom` entries are never part of the rebuilt
+    /// context; only real messages are.
+    #[test]
+    fn display_and_custom_entries_never_enter_context() {
+        let dir = temp_dir();
+        let mut manager = SessionStore::new(&dir);
+        manager.create_session("llama3.2".to_string(), 32768, "/".to_string()).unwrap();
+        manager.append_message(None, AgentMessage::user("q".to_string())).unwrap();
+        manager
+            .append_message(None, AgentMessage::assistant("a".to_string(), String::new(), Vec::new(), None))
+            .unwrap();
+        manager
+            .append_display(None, DisplayKind::Hook {
+                event: crate::hooks::HookEvent::PostToolUse,
+                hook_name: "h.sh".to_string(),
+                success: true,
+                stdout: "out".to_string(),
+                stderr: String::new(),
+                tool_name: None,
+            })
+            .unwrap();
+        manager
+            .append_display(None, DisplayKind::SkillActivation {
+                skill_name: "refine".to_string(),
+            })
+            .unwrap();
+        manager.append_usage_snapshot(UsageSnapshot {
+            cumulative_input: 1,
+            cumulative_output: 1,
+            current_input: 1,
+            current_output: 1,
+        });
+
+        let context = manager.build_context();
+        assert_eq!(context.len(), 2, "only the user + assistant messages");
+        assert!(matches!(context[0], AgentMessage::User { .. }));
+        assert!(matches!(context[1], AgentMessage::Assistant { .. }));
     }

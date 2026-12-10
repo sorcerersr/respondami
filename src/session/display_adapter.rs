@@ -4,33 +4,45 @@
 //! Used by `session_select.rs` and any other code that needs to rebuild
 //! the chat display from session data.
 
-use crate::hooks::HookEvent;
-use crate::session::{AgentMessage, SessionEntry};
+use crate::session::{AgentMessage, DisplayKind, SessionEntry};
+use crate::tui::hook_display::HookDisplay;
 use crate::tui::messages::tool_call::{build_tool_call_variant, SubagentStatus, SubagentToolCall};
 use crate::tui::messages::{
-    AssistantMessage, ChatMessage, HookMessage, ToolCallMessage, UserMessage,
+    AssistantMessage, ChatMessage, CompactionMessage, HookMessage, SkillActivationMessage,
+    ToolCallMessage, UserMessage,
 };
 
-/// Frame prefix of a persisted `PostToolUse` hook instruction block, as
-/// written by the pre-simplification framer. Kept only to render *old*
-/// sessions that already have these persisted; new sessions no longer
-/// persist hook instructions as user messages.
-const HOOK_INSTRUCTION_PREFIX: &str = "[Hook instruction — ";
+/// Marker prefix for the step-limit note the child agent loop appends when
+/// its step budget is exhausted. Its presence in a subagent transcript's
+/// final assistant text marks the card as step-limited. Shared with the
+/// emitter in `crate::agent` (L-1) so the two can't drift.
+const STEP_LIMIT_MARKER: &str = crate::agent::STEP_LIMIT_MARKER;
 
 /// Adapter that converts session entries into display-ready chat messages.
 #[derive(Debug)]
 pub struct SessionDisplayAdapter {
     /// Whether tool output is expanded by default.
     tool_output_expanded: bool,
+    /// Hook-box display mode: `Hidden` skips persisted hook boxes on replay
+    /// (L-2: the resumed view must match the live view's setting).
+    hook_display: HookDisplay,
 }
 
 impl SessionDisplayAdapter {
-    /// Create a new adapter.
+    /// Create a new adapter (hook boxes shown — the default mode).
     #[must_use]
     pub fn new(tool_output_expanded: bool) -> Self {
         Self {
             tool_output_expanded,
+            hook_display: HookDisplay::default(),
         }
+    }
+
+    /// Set the hook-box display mode (L-2).
+    #[must_use]
+    pub fn with_hook_display(mut self, hook_display: HookDisplay) -> Self {
+        self.hook_display = hook_display;
+        self
     }
 
     /// Build a list of `ChatMessage` from session entries.
@@ -39,9 +51,26 @@ impl SessionDisplayAdapter {
     /// Skips empty assistant messages.
     /// Subagent entries (tagged with `subagent_id`) are grouped into a single
     /// collapsed `SubagentToolCall` card (the transcript is not shown on
-    /// reload; the card shows the final result and status).
+    /// reload; the card shows the final result and status). The parent
+    /// `agent` Tool entry whose `tool_call_id` matches a subagent block is
+    /// skipped — the subagent card represents it.
     #[must_use]
     pub fn build_messages(&self, entries: &[SessionEntry]) -> Vec<ChatMessage> {
+        // Pre-scan: the set of subagent ids that have a transcript block.
+        // A parent `agent` Tool entry whose id is in this set is skipped (the
+        // subagent card represents it); an `agent` call that never spawned a
+        // child has no tagged entries and still renders as a normal card.
+        let subagent_ids: Vec<String> = entries
+            .iter()
+            .filter_map(|e| {
+                if let SessionEntry::Message { subagent_id: Some(id), .. } = e {
+                    Some(id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+
         let mut messages = Vec::new();
         let mut i = 0;
 
@@ -56,33 +85,60 @@ impl SessionDisplayAdapter {
                 continue;
             }
 
+            // Display-only entries: hook boxes and skill-activation banners.
+            if let SessionEntry::Display { kind, .. } = entry {
+                match kind {
+                    DisplayKind::Hook {
+                        event,
+                        hook_name,
+                        success,
+                        stdout,
+                        stderr,
+                        tool_name,
+                    } => {
+                        // L-2: respect the hook-display setting — a Hidden
+                        // mode skips hook boxes on replay, matching the live
+                        // view.
+                        if self.hook_display != HookDisplay::Hidden {
+                            messages.push(ChatMessage::Hook(HookMessage {
+                                event: *event,
+                                hook_name: hook_name.clone(),
+                                success: *success,
+                                stdout: stdout.clone(),
+                                stderr: stderr.clone(),
+                                tool_name: tool_name.clone(),
+                            }));
+                        }
+                    }
+                    DisplayKind::SkillActivation { skill_name } => {
+                        messages.push(ChatMessage::SkillActivation(SkillActivationMessage {
+                            skill_name: skill_name.clone(),
+                        }));
+                    }
+                }
+                i += 1;
+                continue;
+            }
+
+            // Compaction entries: notification message (main-conversation only;
+            // subagent compactions are part of the collapsed card). The
+            // savings number is the persisted `tokens_saved` (M-1), not the
+            // raw pre-compaction count.
+            if let SessionEntry::Compaction { tokens_saved, messages_removed, subagent_id: None, .. } = entry {
+                messages.push(ChatMessage::Compaction(CompactionMessage {
+                    tokens_saved: *tokens_saved,
+                    message_count: *messages_removed,
+                }));
+                i += 1;
+                continue;
+            }
+
             if let SessionEntry::Message { message, .. } = entry {
                 match message {
                     AgentMessage::User { content, .. } => {
-                        // Reconstruct hook instruction boxes (M3): a user
-                        // message composed of `[Hook instruction — <name>]`
-                        // framed blocks renders as hook boxes, not a user
-                        // bubble. Malformed framing falls through to the
-                        // user bubble (no error path).
-                        match parse_hook_instruction_blocks(content) {
-                            Some(blocks) => {
-                                for (hook_name, body) in blocks {
-                                    messages.push(ChatMessage::Hook(HookMessage {
-                                        event: HookEvent::PostToolUse,
-                                        hook_name,
-                                        success: true,
-                                        stdout: body,
-                                        stderr: String::new(),
-                                        tool_name: None,
-                                    }));
-                                }
-                            }
-                            None => {
-                                messages.push(ChatMessage::User(UserMessage {
-                                    content: content.clone(),
-                                }));
-                            }
-                        }
+                        messages.push(ChatMessage::User(UserMessage {
+                            content: content.clone(),
+                        }));
                     }
                     AgentMessage::Assistant {
                         content: blocks, ..
@@ -117,18 +173,28 @@ impl SessionDisplayAdapter {
                         }
                     }
                     AgentMessage::Tool {
+                        tool_call_id,
                         tool_name,
                         tool_arguments,
                         result,
+                        has_error,
+                        cancelled,
+                        rtk_original,
                         ..
                     } => {
+                        // The subagent card represents this call — skip the
+                        // duplicate generic tool card (R-1).
+                        if tool_name == "agent" && subagent_ids.iter().any(|id| id == tool_call_id) {
+                            i += 1;
+                            continue;
+                        }
                         let variant = build_tool_call_variant(
                             tool_name,
                             result,
-                            false, // tool call results from session are not errors
-                            false, // cancelled flag is not persisted (no JSONL schema change)
+                            *has_error,
+                            *cancelled,
                             Some(tool_arguments.clone()),
-                            None, // no RTK original in session
+                            rtk_original.clone(),
                             self.tool_output_expanded,
                         );
                         messages.push(ChatMessage::ToolCall(ToolCallMessage { variant }));
@@ -148,22 +214,37 @@ impl SessionDisplayAdapter {
     /// Build a collapsed subagent card from a contiguous block of subagent
     /// entries. Returns the card and the index of the first entry after the
     /// block.
+    ///
+    /// The real agent name and task come from the parent `agent` Tool entry's
+    /// `tool_arguments` (matched by `tool_call_id == subagent_id`); the
+    /// terminal status from that entry's persisted `has_error`/`cancelled`
+    /// flags; the step-limit marker from the fixed `[Step limit reached`
+    /// text in the transcript's final assistant message.
     fn build_subagent_card(
         &self,
         entries: &[SessionEntry],
         start: usize,
         subagent_id: &str,
     ) -> (ChatMessage, usize) {
-        // Walk the contiguous block of subagent entries.
+        // Walk the contiguous block of subagent entries. A tagged
+        // `Compaction` entry (R-11 inserts one at the cut point) belongs to
+        // the same block — skip over it instead of stopping, so a compacted
+        // subagent still rebuilds as ONE card.
         let mut end = start;
         while end < entries.len() {
-            if let SessionEntry::Message { subagent_id: sid, .. } = &entries[end]
-                && sid.as_deref() == Some(subagent_id)
-            {
-                end += 1;
-                continue;
+            match &entries[end] {
+                SessionEntry::Message { subagent_id: sid, .. }
+                    if sid.as_deref() == Some(subagent_id) =>
+                {
+                    end += 1;
+                }
+                SessionEntry::Compaction { subagent_id: Some(sid), .. }
+                    if sid == subagent_id =>
+                {
+                    end += 1;
+                }
+                _ => break,
             }
-            break;
         }
 
         // Extract the task (first user message), the final result (last
@@ -171,6 +252,7 @@ impl SessionDisplayAdapter {
         let mut task = String::new();
         let mut result = String::new();
         let mut prompt_tokens: u32 = 0;
+        let mut step_limited = false;
 
         for entry in &entries[start..end] {
             if let SessionEntry::Message { message, .. } = entry {
@@ -188,6 +270,9 @@ impl SessionDisplayAdapter {
                             if let crate::session::ContentBlock::Text { text } = block
                                 && !text.is_empty()
                             {
+                                if text.contains(STEP_LIMIT_MARKER) {
+                                    step_limited = true;
+                                }
                                 result = text.clone();
                             }
                         }
@@ -211,15 +296,28 @@ impl SessionDisplayAdapter {
             })
             .unwrap_or(0);
 
-        // The subagent name is not persisted in the transcript (it is in the
-        // parent's `agent` tool call args, which are in the main context). Use
-        // a generic label for the reloaded card.
+        // The real name, task, and terminal status come from the parent
+        // `agent` Tool entry (its `tool_call_id` equals the subagent id).
+        // A block without a parent entry (app quit mid-run, or a loop cut
+        // removed it) degrades gracefully: generic name, `done` status.
+        let (name, status) = self
+            .parent_agent_entry(entries, subagent_id)
+            .map(|(tool_arguments, has_error, cancelled)| {
+                let name = tool_arguments
+                    .get("agent")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("subagent")
+                    .to_string();
+                (name, SubagentStatus::from_outcome(has_error, cancelled))
+            })
+            .unwrap_or_else(|| ("subagent".to_string(), SubagentStatus::Done));
+
         let card = SubagentToolCall {
             id: subagent_id.to_string(),
-            name: "subagent".to_string(),
+            name,
             task,
-            status: SubagentStatus::Done,
-            step_limited: false,
+            status,
+            step_limited,
             result: if result.trim().is_empty() {
                 None
             } else {
@@ -232,58 +330,33 @@ impl SessionDisplayAdapter {
 
         (ChatMessage::ToolCall(ToolCallMessage { variant: crate::tui::messages::tool_call::ToolCallVariant::Subagent(card) }), end)
     }
-}
 
-/// Parse `[Hook instruction — <name>]` framed blocks out of a user message.
-///
-/// The legacy framer emitted `\n\n[frame]\n<body>` per block; multiple blocks
-/// were concatenated in registry order, so a message may carry several. This
-/// only ever matches *old* sessions (new sessions no longer persist hook
-/// instructions). Returns `Some(blocks)` only when the message is entirely
-/// framed blocks; `None` otherwise (leading text, a frame without a closing
-/// `]` on its header line, or an empty name), in which case the caller
-/// renders a normal user bubble.
-fn parse_hook_instruction_blocks(content: &str) -> Option<Vec<(String, String)>> {
-    let first = content.trim_start_matches('\n');
-    let first = first.strip_prefix(HOOK_INSTRUCTION_PREFIX)?;
-
-    // Find every frame that starts a new block: a frame only counts when
-    // preceded by the `\n\n` separator; an earlier occurrence inside a body
-    // is body text.
-    let mut starts: Vec<usize> = vec![0];
-    let mut from = 0usize;
-    while let Some(rel) = first[from..].find(HOOK_INSTRUCTION_PREFIX) {
-        let pos = from + rel;
-        if pos >= 2 && first[..pos].ends_with("\n\n") {
-            starts.push(pos);
-        }
-        from = pos + HOOK_INSTRUCTION_PREFIX.len();
+    /// Find the parent `agent` Tool entry for a subagent id: the Tool entry
+    /// whose `tool_call_id` matches. Returns its arguments and the persisted
+    /// outcome flags.
+    fn parent_agent_entry(
+        &self,
+        entries: &[SessionEntry],
+        subagent_id: &str,
+    ) -> Option<(serde_json::Value, bool, bool)> {
+        entries.iter().find_map(|entry| {
+            if let SessionEntry::Message {
+                message: AgentMessage::Tool {
+                    tool_call_id,
+                    tool_name,
+                    tool_arguments,
+                    has_error,
+                    cancelled,
+                    ..
+                },
+                ..
+            } = entry
+                && tool_name == "agent"
+                && tool_call_id == subagent_id
+            {
+                return Some((tool_arguments.clone(), *has_error, *cancelled));
+            }
+            None
+        })
     }
-
-    let mut blocks = Vec::new();
-    for (i, &frame_pos) in starts.iter().enumerate() {
-        // Content starts after the frame prefix (the first one was already
-        // stripped); it runs to the next frame's `\n\n` separator (or the
-        // end for the last block).
-        let content_start = if i == 0 {
-            0
-        } else {
-            frame_pos + HOOK_INSTRUCTION_PREFIX.len()
-        };
-        let content_end = match starts.get(i + 1) {
-            Some(&next) => next - 2,
-            None => first.len(),
-        };
-        let chunk = &first[content_start..content_end];
-        let close = chunk.find(']')?;
-        let name = &chunk[..close];
-        if name.is_empty() || name.contains('\n') {
-            return None;
-        }
-        let body = chunk[close + 1..]
-            .strip_prefix('\n')
-            .unwrap_or(&chunk[close + 1..]);
-        blocks.push((name.to_string(), body.to_string()));
-    }
-    Some(blocks)
 }

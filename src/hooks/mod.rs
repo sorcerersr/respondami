@@ -213,6 +213,25 @@ pub(crate) async fn run_tui_hooks(
             compact_messages_removed: compact.map(|c| c.messages_removed),
         };
         let result = execute_hook(hook, &context).await;
+        // Persist unconditionally (L-2): the replay-side `hook_display`
+        // filter decides visibility, so a mode switch between fire and
+        // resume can't lose the box.
+        if app.session.session_store.has_active_session() {
+            let parent_id = app.session.session_store.last_entry_id();
+            if let Err(e) = app.session.session_store.append_display(
+                parent_id,
+                crate::session::DisplayKind::Hook {
+                    event,
+                    hook_name: hook.name.clone(),
+                    success: result.success(),
+                    stdout: result.stdout.clone(),
+                    stderr: result.stderr.clone(),
+                    tool_name: None,
+                },
+            ) {
+                tracing::warn!("Failed to persist TUI hook display entry: {e}");
+            }
+        }
         if app.config.hook_display != HookDisplay::Hidden {
             app.chat
                 .chat_messages

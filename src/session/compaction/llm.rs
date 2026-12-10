@@ -240,7 +240,8 @@ impl LlmCompaction {
                 SessionEntry::ModelChange { .. } => 50,
                 SessionEntry::Session { .. }
                 | SessionEntry::Custom { .. }
-                | SessionEntry::Compaction { .. } => continue,
+                | SessionEntry::Compaction { .. }
+                | SessionEntry::Display { .. } => continue,
             };
 
             accumulated += tokens;
@@ -313,7 +314,8 @@ impl LlmCompaction {
                 }
                 SessionEntry::Session { .. }
                 | SessionEntry::Custom { .. }
-                | SessionEntry::Compaction { .. } => continue,
+                | SessionEntry::Compaction { .. }
+                | SessionEntry::Display { .. } => continue,
             }
         }
 

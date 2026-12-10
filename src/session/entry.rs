@@ -8,6 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::image::ImageContent;
 
+/// The session file format version written by [`SessionEntry::new_session`].
+///
+/// Version 2 adds tool outcome flags (`has_error`/`cancelled`/`rtk_original`),
+/// `Display` entries, and usage snapshots. `load_session` rejects files with
+/// a lower version (they are no longer supported); the session list keeps
+/// showing them.
+pub const SESSION_FORMAT_VERSION: u32 = 2;
+
 /// A session entry stored in JSONL format.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -48,6 +56,16 @@ pub enum SessionEntry {
         summary: String,
         first_kept_entry_id: String,
         tokens_before: u32,
+        /// Number of messages removed by the compaction. Session-schema
+        /// only: defaulted for old files so the reloaded notice can show
+        /// the real count (L-6).
+        #[serde(default)]
+        messages_removed: u32,
+        /// Tokens reclaimed by the compaction (`tokens_before - tokens_after`).
+        /// Session-schema only: the reloaded notice shows the same savings
+        /// number as the live one (M-1). Defaulted for old files.
+        #[serde(default)]
+        tokens_saved: u32,
     },
     #[serde(rename = "model_change")]
     ModelChange {
@@ -62,6 +80,33 @@ pub enum SessionEntry {
         custom_type: String,
         data: serde_json::Value,
     },
+    /// Display-only entry: a hook box or skill-activation banner that
+    /// rendered live. Never enters the LLM context (see
+    /// `build_context_from_entries`).
+    #[serde(rename = "display")]
+    Display {
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        kind: DisplayKind,
+    },
+}
+
+/// The kind of a display-only [`SessionEntry::Display`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DisplayKind {
+    /// A hook execution box (stdout/stderr captured for replay).
+    Hook {
+        event: crate::hooks::HookEvent,
+        hook_name: String,
+        success: bool,
+        stdout: String,
+        stderr: String,
+        tool_name: Option<String>,
+    },
+    /// A skill-activation banner.
+    SkillActivation { skill_name: String },
 }
 
 /// A structured content block within an assistant message.
@@ -106,7 +151,25 @@ pub enum AgentMessage {
         /// wire (`OpenAI` completions can't carry images in tool results).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<ImageContent>,
+        /// Whether the tool call errored. Session-schema only: skipped when
+        /// false so live-context serialization (and `HistoryGuard` digests)
+        /// stay byte-identical.
+        #[serde(default, skip_serializing_if = "is_false")]
+        has_error: bool,
+        /// Whether the tool call was cancelled by the user (Esc). Session-schema
+        /// only; skipped when false (see `has_error`).
+        #[serde(default, skip_serializing_if = "is_false")]
+        cancelled: bool,
+        /// The pre-rewrite command when RTK rewrote a bash command. Persisted
+        /// only when present so the reloaded card shows the original.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rtk_original: Option<String>,
     },
+}
+
+/// `skip_serializing_if` helper for the Tool entry's boolean flags.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// A tool call made by the assistant.
@@ -168,6 +231,18 @@ pub struct TokenRateEntry {
     pub seconds: f64,
 }
 
+/// Cumulative and current token-usage snapshot for status-bar restore.
+///
+/// Saved to session JSONL at turn end and compaction boundaries, so resume
+/// restores the status-bar counters exactly (no recompute needed).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct UsageSnapshot {
+    pub cumulative_input: u32,
+    pub cumulative_output: u32,
+    pub current_input: u32,
+    pub current_output: u32,
+}
+
 impl TokenRateEntry {
     #[must_use]
     pub fn new(tokens: u32, seconds: f64) -> Self {
@@ -180,7 +255,7 @@ impl SessionEntry {
     #[must_use]
     pub fn new_session(id: String, timestamp: String, cwd: String, model: String, context_window: u32) -> Self {
         SessionEntry::Session {
-            version: 1,
+            version: SESSION_FORMAT_VERSION,
             id,
             timestamp,
             cwd,
@@ -227,6 +302,21 @@ impl SessionEntry {
         first_kept_entry_id: String,
         tokens_before: u32,
     ) -> Self {
+        Self::new_compaction_with_count(parent_id, summary, first_kept_entry_id, tokens_before, 0)
+    }
+
+    /// Create a compaction entry with a persisted removed-message count.
+    ///
+    /// The count is persisted so the reloaded notice shows the real number
+    /// (L-6).
+    #[must_use]
+    pub fn new_compaction_with_count(
+        parent_id: Option<String>,
+        summary: String,
+        first_kept_entry_id: String,
+        tokens_before: u32,
+        messages_removed: u32,
+    ) -> Self {
         SessionEntry::Compaction {
             id: uuid::Uuid::new_v4().to_string(),
             parent_id,
@@ -235,6 +325,8 @@ impl SessionEntry {
             summary,
             first_kept_entry_id,
             tokens_before,
+            messages_removed,
+            tokens_saved: 0,
         }
     }
 
@@ -256,6 +348,8 @@ impl SessionEntry {
             summary,
             first_kept_entry_id,
             tokens_before,
+            messages_removed: 0,
+            tokens_saved: 0,
         }
     }
 
@@ -277,6 +371,17 @@ impl SessionEntry {
         SessionEntry::Custom { custom_type, data }
     }
 
+    /// Create a new display-only entry (hook box / skill-activation banner).
+    #[must_use]
+    pub fn new_display(parent_id: Option<String>, kind: DisplayKind) -> Self {
+        SessionEntry::Display {
+            id: uuid::Uuid::new_v4().to_string(),
+            parent_id,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            kind,
+        }
+    }
+
     /// Get the entry ID.
     #[must_use]
     pub fn id(&self) -> String {
@@ -284,7 +389,8 @@ impl SessionEntry {
             SessionEntry::Session { id, .. }
             | SessionEntry::Message { id, .. }
             | SessionEntry::Compaction { id, .. }
-            | SessionEntry::ModelChange { id, .. } => id.clone(),
+            | SessionEntry::ModelChange { id, .. }
+            | SessionEntry::Display { id, .. } => id.clone(),
             SessionEntry::Custom { .. } => String::new(),
         }
     }
@@ -296,7 +402,8 @@ impl SessionEntry {
             SessionEntry::Session { .. } | SessionEntry::Custom { .. } => None,
             SessionEntry::Message { parent_id, .. }
             | SessionEntry::Compaction { parent_id, .. }
-            | SessionEntry::ModelChange { parent_id, .. } => parent_id.clone(),
+            | SessionEntry::ModelChange { parent_id, .. }
+            | SessionEntry::Display { parent_id, .. } => parent_id.clone(),
         }
     }
 
@@ -309,7 +416,10 @@ impl SessionEntry {
             SessionEntry::Message { subagent_id, .. } | SessionEntry::Compaction { subagent_id, .. } => {
                 subagent_id.as_deref()
             }
-            SessionEntry::Session { .. } | SessionEntry::ModelChange { .. } | SessionEntry::Custom { .. } => None,
+            SessionEntry::Session { .. }
+            | SessionEntry::ModelChange { .. }
+            | SessionEntry::Custom { .. }
+            | SessionEntry::Display { .. } => None,
         }
     }
 }
@@ -367,6 +477,37 @@ impl AgentMessage {
             tool_arguments,
             result,
             images,
+            has_error: false,
+            cancelled: false,
+            rtk_original: None,
+        }
+    }
+
+    /// Create a tool result message with the session-only outcome flags
+    /// (error/cancelled/RTK original). Used by the session save path; the
+    /// live context keeps using [`Self::tool`] so its serialization (and
+    /// `HistoryGuard` digests) stay byte-identical.
+    #[must_use]
+    #[expect(clippy::too_many_arguments, reason = "mirrors the Tool variant's full field set")]
+    pub fn tool_with_flags(
+        tool_call_id: String,
+        tool_name: String,
+        tool_arguments: serde_json::Value,
+        result: String,
+        images: Vec<ImageContent>,
+        has_error: bool,
+        cancelled: bool,
+        rtk_original: Option<String>,
+    ) -> Self {
+        AgentMessage::Tool {
+            tool_call_id,
+            tool_name,
+            tool_arguments,
+            result,
+            images,
+            has_error,
+            cancelled,
+            rtk_original,
         }
     }
 

@@ -203,6 +203,7 @@ fn estimate_message_tokens(msg: &AgentMessage, est: &TokenEstimator) -> u32 {
             tool_arguments,
             result,
             images,
+            ..
         } => {
             let mut tokens = est.estimate_tokens("tool")
                 + est.estimate_tokens(tool_call_id)
@@ -252,6 +253,7 @@ fn estimate_message_content_chars(msg: &AgentMessage) -> usize {
             tool_arguments,
             result,
             images,
+            ..
         } => {
             tool_call_id.len()
                 + tool_name.len()

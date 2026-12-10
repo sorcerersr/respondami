@@ -11,13 +11,15 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
 // Data types
 // ---------------------------------------------------------------------------
 
 /// The six hook events.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HookEvent {
     UserPromptSubmit,
     PreToolUse,

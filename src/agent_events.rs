@@ -363,17 +363,23 @@ pub async fn process_agent_events<B: Backend>(
                 tool_args,
                 result,
                 images,
+                has_error,
+                cancelled,
+                rtk_original,
             })) => {
                 if app.session.session_store.has_active_session() {
                     let parent_id = app.session.session_store.last_entry_id();
                     if let Err(e) = app.session.session_store.append_message(
                         parent_id,
-                        crate::session::AgentMessage::tool(
+                        crate::session::AgentMessage::tool_with_flags(
                             tool_call_id,
                             tool_name,
                             tool_args,
                             result,
                             images,
+                            has_error,
+                            cancelled,
+                            rtk_original,
                         ),
                     ) {
                         tracing::error!("Failed to save tool result: {}", e);
@@ -391,16 +397,35 @@ pub async fn process_agent_events<B: Backend>(
                 stderr,
                 tool_name,
             })) => {
+                // Persist first, unconditionally: the replay-side
+                // `hook_display` filter decides visibility, so a mode switch
+                // between fire and resume can't lose the box (L-2).
+                if app.session.session_store.has_active_session() {
+                    let parent_id = app.session.session_store.last_entry_id();
+                    if let Err(e) = app.session.session_store.append_display(
+                        parent_id,
+                        crate::session::DisplayKind::Hook {
+                            event,
+                            hook_name: hook_name.clone(),
+                            success,
+                            stdout: stdout.clone(),
+                            stderr: stderr.clone(),
+                            tool_name: tool_name.clone(),
+                        },
+                    ) {
+                        tracing::warn!("Failed to persist hook display entry: {e}");
+                    }
+                }
                 // Drop hook messages when display mode is Hidden
                 if app.config.hook_display != crate::tui::HookDisplay::Hidden {
                     app.chat.chat_messages.push(crate::tui::ChatMessage::Hook(
                         crate::tui::messages::HookMessage {
                             event,
-                            hook_name,
+                            hook_name: hook_name.clone(),
                             success,
-                            stdout,
-                            stderr,
-                            tool_name,
+                            stdout: stdout.clone(),
+                            stderr: stderr.clone(),
+                            tool_name: tool_name.clone(),
                         },
                     ));
                     app.maybe_auto_scroll();
@@ -449,18 +474,24 @@ pub async fn process_agent_events<B: Backend>(
                         tool_args,
                         result,
                         images,
+                        has_error,
+                        cancelled,
+                        rtk_original,
                     } => {
                         if app.session.session_store.has_active_session() {
                             let parent_id = app.session.session_store.last_entry_id();
                             if let Err(e) = app.session.session_store.append_subagent_message(
                                 &id,
                                 parent_id,
-                                crate::session::AgentMessage::tool(
+                                crate::session::AgentMessage::tool_with_flags(
                                     tool_call_id,
                                     tool_name,
                                     tool_args,
                                     result.clone(),
                                     images,
+                                    has_error,
+                                    cancelled,
+                                    rtk_original,
                                 ),
                             ) {
                                 tracing::error!("Failed to save subagent tool result: {e}");
@@ -722,6 +753,7 @@ pub async fn process_agent_events<B: Backend>(
                 if let Some(snap) = app.agent.tracker.finalize_turn() {
                     app.session.session_store.save_token_rate(snap);
                 }
+                app.session.session_store.append_usage_snapshot(usage_snapshot(&app.session));
 
                 // Text-echo loop check before the Stop hook: a text-only turn
                 // that repeats the same final response is a degenerate loop
@@ -814,6 +846,7 @@ pub async fn process_agent_events<B: Backend>(
                 if let Some(snap) = app.agent.tracker.finalize_turn() {
                     app.session.session_store.save_token_rate(snap);
                 }
+                app.session.session_store.append_usage_snapshot(usage_snapshot(&app.session));
                 app.add_system_message("Cancelled.");
                 app.maybe_auto_scroll();
                 done = true;
@@ -824,6 +857,7 @@ pub async fn process_agent_events<B: Backend>(
                 if let Some(snap) = app.agent.tracker.finalize_turn() {
                     app.session.session_store.save_token_rate(snap);
                 }
+                app.session.session_store.append_usage_snapshot(usage_snapshot(&app.session));
                 app.add_system_message("Cancelled.");
                 app.maybe_auto_scroll();
                 done = true;
@@ -837,6 +871,7 @@ pub async fn process_agent_events<B: Backend>(
                 if let Some(snap) = app.agent.tracker.finalize_turn() {
                     app.session.session_store.save_token_rate(snap);
                 }
+                app.session.session_store.append_usage_snapshot(usage_snapshot(&app.session));
                 app.add_system_message(&format!("Agent error: {e}"));
                 app.maybe_auto_scroll();
                 done = true;
@@ -965,6 +1000,19 @@ pub async fn process_agent_events<B: Backend>(
     drop(sse_guard);
 }
 
+/// Build a [`UsageSnapshot`] from the live session counters.
+///
+/// Captures the exact state the status bar shows, so resume restores it
+/// without a recompute.
+pub(crate) fn usage_snapshot(session: &crate::tui::session_state::SessionState) -> crate::session::UsageSnapshot {
+    crate::session::UsageSnapshot {
+        cumulative_input: session.cumulative_usage.input_tokens,
+        cumulative_output: session.cumulative_usage.output_tokens,
+        current_input: session.current_request_usage.input_tokens,
+        current_output: session.current_request_usage.output_tokens,
+    }
+}
+
 /// Handle a `SkillActivation` event: update the active skills set, register
 /// the skill's frontmatter hooks (idempotent — a re-activation refreshes them
 /// from the skill file; activation-scoped firing), persist the activation to
@@ -984,12 +1032,25 @@ pub(crate) fn handle_skill_activation_event(app: &mut App, skill_name: &str) {
                 skill_name: skill_name.to_string(),
             },
         ));
+    // Persist the banner so it reappears on resume (R-4).
+    if app.session.session_store.has_active_session() {
+        let parent_id = app.session.session_store.last_entry_id();
+        if let Err(e) = app.session.session_store.append_display(
+            parent_id,
+            crate::session::DisplayKind::SkillActivation {
+                skill_name: skill_name.to_string(),
+            },
+        ) {
+            tracing::warn!("Failed to persist skill activation display entry: {e}");
+        }
+    }
     app.maybe_auto_scroll();
 }
 
 /// `Subagent { CompactionApplied }` handler: the child compacted its own
 /// context in place and continues. Mirror the result into the subagent's
-/// grouped entries (a tagged `Compaction` entry replaces the cut entries).
+/// grouped entries (a tagged `Compaction` entry is inserted at the cut
+/// point; the full transcript is preserved — R-11).
 /// A mirror failure is non-catastrophic (the group is display-only); log and
 /// note it. The run is never aborted.
 pub(crate) fn handle_subagent_compaction_applied(

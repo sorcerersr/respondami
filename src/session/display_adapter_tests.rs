@@ -1,11 +1,12 @@
-//! Tests for `SessionDisplayAdapter` — hook instruction box reconstruction (M3)
-//! and the reloaded subagent card (R-9).
+//! Tests for `SessionDisplayAdapter` — display-entry replay (R-4/R-5),
+//! tool outcome flags (R-6/R-7), and the reloaded subagent card (R-1).
 
 use ratatui_md::HeightAware;
 
 use super::SessionEntry;
 use super::display_adapter::SessionDisplayAdapter;
-use crate::session::AgentMessage;
+use crate::hooks::HookEvent;
+use crate::session::{AgentMessage, DisplayKind};
 use crate::tui::messages::tool_call::{SubagentStatus, ToolCallVariant};
 use crate::tui::messages::ChatMessage;
 use crate::tui::theme::Theme;
@@ -17,24 +18,39 @@ fn user_entry(content: &str) -> SessionEntry {
     )
 }
 
-/// The exact frame shape the legacy framer persisted (old sessions only).
-fn framed(name: &str, body: &str) -> String {
-    format!("\n\n[Hook instruction — {name}]\n{body}")
+fn hook_display_entry(event: HookEvent, name: &str, stdout: &str) -> SessionEntry {
+    SessionEntry::new_display(
+        None,
+        DisplayKind::Hook {
+            event,
+            hook_name: name.to_string(),
+            success: true,
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+            tool_name: None,
+        },
+    )
 }
 
+// ---------------------------------------------------------------------------
+// Display entries: hook boxes and skill banners (R-4)
+// ---------------------------------------------------------------------------
+
 #[test]
-fn single_hook_block_renders_as_hook_box() {
+fn hook_display_entry_renders_as_hook_box() {
     let adapter = SessionDisplayAdapter::new(false);
-    let entries = vec![user_entry(&framed(
+    let entries = vec![hook_display_entry(
+        HookEvent::PostToolUse,
         "guard.sh",
         "add your entry to progress.md",
-    ))];
+    )];
 
     let messages = adapter.build_messages(&entries);
 
     assert_eq!(messages.len(), 1);
     match &messages[0] {
         ChatMessage::Hook(hook) => {
+            assert_eq!(hook.event, HookEvent::PostToolUse);
             assert_eq!(hook.hook_name, "guard.sh");
             assert_eq!(hook.stdout, "add your entry to progress.md");
             assert!(hook.success);
@@ -46,19 +62,31 @@ fn single_hook_block_renders_as_hook_box() {
 }
 
 #[test]
-fn multi_hook_blocks_render_in_order() {
+fn display_entries_render_in_file_order() {
     let adapter = SessionDisplayAdapter::new(false);
-    let content = framed("a.sh", "body A") + &framed("b.sh", "body B");
-    let entries = vec![user_entry(&content)];
+    let entries = vec![
+        hook_display_entry(HookEvent::PreToolUse, "a.sh", "body A"),
+        SessionEntry::new_display(
+            None,
+            DisplayKind::SkillActivation {
+                skill_name: "refine".to_string(),
+            },
+        ),
+        hook_display_entry(HookEvent::PostToolUse, "b.sh", "body B"),
+    ];
 
     let messages = adapter.build_messages(&entries);
 
-    assert_eq!(messages.len(), 2, "one hook box per framed block");
+    assert_eq!(messages.len(), 3);
     match &messages[0] {
         ChatMessage::Hook(hook) => assert_eq!(hook.hook_name, "a.sh"),
         other => panic!("expected Hook, got {other:?}"),
     }
     match &messages[1] {
+        ChatMessage::SkillActivation(skill) => assert_eq!(skill.skill_name, "refine"),
+        other => panic!("expected SkillActivation, got {other:?}"),
+    }
+    match &messages[2] {
         ChatMessage::Hook(hook) => {
             assert_eq!(hook.hook_name, "b.sh");
             assert_eq!(hook.stdout, "body B");
@@ -81,39 +109,247 @@ fn plain_user_message_untouched() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Compaction entries (R-5)
+// ---------------------------------------------------------------------------
+
 #[test]
-fn malformed_framing_falls_through_to_user_bubble() {
+fn compaction_entry_renders_as_notification() {
     let adapter = SessionDisplayAdapter::new(false);
+    let mut entry = SessionEntry::new_compaction(
+        None,
+        "summary".to_string(),
+        String::new(),
+        1234,
+    );
+    // The persisted savings (M-1): apply_compaction writes
+    // tokens_before - tokens_after; the adapter replays it verbatim.
+    if let SessionEntry::Compaction { tokens_saved, .. } = &mut entry {
+        *tokens_saved = 1000;
+    }
 
-    // Frame prefix present but no closing `]` on the header line.
-    let no_close = user_entry("\n\n[Hook instruction — guard.sh\nno close bracket");
-    // Frame prefix present with an empty name.
-    let empty_name = user_entry("\n\n[Hook instruction — ]\nbody");
-    // Text before the first frame.
-    let leading_text = user_entry(&format!("hello{}", framed("guard.sh", "body")));
+    let messages = adapter.build_messages(&[entry]);
 
-    for entry in [no_close, empty_name, leading_text] {
-        let messages = adapter.build_messages(&[entry]);
-        assert_eq!(messages.len(), 1);
-        match &messages[0] {
-            ChatMessage::User(_) => {}
-            other => panic!("expected User fallback, got {other:?}"),
+    assert_eq!(messages.len(), 1);
+    match &messages[0] {
+        ChatMessage::Compaction(compaction) => {
+            assert_eq!(compaction.tokens_saved, 1000);
         }
+        other => panic!("expected Compaction message, got {other:?}"),
     }
 }
 
+#[test]
+fn subagent_compaction_entry_is_not_rendered_standalone() {
+    let adapter = SessionDisplayAdapter::new(false);
+    // A subagent compaction belongs to the collapsed card, not the main flow.
+    let entries = vec![
+        SessionEntry::new_subagent_message(
+            "call-1".to_string(),
+            None,
+            AgentMessage::user("subtask".to_string()),
+        ),
+        SessionEntry::new_subagent_compaction(
+            "call-1".to_string(),
+            None,
+            "summary".to_string(),
+            String::new(),
+            500,
+        ),
+    ];
+
+    let messages = adapter.build_messages(&entries);
+
+    assert_eq!(messages.len(), 1, "only the subagent card, no standalone notice");
+    assert!(matches!(messages[0], ChatMessage::ToolCall(_)));
+}
+
 // ---------------------------------------------------------------------------
-// Subagent card rebuild on reload (R-9)
+// Tool outcome flags (R-6/R-7)
 // ---------------------------------------------------------------------------
 
-/// A resumed session rebuilds the subagent card in the finished shape: `Done`
-/// status, the full final message as `result`, and an empty transcript — the
-/// live interleaved stream is not persisted.
+fn tool_entry(
+    tool_name: &str,
+    result: &str,
+    has_error: bool,
+    cancelled: bool,
+    rtk_original: Option<String>,
+) -> SessionEntry {
+    SessionEntry::new_message(
+        None,
+        AgentMessage::tool_with_flags(
+            "call-x".to_string(),
+            tool_name.to_string(),
+            serde_json::json!({"command": "ls"}),
+            result.to_string(),
+            Vec::new(),
+            has_error,
+            cancelled,
+            rtk_original,
+        ),
+    )
+}
+
 #[test]
-fn subagent_entries_rebuild_as_a_finished_card() {
+fn errored_tool_reloads_with_error_marker() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![tool_entry("bash", "boom", true, false, None)];
+
+    let messages = adapter.build_messages(&entries);
+
+    assert_eq!(messages.len(), 1);
+    let ChatMessage::ToolCall(card) = &messages[0] else {
+        panic!("expected a tool call card");
+    };
+    let ToolCallVariant::Bash(bash) = &card.variant else {
+        panic!("expected a bash card");
+    };
+    assert!(bash.has_error);
+    assert!(!bash.cancelled);
+}
+
+#[test]
+fn cancelled_tool_reloads_with_cancelled_marker() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![tool_entry("bash", "partial", false, true, None)];
+
+    let messages = adapter.build_messages(&entries);
+
+    let ChatMessage::ToolCall(card) = &messages[0] else {
+        panic!("expected a tool call card");
+    };
+    let ToolCallVariant::Bash(bash) = &card.variant else {
+        panic!("expected a bash card");
+    };
+    assert!(!bash.has_error);
+    assert!(bash.cancelled);
+}
+
+#[test]
+fn rtk_original_reloads_on_bash_card() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![tool_entry(
+        "bash",
+        "rewritten output",
+        false,
+        false,
+        Some("git status".to_string()),
+    )];
+
+    let messages = adapter.build_messages(&entries);
+
+    let ChatMessage::ToolCall(card) = &messages[0] else {
+        panic!("expected a tool call card");
+    };
+    let ToolCallVariant::Bash(bash) = &card.variant else {
+        panic!("expected a bash card");
+    };
+    assert_eq!(bash.rtk_original.as_deref(), Some("git status"));
+}
+
+// ---------------------------------------------------------------------------
+// Subagent card rebuild on reload (R-1)
+// ---------------------------------------------------------------------------
+
+/// A parent `agent` Tool entry + a tagged subagent block rebuild as ONE card
+/// with the real name, task, and status — and no duplicate generic tool card.
+#[test]
+fn subagent_card_shows_real_name_task_and_status() {
     let adapter = SessionDisplayAdapter::new(false);
     let entries = vec![
-        user_entry("do the research"),
+        SessionEntry::new_message(
+            None,
+            AgentMessage::assistant(
+                String::new(),
+                String::new(),
+                vec![crate::session::ToolCall {
+                    id: "call-1".to_string(),
+                    name: "agent".to_string(),
+                    arguments: serde_json::json!({"agent": "review", "task": "review the diff"}),
+                }],
+                None,
+            ),
+        ),
+        SessionEntry::new_subagent_message(
+            "call-1".to_string(),
+            None,
+            AgentMessage::user("review the diff".to_string()),
+        ),
+        SessionEntry::new_subagent_message(
+            "call-1".to_string(),
+            None,
+            AgentMessage::assistant("the answer".to_string(), String::new(), Vec::new(), None),
+        ),
+        tool_entry_with_id("call-1", "agent", "the answer", false, false),
+    ];
+
+    let messages = adapter.build_messages(&entries);
+    assert_eq!(messages.len(), 1, "one subagent card, no duplicate tool card");
+
+    let ChatMessage::ToolCall(card) = &messages[0] else {
+        panic!("expected a tool call card");
+    };
+    let ToolCallVariant::Subagent(sub) = &card.variant else {
+        panic!("expected a subagent card");
+    };
+
+    assert_eq!(sub.id, "call-1");
+    assert_eq!(sub.name, "review");
+    assert_eq!(sub.status, SubagentStatus::Done);
+    assert_eq!(sub.result.as_deref(), Some("the answer"));
+    assert!(sub.task.contains("review the diff"));
+}
+
+#[test]
+fn cancelled_subagent_reloads_as_cancelled() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![
+        SessionEntry::new_subagent_message(
+            "call-1".to_string(),
+            None,
+            AgentMessage::user("subtask".to_string()),
+        ),
+        tool_entry_with_id("call-1", "agent", "Subagent cancelled by user.", false, true),
+    ];
+
+    let messages = adapter.build_messages(&entries);
+
+    let ChatMessage::ToolCall(card) = &messages[0] else {
+        panic!("expected a tool call card");
+    };
+    let ToolCallVariant::Subagent(sub) = &card.variant else {
+        panic!("expected a subagent card");
+    };
+    assert_eq!(sub.status, SubagentStatus::Cancelled);
+}
+
+#[test]
+fn errored_subagent_reloads_as_error() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![
+        SessionEntry::new_subagent_message(
+            "call-1".to_string(),
+            None,
+            AgentMessage::user("subtask".to_string()),
+        ),
+        tool_entry_with_id("call-1", "agent", "provider exploded", true, false),
+    ];
+
+    let messages = adapter.build_messages(&entries);
+
+    let ChatMessage::ToolCall(card) = &messages[0] else {
+        panic!("expected a tool call card");
+    };
+    let ToolCallVariant::Subagent(sub) = &card.variant else {
+        panic!("expected a subagent card");
+    };
+    assert_eq!(sub.status, SubagentStatus::Error);
+}
+
+#[test]
+fn step_limited_subagent_reloads_with_marker() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![
         SessionEntry::new_subagent_message(
             "call-1".to_string(),
             None,
@@ -122,36 +358,75 @@ fn subagent_entries_rebuild_as_a_finished_card() {
         SessionEntry::new_subagent_message(
             "call-1".to_string(),
             None,
-            AgentMessage::assistant("the answer".to_string(), String::new(), Vec::new(), None),
+            AgentMessage::assistant(
+                "[Step limit reached — the subagent stopped here with a partial answer.]"
+                    .to_string(),
+                String::new(),
+                Vec::new(),
+                None,
+            ),
         ),
-        user_entry("back to the parent"),
     ];
 
     let messages = adapter.build_messages(&entries);
-    assert_eq!(messages.len(), 3, "task, one subagent card, trailing user");
 
-    let ChatMessage::ToolCall(card) = &messages[1] else {
+    let ChatMessage::ToolCall(card) = &messages[0] else {
         panic!("expected a tool call card");
     };
     let ToolCallVariant::Subagent(sub) = &card.variant else {
         panic!("expected a subagent card");
     };
-
-    assert_eq!(sub.id, "call-1");
-    assert_eq!(sub.status, SubagentStatus::Done);
-    assert!(sub.transcript.is_empty(), "the transcript is not persisted");
-    assert_eq!(sub.result.as_deref(), Some("the answer"));
-    assert!(sub.task.contains("subtask"), "the task is the first subagent message");
-
-    // The finished body is the full result, unbounded (R-8): one wrapped line
-    // plus the 2-row header.
-    assert_eq!(card.height(80, &Theme::gh_dark()), 3);
+    assert!(sub.step_limited);
 }
 
-/// A subagent block with no assistant text still builds a card — `result`
-/// stays `None` and the card falls back to `(no output)`.
+/// A subagent block with a tagged `Compaction` entry inserted mid-block
+/// (R-11) still rebuilds as ONE card: the walk skips the compaction entry,
+/// and the card's result is the post-cut final text.
 #[test]
-fn subagent_without_result_rebuilds_with_no_result() {
+fn compacted_subagent_rebuilds_as_single_card() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![
+        SessionEntry::new_subagent_message(
+            "call-1".to_string(),
+            None,
+            AgentMessage::user("subtask".to_string()),
+        ),
+        SessionEntry::new_subagent_message(
+            "call-1".to_string(),
+            None,
+            AgentMessage::assistant("stale pre-cut answer".to_string(), String::new(), Vec::new(), None),
+        ),
+        SessionEntry::new_subagent_compaction(
+            "call-1".to_string(),
+            None,
+            "summary".to_string(),
+            String::new(),
+            500,
+        ),
+        SessionEntry::new_subagent_message(
+            "call-1".to_string(),
+            None,
+            AgentMessage::assistant("the final answer".to_string(), String::new(), Vec::new(), None),
+        ),
+    ];
+
+    let messages = adapter.build_messages(&entries);
+    assert_eq!(messages.len(), 1, "one card, not two");
+
+    let ChatMessage::ToolCall(card) = &messages[0] else {
+        panic!("expected a tool call card");
+    };
+    let ToolCallVariant::Subagent(sub) = &card.variant else {
+        panic!("expected a subagent card");
+    };
+    assert_eq!(sub.id, "call-1");
+    assert_eq!(sub.result.as_deref(), Some("the final answer"));
+}
+
+/// A subagent block with no parent Tool entry (quit mid-run / loop cut)
+/// degrades gracefully: generic name, `done` status, no crash.
+#[test]
+fn subagent_without_parent_entry_degrades_gracefully() {
     let adapter = SessionDisplayAdapter::new(false);
     let entries = vec![SessionEntry::new_subagent_message(
         "call-2".to_string(),
@@ -169,6 +444,72 @@ fn subagent_without_result_rebuilds_with_no_result() {
         panic!("expected a subagent card");
     };
 
+    assert_eq!(sub.name, "subagent");
     assert_eq!(sub.status, SubagentStatus::Done);
     assert_eq!(sub.result, None);
+}
+
+/// An `agent` call that failed before spawning (no tagged entries) still
+/// renders as a normal tool card with its error flag (R-1 exception).
+#[test]
+fn failed_agent_call_without_subagent_block_renders_as_tool_card() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![tool_entry_with_id(
+        "call-9",
+        "agent",
+        "Error: unknown agent 'nope'.",
+        true,
+        false,
+    )];
+
+    let messages = adapter.build_messages(&entries);
+    assert_eq!(messages.len(), 1);
+
+    let ChatMessage::ToolCall(card) = &messages[0] else {
+        panic!("expected a tool call card");
+    };
+    assert!(
+        !matches!(card.variant, ToolCallVariant::Subagent(_)),
+        "must render as a normal tool card, not a subagent card"
+    );
+}
+
+/// The finished body is the full result, unbounded: one wrapped line plus
+/// the 2-row header.
+#[test]
+fn subagent_card_height_is_header_plus_result() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![SessionEntry::new_subagent_message(
+        "call-1".to_string(),
+        None,
+        AgentMessage::assistant("the answer".to_string(), String::new(), Vec::new(), None),
+    )];
+
+    let messages = adapter.build_messages(&entries);
+    let ChatMessage::ToolCall(card) = &messages[0] else {
+        panic!("expected a tool call card");
+    };
+    assert_eq!(card.height(80, &Theme::gh_dark()), 3);
+}
+
+fn tool_entry_with_id(
+    tool_call_id: &str,
+    tool_name: &str,
+    result: &str,
+    has_error: bool,
+    cancelled: bool,
+) -> SessionEntry {
+    SessionEntry::new_message(
+        None,
+        AgentMessage::tool_with_flags(
+            tool_call_id.to_string(),
+            tool_name.to_string(),
+            serde_json::json!({"agent": "review", "task": "review the diff"}),
+            result.to_string(),
+            Vec::new(),
+            has_error,
+            cancelled,
+            None,
+        ),
+    )
 }

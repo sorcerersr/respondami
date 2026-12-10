@@ -78,6 +78,12 @@ pub enum AgentEvent {
         tool_args: serde_json::Value,
         result: String,
         images: Vec<ImageContent>,
+        /// Whether the tool call errored (persisted for reload fidelity).
+        has_error: bool,
+        /// Whether the tool call was cancelled by the user (Esc).
+        cancelled: bool,
+        /// The pre-rewrite command when RTK rewrote a bash command.
+        rtk_original: Option<String>,
     },
     /// Images were stripped from the live context (the model has seen them;
     /// `strip_images_after_view` workaround). Apply the identical transform

@@ -28,6 +28,9 @@ fn make_message_entry(content: &str, role: &str) -> SessionEntry {
             tool_arguments: serde_json::json!({}),
             result: content.to_string(),
             images: Vec::new(),
+            has_error: false,
+            cancelled: false,
+            rtk_original: None,
         },
         _ => panic!("unknown role: {role}"),
     };

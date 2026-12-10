@@ -37,6 +37,11 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
+/// Marker prefix emitted when a subagent exhausts its step budget. The
+/// display adapter keys the reloaded card's step-limited flag on it, so the
+/// emitter and the adapter must stay in sync (L-1).
+pub const STEP_LIMIT_MARKER: &str = "[Step limit reached";
+
 use crate::agent::token_estimation::TokenEstimator;
 use crate::config::Config;
 use crate::history_guard::{HistoryGuard, MessageDigest, message_digest};
@@ -318,8 +323,7 @@ async fn run_agent_loop(
             let _ = tx
                 .send(AgentEvent::SaveAssistantMessage {
                     content: vec![ContentBlock::Text {
-                        text: "[Step limit reached — the subagent stopped here with a partial answer.]"
-                            .to_string(),
+                        text: format!("{STEP_LIMIT_MARKER} — the subagent stopped here with a partial answer.]"),
                     }],
                     usage: None,
                 })
@@ -866,6 +870,9 @@ async fn execute_tool_call(ctx: &mut ToolCallCtx<'_>, tc: &ToolCall) -> ToolCall
                     tool_args: tc.arguments.clone(),
                     result: error_result,
                     images: Vec::new(),
+                    has_error: true,
+                    cancelled: false,
+                    rtk_original: None,
                 })
                 .await;
             return ToolCallOutcome::Continue;
@@ -929,6 +936,9 @@ async fn execute_tool_call(ctx: &mut ToolCallCtx<'_>, tc: &ToolCall) -> ToolCall
                 tool_args: tc.arguments.clone(),
                 result,
                 images: Vec::new(),
+                has_error: false,
+                cancelled: false,
+                rtk_original: None,
             })
             .await;
         return ToolCallOutcome::Continue;
@@ -955,6 +965,9 @@ async fn execute_tool_call(ctx: &mut ToolCallCtx<'_>, tc: &ToolCall) -> ToolCall
                 tool_args: tc.arguments.clone(),
                 result,
                 images: Vec::new(),
+                has_error: false,
+                cancelled: false,
+                rtk_original: None,
             })
             .await;
         return ToolCallOutcome::Continue;
@@ -1022,6 +1035,9 @@ async fn execute_tool_call(ctx: &mut ToolCallCtx<'_>, tc: &ToolCall) -> ToolCall
                 tool_args: tc.arguments.clone(),
                 result: blocked_result.clone(),
                 images: Vec::new(),
+                has_error: true,
+                cancelled: false,
+                rtk_original: None,
             })
             .await;
         // Add to context as a failed tool result
@@ -1220,6 +1236,9 @@ async fn execute_tool_call(ctx: &mut ToolCallCtx<'_>, tc: &ToolCall) -> ToolCall
             tool_args: tc.arguments.clone(),
             result: model_result.clone(),
             images: tool_images.clone(),
+            has_error,
+            cancelled,
+            rtk_original: original_cmd.clone(),
         })
         .await;
 
@@ -1362,6 +1381,9 @@ async fn execute_agent_tool_inner(
             tool_args: tc.arguments.clone(),
             result: error_result,
             images: Vec::new(),
+            has_error: true,
+            cancelled: false,
+            rtk_original: None,
         })
         .await;
     ToolCallOutcome::Continue
@@ -1478,6 +1500,9 @@ async fn spawn_and_await_subagent(
             tool_args: tc.arguments.clone(),
             result: result.clone(),
             images: Vec::new(),
+            has_error,
+            cancelled,
+            rtk_original: None,
         })
         .await;
 
@@ -1690,6 +1715,8 @@ async fn compact_in_place(
                 summary: prev_summary.to_string(),
                 first_kept_entry_id: String::new(),
                 tokens_before: 0,
+                messages_removed: 0,
+                tokens_saved: 0,
             });
         } else {
             // Use `new_message` (subagent_id: None) so the engine's
@@ -1853,6 +1880,9 @@ pub(crate) fn strip_images_from_tool(msg: &AgentMessage) -> AgentMessage {
         tool_arguments,
         result,
         images,
+        has_error,
+        cancelled,
+        rtk_original,
     } = msg
     else {
         return msg.clone();
@@ -1877,6 +1907,9 @@ pub(crate) fn strip_images_from_tool(msg: &AgentMessage) -> AgentMessage {
         tool_arguments: tool_arguments.clone(),
         result: new_result,
         images: Vec::new(),
+        has_error: *has_error,
+        cancelled: *cancelled,
+        rtk_original: rtk_original.clone(),
     }
 }
 

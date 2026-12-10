@@ -11,8 +11,41 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
-use super::entry::{AgentMessage, ContentBlock, SessionEntry, TokenRateEntry};
+use super::entry::{
+    AgentMessage, ContentBlock, DisplayKind, SessionEntry, TokenRateEntry, UsageSnapshot,
+    SESSION_FORMAT_VERSION,
+};
 use crate::agent::token_estimation::{estimate_tokens_from_messages, TokenEstimator};
+
+/// The minimum session file format version this build can load.
+///
+/// Version-1 files are listed in the session-select dialog but rejected on
+/// selection with the R-8 message (see `load_session`). Derived from the
+/// written format version so the two can never drift apart.
+const MIN_LOADABLE_VERSION: u32 = SESSION_FORMAT_VERSION;
+
+/// Custom-entry type tag for usage snapshots (L-2: named so the write and
+/// read sites can't drift).
+const USAGE_SNAPSHOT_TYPE: &str = "usage";
+
+/// Compile-time guard: the minimum loadable version must never exceed the
+/// version this build writes.
+const _: () = assert!(MIN_LOADABLE_VERSION <= SESSION_FORMAT_VERSION);
+
+/// Errors from [`SessionStore::load_session`].
+///
+/// Typed so callers can discriminate the version-gate rejection (R-8) from
+/// other failures without string-matching.
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum SessionLoadError {
+    /// The session file's header version is below the minimum loadable
+    /// version (an older, no-longer-supported format).
+    #[error("session file is an older and no longer supported format")]
+    OldFormat,
+    /// The session file has no parsable header line.
+    #[error("session file has no parsable header")]
+    MissingHeader,
+}
 
 /// Metadata about a session for listing purposes.
 #[derive(Debug, Clone)]
@@ -223,7 +256,11 @@ pub fn build_context_from_entries(entries: &[SessionEntry]) -> Vec<AgentMessage>
                 // Model changes are tracked but don't add messages
             }
             SessionEntry::Custom { .. } => {
-                // Custom entries (token-rate, etc.) are metadata only
+                // Custom entries (token-rate, usage snapshots, etc.) are metadata only
+            }
+            SessionEntry::Display { .. } => {
+                // Display entries (hook boxes, skill banners) are display-only:
+                // they never enter the LLM context (R-9).
             }
         }
     }
@@ -334,27 +371,67 @@ impl SessionStore {
     /// # Errors
     ///
     /// - File I/O errors when reading the session file.
+    /// - The session file's header version is below [`MIN_LOADABLE_VERSION`]
+    ///   (older, no-longer-supported format) — [`SessionLoadError::OldFormat`].
+    /// - The session file has no parsable header line at all —
+    ///   [`SessionLoadError::MissingHeader`].
     /// - JSON parse errors if individual lines are malformed (skipped with warning).
     pub fn load_session(&mut self, path: &Path) -> anyhow::Result<Vec<SessionEntry>> {
         let content = fs::read_to_string(path)
             .with_context(|| format!("Failed to read session {}", path.display()))?;
 
         self.entries.clear();
+        let mut saw_header = false;
         for (i, line) in content.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() {
                 continue;
             }
             match serde_json::from_str::<SessionEntry>(line) {
-                Ok(entry) => self.entries.push(entry),
+                Ok(entry) => {
+                    if matches!(entry, SessionEntry::Session { .. }) {
+                        saw_header = true;
+                    }
+                    self.entries.push(entry);
+                }
                 Err(e) => {
                     tracing::warn!("Skipping corrupted line {} in {}: {}", i + 1, path.display(), e);
                 }
             }
         }
 
+        // Version gate: files older than the current format are rejected
+        // explicitly (the session list still shows them; selection fails).
+        // A file with no parsable header is rejected too — its format is
+        // unknown and it must not load as if it were current.
+        if !saw_header {
+            self.entries.clear();
+            self.current_session_path = None;
+            self.current_session_id = None;
+            // Drop the previous session's context cache so the status bar
+            // doesn't show stale usage over an empty transcript (M-1).
+            self.recompute_context_cache();
+            anyhow::bail!(SessionLoadError::MissingHeader);
+        }
+        if let Some(SessionEntry::Session { version, .. }) = self
+            .entries
+            .iter()
+            .find(|e| matches!(e, SessionEntry::Session { .. }))
+            && *version < MIN_LOADABLE_VERSION
+        {
+            self.entries.clear();
+            self.current_session_path = None;
+            self.current_session_id = None;
+            self.recompute_context_cache();
+            anyhow::bail!(SessionLoadError::OldFormat);
+        }
+
         self.current_session_path = Some(path.to_path_buf());
-        if let Some(SessionEntry::Session { id, .. }) = self.entries.first() {
+        if let Some(SessionEntry::Session { id, .. }) = self
+            .entries
+            .iter()
+            .find(|e| matches!(e, SessionEntry::Session { .. }))
+        {
             self.current_session_id = Some(id.clone());
         }
         self.recompute_context_cache();
@@ -382,6 +459,35 @@ impl SessionStore {
                 estimate_tokens_from_messages(&fresh, &self.cached_estimator),
                 self.cached_context_tokens,
                 "context cache must be recomputed on append_message"
+            );
+        };
+        Ok(id)
+    }
+
+    /// Append a display-only entry (hook box, skill-activation banner).
+    ///
+    /// Display entries never enter the main LLM context, so the context
+    /// cache is unchanged by this append (the `debug_assert` below verifies
+    /// that).
+    ///
+    /// # Errors
+    ///
+    /// - File I/O errors when appending to the session file on disk.
+    pub fn append_display(&mut self, parent_id: Option<String>, kind: DisplayKind) -> anyhow::Result<String> {
+        let entry = SessionEntry::new_display(parent_id, kind);
+        let id = entry.id();
+        self.entries.push(entry.clone());
+        self.recompute_context_cache();
+        if let Some(ref path) = self.current_session_path {
+            self.append_entry_to_disk(&entry, path)?;
+        }
+        #[cfg(debug_assertions)]
+        {
+            let fresh = build_context_from_entries(&self.entries);
+            debug_assert_eq!(
+                estimate_tokens_from_messages(&fresh, &self.cached_estimator),
+                self.cached_context_tokens,
+                "display entries must not change the main context cache"
             );
         };
         Ok(id)
@@ -534,9 +640,17 @@ impl SessionStore {
     }
 
     /// Get the last entry ID (for parent chaining).
+    ///
+    /// Entries whose `id()` is empty (e.g. `Custom` snapshots) are skipped so
+    /// the chain never records `Some("")` — that sentinel collides with the
+    /// compact-all marker in `first_kept_entry_id` (L-3).
     #[must_use]
     pub fn last_entry_id(&self) -> Option<String> {
-        self.entries.last().map(super::entry::SessionEntry::id)
+        self.entries
+            .iter()
+            .rev()
+            .map(super::entry::SessionEntry::id)
+            .find(|id| !id.is_empty())
     }
 
     /// Get the model name from the session header.
@@ -785,6 +899,50 @@ impl SessionStore {
         (total_tokens, total_seconds)
     }
 
+    /// Append a usage snapshot of the live counter's exact state.
+    ///
+    /// Written at turn end and at compaction boundaries, so resume restores
+    /// the status-bar counters without a recompute.
+    ///
+    /// Best-effort: a write failure is logged and never blocks the turn
+    /// (same posture as every other session append).
+    pub fn append_usage_snapshot(&mut self, snapshot: UsageSnapshot) {
+        let path = match &self.current_session_path {
+            Some(p) => p,
+            None => return,
+        };
+        let data = match serde_json::to_value(snapshot) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("Failed to serialize usage snapshot: {e}");
+                return;
+            }
+        };
+        let entry = SessionEntry::new_custom(USAGE_SNAPSHOT_TYPE.to_string(), data);
+        self.entries.push(entry.clone());
+        if let Err(e) = self.append_entry_to_disk(&entry, path) {
+            tracing::warn!("Failed to append usage snapshot: {e}");
+        }
+    }
+
+    /// The newest usage snapshot in the session, if any.
+    ///
+    /// Used on resume to restore the status-bar counters exactly; `None`
+    /// when no snapshot exists (e.g. a loop cut dropped the tail), in which
+    /// case the caller falls back to the recompute.
+    #[must_use]
+    pub fn latest_usage_snapshot(&self) -> Option<UsageSnapshot> {
+        self.entries.iter().rev().find_map(|entry| {
+            if let SessionEntry::Custom { custom_type, data } = entry
+                && custom_type == USAGE_SNAPSHOT_TYPE
+                && let Ok(snapshot) = serde_json::from_value::<UsageSnapshot>(data.clone())
+            {
+                return Some(snapshot);
+            }
+            None
+        })
+    }
+
     /// Find the index of the last compaction entry (if any).
     #[must_use]
     pub fn last_compaction_index(&self) -> Option<usize> {
@@ -831,10 +989,23 @@ impl SessionStore {
             None => String::new(),
         };
 
-        // Build compaction entry
+        // Build compaction entry (the removed-message count is persisted so
+        // the reloaded notice shows the real number — L-6).
         let parent_id = self.last_entry_id();
-        let compaction_entry =
-            SessionEntry::new_compaction(parent_id, summary.clone(), first_kept_id.clone(), tokens_before);
+        let messages_removed = (messages_before.saturating_sub(
+            self.entries
+                .iter()
+                .skip(cut_index)
+                .filter(|e| matches!(e, SessionEntry::Message { .. }))
+                .count(),
+        )) as u32;
+        let compaction_entry = SessionEntry::new_compaction_with_count(
+            parent_id,
+            summary.clone(),
+            first_kept_id.clone(),
+            tokens_before,
+            messages_removed,
+        );
 
         // Build new entries: header + compaction + kept entries
         let mut new_entries = Vec::new();
@@ -844,7 +1015,9 @@ impl SessionStore {
             new_entries.push(header);
         }
 
-        // Add compaction entry
+        // Add compaction entry (capture the id before the move — it's used
+        // below to persist the savings).
+        let compaction_id = compaction_entry.id();
         new_entries.push(compaction_entry);
 
         // Keep entries from cut_index onward.
@@ -866,12 +1039,30 @@ impl SessionStore {
         // Rewrite session file
         self.entries = new_entries;
         self.recompute_context_cache();
+        let tokens_after = self.estimate_token_count();
+
+        // Persist the savings (M-1): the reloaded notice must show the same
+        // number as the live one (`tokens_before - tokens_after`), not the
+        // raw pre-compaction count. Match the entry by id — older compaction
+        // entries may sit in the kept tail.
+        if let Some(SessionEntry::Compaction { tokens_saved, .. }) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id() == compaction_id)
+        {
+            *tokens_saved = tokens_before.saturating_sub(tokens_after);
+        }
+
         if let Some(ref path) = self.current_session_path {
             self.rewrite_session_file(path)?;
         }
 
-        let messages_removed = (messages_before.saturating_sub(messages_after)) as u32;
-        Ok((tokens_before, self.estimate_token_count(), messages_removed))
+        debug_assert_eq!(
+            messages_removed as usize,
+            messages_before.saturating_sub(messages_after),
+            "persisted messages_removed must match the recomputed count"
+        );
+        Ok((tokens_before, tokens_after, messages_removed))
     }
 
     /// Cut a degenerate loop out of the session: drop entries from `cut_index`
@@ -966,16 +1157,23 @@ impl SessionStore {
     }
 
 
-    /// Apply a subagent-transcript compaction: replace the subagent's entry
-    /// block with a tagged compaction entry plus the kept tail.
+    /// Apply a subagent-transcript compaction: insert a tagged compaction
+    /// entry at the cut point, keeping the subagent's complete history.
     ///
     /// `cut_index` is relative to the subagent's own entry group (the
     /// contiguous block of entries tagged with `subagent_id`), not to the
-    /// whole session. The main context cache is unaffected (subagent entries
-    /// never enter it) but is recomputed for the `debug_assert` invariant.
+    /// whole session. Unlike the main path, pre-cut entries are *kept* (R-11:
+    /// the session file is the complete record for post-hoc analysis) and
+    /// usage data is *not* cleared — subagent entries are excluded from the
+    /// main-context compaction guard, and the data is the point.
+    ///
+    /// The main context cache is unaffected (subagent entries never enter it)
+    /// but is recomputed for the `debug_assert` invariant.
     ///
     /// Returns (`tokens_before`, `tokens_after`, `messages_removed`) where
-    /// `tokens_after` is the subagent context estimate after compaction.
+    /// `messages_removed` is 0 (nothing is removed) and `tokens_after` is
+    /// the subagent's own post-compaction context estimate (the kept tail's
+    /// messages — subagent entries never enter the main context).
     ///
     /// # Errors
     ///
@@ -1010,23 +1208,30 @@ impl SessionStore {
             tokens_before,
         );
 
-        // Keep the group's tail, clearing usage data from kept Assistant
-        // messages (same double-compaction guard as the main path).
-        let mut kept: Vec<SessionEntry> = Vec::with_capacity(group.len().saturating_sub(cut_index) + 1);
+        // Keep the full group and insert the compaction entry at the cut
+        // point: everything before the cut is preserved (R-11), usage data
+        // untouched.
+        let cut = cut_index.min(group.len());
+        let mut kept: Vec<SessionEntry> = Vec::with_capacity(group.len() + 1);
+        kept.extend_from_slice(&group[..cut]);
         kept.push(compaction_entry);
-        for entry in group.iter().skip(cut_index) {
-            let mut entry = entry.clone();
-            if let SessionEntry::Message { message: AgentMessage::Assistant { usage, .. }, .. } = &mut entry {
-                *usage = None;
-            }
-            kept.push(entry);
-        }
+        kept.extend_from_slice(&group[cut..]);
 
-        let messages_removed = cut_index.min(group.len()) as u32;
-        let tokens_after = estimate_tokens_from_messages(
-            &build_context_from_entries(&kept),
-            &TokenEstimator::default(),
-        );
+        let messages_removed = 0u32;
+        // The subagent's own post-compaction estimate: the POST-CUT tail's
+        // messages only (the pre-cut history is preserved for the record but
+        // is not part of the subagent's post-compaction context — M-2).
+        let tail_messages: Vec<AgentMessage> = group[cut..]
+            .iter()
+            .filter_map(|e| {
+                if let SessionEntry::Message { message, .. } = e {
+                    Some(message.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let tokens_after = estimate_tokens_from_messages(&tail_messages, &TokenEstimator::default());
 
         let mut new_entries = Vec::with_capacity(start + kept.len() + (self.entries.len().saturating_sub(end)));
         new_entries.extend_from_slice(&self.entries[..start]);
