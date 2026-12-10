@@ -24,9 +24,9 @@ mod token_estimation_tests;
 
 #[doc(inline)]
 pub use loop_detector::{
-    LoopDetector, LoopKind, LoopReport, TextLoopDetector, canonical_args, loop_recovery_prompt,
-    normalize_text, text_loop_recovery_prompt, DEFAULT_THRESHOLD, DEFAULT_TEXT_THRESHOLD,
-    DEFAULT_TEXT_WINDOW, DEFAULT_WINDOW,
+    LoopDetector, LoopKind, LoopReport, TextLoopDetector, canonical_args, find_context_loop_cut_index,
+    loop_recovery_prompt, normalize_text, text_loop_recovery_prompt, DEFAULT_THRESHOLD,
+    DEFAULT_TEXT_THRESHOLD, DEFAULT_TEXT_WINDOW, DEFAULT_WINDOW,
 };
 #[doc(inline)]
 pub use prompts::get_system_prompt;
@@ -307,6 +307,8 @@ async fn run_agent_loop(
 
     // Retry tracking for transient provider errors
     let mut stream_retry_count = 0u32;
+    // Per-child loop recovery counter (no decay — children are short-lived).
+    let mut loop_recoveries = 0u32;
     let max_stream_retries = if config.retry.enabled {
         config.retry.max_retries
     } else {
@@ -756,12 +758,41 @@ async fn run_agent_loop(
             match execute_tool_call(&mut tool_ctx, tc).await {
                 ToolCallOutcome::Continue | ToolCallOutcome::Blocked => {
                     // Record the call and check for a degenerate loop. On a
-                    // hit, signal the TUI and stop the task (no `Done` follows,
-                    // so the Stop hook never fires). The TUI cuts the looped
-                    // history and restarts, or stops if the budget is spent.
+                    // hit: the child self-recovers in place (cut + reset +
+                    // continue); the parent signals the TUI and stops (the TUI
+                    // owns the session store and handles recovery there).
                     if let Some(detector) = loop_detector.as_mut() {
                         detector.record(&tc.name, &tc.arguments);
                         if let Some(report) = detector.detect() {
+                            if subagent_id.is_some() {
+                                loop_recoveries += 1;
+                                let max_recoveries = config.loop_detection.max_recoveries;
+                                if loop_recoveries > max_recoveries {
+                                    let _ = tx
+                                        .send(AgentEvent::Done(Err(AbortReason::Error(format!(
+                                            "loop detected after {max_recoveries} recovery attempts: {}",
+                                            report.summary()
+                                        )))))
+                                        .await;
+                                    return;
+                                }
+                                let removed = apply_self_loop_recovery(
+                                    &mut current_context,
+                                    &mut context_digests,
+                                    &history_guard,
+                                    detector,
+                                    &report,
+                                    loop_recoveries,
+                                    max_recoveries,
+                                );
+                                let mut report = report;
+                                report.removed = Some(removed);
+                                let _ = tx.send(AgentEvent::LoopDetected { report }).await;
+                                // Abandon remaining tool calls in this batch;
+                                // the outer loop makes a fresh request with the
+                                // recovered context.
+                                break;
+                            }
                             let _ = tx.send(AgentEvent::LoopDetected { report }).await;
                             return;
                         }
@@ -1792,6 +1823,62 @@ async fn compact_in_place(
         .await;
 
     Ok(())
+}
+
+/// Apply in-place loop recovery for a subagent.
+///
+/// Cuts the looped portion of the context, resets the history guard and
+/// loop detector, and appends a re-orienting recovery prompt. Returns the
+/// number of messages removed (0 when no cut was possible).
+///
+/// Mirrors [`compact_in_place`] in structure (truncate + reset + append +
+/// continue) but without the compaction engine or hooks — the cut is purely
+/// algorithmic.
+fn apply_self_loop_recovery(
+    current_context: &mut Vec<AgentMessage>,
+    context_digests: &mut Vec<MessageDigest>,
+    history_guard: &Arc<Mutex<HistoryGuard>>,
+    loop_detector: &mut LoopDetector,
+    report: &LoopReport,
+    recovery: u32,
+    max_recoveries: u32,
+) -> u32 {
+    let cut_index =
+        find_context_loop_cut_index(current_context, &report.tool_name, &report.canonical_args);
+
+    let removed = if let Some(idx) = cut_index {
+        let removed = (current_context.len() - idx) as u32;
+        current_context.truncate(idx);
+        context_digests.truncate(idx);
+        removed
+    } else {
+        tracing::warn!(
+            "subagent loop recovery: no matching tool call found in context (loop predates window)"
+        );
+        0
+    };
+
+    // Reset the guard baseline (the outgoing prefix changed) and the detector
+    // window (evidence is gone; prevent immediate re-trip).
+    history_guard
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .reset();
+    loop_detector.reset();
+
+    // Append the re-orienting recovery prompt.
+    let prompt = loop_recovery_prompt(
+        &report.tool_name,
+        &report.args_preview,
+        report.count,
+        recovery,
+        max_recoveries,
+    );
+    let user_msg = AgentMessage::user(prompt);
+    context_digests.push(message_digest(&user_msg));
+    current_context.push(user_msg);
+
+    removed
 }
 
 /// Canonical assistant content blocks for one tool call of a multi-tool response.

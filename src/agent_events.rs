@@ -631,6 +631,27 @@ pub async fn process_agent_events<B: Backend>(
                         }
                         app.maybe_auto_scroll();
                     }
+                    AgentEvent::LoopDetected { report } => {
+                        // Child self-recovered: render a visible note mirroring
+                        // the parent's loop-recovery system message.
+                        let n = {
+                            let entry = app
+                                .subagent_loop_recoveries
+                                .entry(id.clone())
+                                .or_insert(0);
+                            *entry += 1;
+                            *entry
+                        };
+                        let max = app.config.config.loop_detection.max_recoveries;
+                        let removed_note = report
+                            .removed
+                            .map_or_else(String::new, |r| format!(" cut {r} messages,"));
+                        app.add_system_message(&format!(
+                            "\u{26a0}\u{fe0f} Subagent loop detected: {} \u{2014}{removed_note} recovering in place. (recovery {n}/{max})",
+                            report.summary()
+                        ));
+                        app.maybe_auto_scroll();
+                    }
                     _ => {
                         // Other events (hook messages, skill activations,
                         // compaction progress) are not shown in the card.
@@ -874,6 +895,43 @@ pub async fn process_agent_events<B: Backend>(
                 app.session.session_store.append_usage_snapshot(usage_snapshot(&app.session));
                 app.add_system_message(&format!("Agent error: {e}"));
                 app.maybe_auto_scroll();
+
+                // Run Stop hooks before going idle. An error termination with
+                // an incomplete plan must not silently stop — the hook forces
+                // the agent to continue (same contract as the Done(Ok) path).
+                let (stop_blocked, stop_blocked_error, _stop_outputs) =
+                    crate::hooks::run_tui_hooks(app, crate::hooks::HookEvent::Stop, None, None)
+                        .await;
+
+                if stop_blocked {
+                    stop_block_count += 1;
+                    if stop_restart_allowed(stop_block_count) {
+                        app.add_system_message(&format!(
+                            "Agent blocked from stopping: {stop_blocked_error}"
+                        ));
+                        app.maybe_auto_scroll();
+                        let wrapped_error = format!(
+                            "Agent was blocked from stopping. Reason: {stop_blocked_error}\n\nContinue your current work.",
+                        );
+                        let new_agent = crate::turn::restart_agent(app, wrapped_error);
+                        sse_guard = new_agent.sse_guard;
+                        agent_handle = new_agent.handle;
+                        let _ = cancel_tx.send(true);
+                        rx = new_agent.rx;
+                        cancel_tx = new_agent.cancel_tx;
+                        continue;
+                    }
+                    tracing::warn!(
+                        "Stop hook blocked the agent {stop_block_count} times in a row — giving up"
+                    );
+                    app.add_system_message(&format!(
+                        "Stop hook blocked the agent {stop_block_count} times in a row — giving up; check your hook script"
+                    ));
+                    app.maybe_auto_scroll();
+                } else {
+                    stop_block_count = 0;
+                }
+
                 done = true;
             }
             Ok(None) => {

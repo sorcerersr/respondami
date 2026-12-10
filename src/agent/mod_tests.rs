@@ -1338,7 +1338,6 @@ async fn run_turn_collecting(
 ) -> Vec<AgentEvent> {
     use crate::tools::rtk::RtkState;
     use crate::tools::ToolRegistry;
-    use std::sync::{Arc, Mutex};
     use tokio::sync::{mpsc, watch};
 
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
@@ -1494,4 +1493,163 @@ async fn max_thinking_tokens_zero_disables_guard() {
         events.iter().any(|e| matches!(e, AgentEvent::Done(Ok(())))),
         "the turn must complete"
     );
+}
+
+// ---------------------------------------------------------------------------
+// apply_self_loop_recovery
+// ---------------------------------------------------------------------------
+
+use crate::agent::loop_detector::{LoopDetector, LoopKind, LoopReport};
+use crate::history_guard::{HistoryGuard, MessageDigest};
+use std::sync::{Arc, Mutex};
+
+/// Build a minimal context with a looped tool call for recovery testing.
+/// Context: [system, user(task), `assistant(tool_call)`, tool(result), `assistant(tool_call)`]
+fn recovery_test_context() -> (Vec<AgentMessage>, Vec<MessageDigest>) {
+    let messages = vec![
+        AgentMessage::System {
+            content: "system".to_string(),
+        },
+        AgentMessage::user("task".to_string()),
+        AgentMessage::assistant_with_blocks(
+            vec![ContentBlock::ToolCall {
+                tool_call: ToolCall {
+                    id: "tc1".to_string(),
+                    name: "bash".to_string(),
+                    arguments: serde_json::json!({"command": "grep -n foo"}),
+                },
+            }],
+            None,
+        ),
+        AgentMessage::Tool {
+            tool_call_id: "tc1".to_string(),
+            tool_name: "bash".to_string(),
+            tool_arguments: serde_json::json!({"command": "grep -n foo"}),
+            result: "match".to_string(),
+            images: vec![],
+            has_error: false,
+            cancelled: false,
+            rtk_original: None,
+        },
+        AgentMessage::assistant_with_blocks(
+            vec![ContentBlock::ToolCall {
+                tool_call: ToolCall {
+                    id: "tc2".to_string(),
+                    name: "bash".to_string(),
+                    arguments: serde_json::json!({"command": "grep -n foo"}),
+                },
+            }],
+            None,
+        ),
+    ];
+    let digests: Vec<MessageDigest> = messages.iter().map(crate::history_guard::message_digest).collect();
+    (messages, digests)
+}
+
+fn recovery_test_report() -> LoopReport {
+    LoopReport {
+        kind: LoopKind::ToolCall,
+        tool_name: "bash".to_string(),
+        canonical_args: crate::agent::canonical_args(&serde_json::json!({"command": "grep -n foo"})),
+        args_preview: "grep -n foo".to_string(),
+        count: 8,
+        removed: None,
+    }
+}
+
+#[test]
+fn apply_self_loop_recovery_truncates_and_returns_removed() {
+    let (mut context, mut digests) = recovery_test_context();
+    let guard = Arc::new(Mutex::new(HistoryGuard::new()));
+    let mut detector = LoopDetector::new(20, 8);
+    let report = recovery_test_report();
+
+    let removed = super::apply_self_loop_recovery(
+        &mut context,
+        &mut digests,
+        &guard,
+        &mut detector,
+        &report,
+        1,
+        3,
+    );
+
+    // Cut at index 2 (the first assistant message with the looped call).
+    // Original length was 5; after truncation: 2 (system, user) + 1 (prompt) = 3.
+    // Removed = 5 - 2 = 3 (assistant + tool + assistant).
+    assert_eq!(removed, 3);
+    assert_eq!(context.len(), 3); // 2 kept + 1 recovery prompt
+    assert_eq!(digests.len(), 3);
+    // Last message is the recovery prompt (user).
+    assert!(matches!(&context[2], AgentMessage::User { content } if content.contains("loop recovery")));
+}
+
+#[test]
+fn apply_self_loop_recovery_resets_guard_and_detector() {
+    let (mut context, mut digests) = recovery_test_context();
+    let guard = Arc::new(Mutex::new(HistoryGuard::new()));
+    let mut detector = LoopDetector::new(20, 8);
+    let report = recovery_test_report();
+
+    // Pre-load the guard with the original digests (simulating a prior request).
+    guard.lock().unwrap().check_and_update(&digests);
+
+    super::apply_self_loop_recovery(
+        &mut context,
+        &mut digests,
+        &guard,
+        &mut detector,
+        &report,
+        1,
+        3,
+    );
+
+    // After reset, check_and_update with the new digests must not violate.
+    let violation = guard.lock().unwrap().check_and_update(&digests);
+    assert!(violation.is_none(), "guard must not report drift after reset");
+
+    // Detector window must be empty.
+    assert!(detector.detect().is_none(), "detector must be reset after recovery");
+}
+
+#[test]
+fn apply_self_loop_recovery_no_cut_still_resets_and_appends() {
+    // Context with no matching tool call — cut_index will be None.
+    let messages = vec![
+        AgentMessage::System {
+            content: "system".to_string(),
+        },
+        AgentMessage::user("task".to_string()),
+        AgentMessage::assistant_with_blocks(
+            vec![ContentBlock::ToolCall {
+                tool_call: ToolCall {
+                    id: "tc1".to_string(),
+                    name: "read".to_string(),
+                    arguments: serde_json::json!({"path": "src/main.rs"}),
+                },
+            }],
+            None,
+        ),
+    ];
+    let mut digests: Vec<MessageDigest> = messages.iter().map(crate::history_guard::message_digest).collect();
+    let mut context = messages;
+    let guard = Arc::new(Mutex::new(HistoryGuard::new()));
+    let mut detector = LoopDetector::new(20, 8);
+    let report = recovery_test_report(); // bash/grep — won't match read/path
+
+    let removed = super::apply_self_loop_recovery(
+        &mut context,
+        &mut digests,
+        &guard,
+        &mut detector,
+        &report,
+        1,
+        3,
+    );
+
+    // No cut: removed = 0, but prompt is still appended.
+    assert_eq!(removed, 0);
+    assert_eq!(context.len(), 4); // original 3 + 1 prompt
+    assert!(matches!(&context[3], AgentMessage::User { content } if content.contains("loop recovery")));
+    assert!(detector.detect().is_none());
 }

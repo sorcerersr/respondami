@@ -77,6 +77,9 @@ pub struct LoopReport {
     pub args_preview: String,
     /// How many times the call (or response) occurred within the window.
     pub count: usize,
+    /// Number of messages removed by the child's in-place cut (set only by
+    /// the child's self-recovery; `None` for the parent's detection path).
+    pub removed: Option<u32>,
 }
 
 impl LoopReport {
@@ -134,6 +137,11 @@ impl LoopDetector {
         }
     }
 
+    /// Clear the sliding window (after an in-place loop recovery cut).
+    pub fn reset(&mut self) {
+        self.window.clear();
+    }
+
     /// Scan the window and report a loop if any key reached the threshold.
     ///
     /// Returns the report for the *most recently completed* offending key
@@ -171,6 +179,7 @@ impl LoopDetector {
                 canonical_args: args,
                 args_preview,
                 count,
+                removed: None,
             }
         })
     }
@@ -277,6 +286,7 @@ impl TextLoopDetector {
                 canonical_args: key,
                 args_preview,
                 count,
+                removed: None,
             }
         })
     }
@@ -352,4 +362,36 @@ pub fn text_loop_recovery_prompt(
     format!(
         "You were repeating the same response — \"{text_preview}\" {count} times without making progress, so that repeated work was removed from your history.\n\n\nRe-orient before acting: check the current state of the files and command output you have, then take a DIFFERENT action that moves the task forward. Do not repeat the identical response. If the task is already done, say so and stop.\n\n(This is loop recovery {recovery} of {max_recoveries}.)"
     )
+}
+
+/// Find the cut index within the child's in-memory context for loop recovery.
+///
+/// Scans for the first assistant message containing a tool call matching
+/// `(tool_name, canonical_args)`. Returns the index of that assistant message
+/// (the cut lands just before it — a clean boundary by construction, and
+/// never before the task's user message at index 1). Returns `None` when no
+/// matching call exists (loop predates the detector window).
+#[must_use]
+pub fn find_context_loop_cut_index(
+    context: &[crate::session::AgentMessage],
+    tool_name: &str,
+    target_canonical: &str,
+) -> Option<usize> {
+    for (i, msg) in context.iter().enumerate() {
+        // Floor: assistant messages start at index 2 (system=0, user=1).
+        if i < 2 {
+            continue;
+        }
+        if let crate::session::AgentMessage::Assistant { content, .. } = msg {
+            for block in content {
+                if let crate::session::ContentBlock::ToolCall { tool_call } = block
+                    && tool_call.name == tool_name
+                    && canonical_args(&tool_call.arguments) == target_canonical
+                {
+                    return Some(i);
+                }
+            }
+        }
+    }
+    None
 }

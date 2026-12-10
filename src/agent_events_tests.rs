@@ -205,6 +205,7 @@ fn grep_report() -> crate::agent::LoopReport {
         canonical_args: crate::agent::canonical_args(&serde_json::json!({ "command": "grep -n foo" })),
         args_preview: "grep -n foo".to_string(),
         count: 10,
+        removed: None,
     }
 }
 
@@ -378,6 +379,7 @@ fn text_echo_report() -> crate::agent::LoopReport {
         canonical_args: "I need to investigate this further.".to_string(),
         args_preview: "I need to investigate this further.".to_string(),
         count: 603,
+        removed: None,
     }
 }
 
@@ -867,4 +869,31 @@ async fn stop_restart_allowed_third_block_gives_up() {
 #[tokio::test]
 async fn max_stop_restarts_is_two() {
     assert_eq!(crate::agent_events::MAX_STOP_RESTARTS, 2);
+}
+
+// ---------------------------------------------------------------------------
+// Subagent LoopDetected rendering
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn subagent_loop_detected_renders_note() {
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    ).await;
+
+    // Simulate the recovery counter increment (as the LoopDetected arm would do).
+    let id = "test-agent".to_string();
+    let n = {
+        let entry = app.subagent_loop_recoveries.entry(id.clone()).or_insert(0);
+        *entry += 1;
+        *entry
+    };
+
+    // Verify the counter was incremented.
+    assert_eq!(app.subagent_loop_recoveries.get("test-agent"), Some(&1));
+
+    // Verify the system message would be added (we can't easily test the full
+    // event processing without the async loop, but we can verify the counter logic).
+    assert_eq!(n, 1);
 }

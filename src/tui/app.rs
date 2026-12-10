@@ -112,6 +112,9 @@ pub struct App {
     /// child is running: routes Esc to the child's cancel channel and holds
     /// the card's `chat_messages` index. `None` when no subagent is active.
     pub subagent: super::subagent_state::SubagentState,
+    /// Per-subagent loop recovery counter (keyed by subagent id / `tool_call_id`).
+    /// Incremented on each wrapped `LoopDetected` for display purposes.
+    pub subagent_loop_recoveries: std::collections::HashMap<String, u32>,
 }
 
 impl App {
@@ -271,6 +274,7 @@ impl App {
                 text_window, text_threshold,
             ),
             subagent: super::subagent_state::SubagentState::new(),
+            subagent_loop_recoveries: std::collections::HashMap::new(),
         }
     }
 

@@ -1050,3 +1050,134 @@ async fn subagent_failed_after_max_retries() {
         "tool result must mention the retry count: {done_result}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Subagent loop recovery integration tests
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn subagent_loop_recovers_in_place() {
+    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+    let config = Config::default();
+    let tc = agent_tool_call("research", "find the answer");
+    let mut context = Vec::new();
+    let mut digests = Vec::new();
+    let mut locals = ctx_locals();
+    let mut ctx = agent_tool_ctx(&tx, &config, &tc, &mut context, &mut digests, &mut locals);
+
+    // Child: 8 identical bash calls (triggers threshold=8), then a different
+    // call (after recovery), then final text.
+    let mut scripts = Vec::new();
+    for i in 0..8 {
+        scripts.push(tool_call_chunks(
+            &format!("loop-{i}"),
+            "bash",
+            r#"{"command":"grep -n foo src/lib.rs"}"#,
+        ));
+    }
+    scripts.push(tool_call_chunks("recovery-1", "bash", r#"{"command":"echo done"}"#));
+    scripts.push(text_chunks("The answer is 42."));
+
+    let child = provider(scripts);
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        super::execute_agent_tool_with_provider(&mut ctx, &tc, Some(child)),
+    )
+    .await
+    .expect("execute_agent_tool timed out");
+    assert!(matches!(outcome, super::ToolCallOutcome::Continue));
+
+    // Collect events: expect LoopDetected, then completion.
+    let mut saw_loop_detected = false;
+    let mut saw_final_text = false;
+    loop {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+            .await
+            .expect("timed out")
+            .expect("channel closed");
+        match &ev {
+            AgentEvent::Subagent { inner, .. } => {
+                match &**inner {
+                    AgentEvent::LoopDetected { .. } => {
+                        saw_loop_detected = true;
+                    }
+                    AgentEvent::ToolCallDone { result, .. } if result.contains("42") => {
+                        saw_final_text = true;
+                    }
+                    _ => {}
+                }
+            }
+            AgentEvent::ToolCallDone { result, .. } if result.contains("42") => {
+                saw_final_text = true;
+            }
+            _ => {}
+        }
+        if saw_loop_detected && saw_final_text {
+            break;
+        }
+    }
+    assert!(saw_loop_detected, "child must emit LoopDetected");
+    assert!(saw_final_text, "child must complete after recovery");
+}
+
+#[tokio::test]
+async fn subagent_loop_exhausts_with_explicit_failure() {
+    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+    let mut config = Config::default();
+    // Set max_recoveries to 1 for a faster test.
+    config.loop_detection.max_recoveries = 1;
+    let tc = agent_tool_call("research", "loop forever");
+    let mut context = Vec::new();
+    let mut digests = Vec::new();
+    let mut locals = ctx_locals();
+    let mut ctx = agent_tool_ctx(&tx, &config, &tc, &mut context, &mut digests, &mut locals);
+
+    // Child: identical bash calls forever (last script repeats).
+    let child = provider(vec![tool_call_chunks(
+        "loop",
+        "bash",
+        r#"{"command":"grep -n foo src/lib.rs"}"#,
+    )]);
+
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        super::execute_agent_tool_with_provider(&mut ctx, &tc, Some(child)),
+    )
+    .await
+    .expect("execute_agent_tool timed out");
+    assert!(matches!(outcome, super::ToolCallOutcome::Continue));
+
+    // Collect events: expect LoopDetected, then Done(Err) with explicit message.
+    let mut saw_loop_detected = false;
+    let mut saw_error = false;
+    let mut event_count = 0;
+    loop {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+            .await
+            .expect("timed out")
+            .expect("channel closed");
+        event_count += 1;
+        if let AgentEvent::Subagent { inner, .. } = &ev {
+            match &**inner {
+                AgentEvent::LoopDetected { .. } => {
+                    saw_loop_detected = true;
+                }
+                AgentEvent::Done(Err(e)) => {
+                    let msg = e.to_string();
+                    assert!(
+                        msg.contains("loop detected") && msg.contains("recovery"),
+                        "error must mention loop recovery: {msg}"
+                    );
+                    saw_error = true;
+                }
+                _ => {}
+            }
+        }
+        if saw_error {
+            break;
+        }
+    }
+    assert!(event_count > 0, "child must emit at least one event, got {event_count}");
+    assert!(saw_loop_detected, "child must emit LoopDetected before exhausting");
+    assert!(saw_error, "child must end with explicit Done(Err)");
+}

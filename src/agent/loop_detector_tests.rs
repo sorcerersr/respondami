@@ -479,6 +479,7 @@ fn summary_tool_call_unchanged() {
         canonical_args: "{}".to_string(),
         args_preview: "grep -n foo".to_string(),
         count: 8,
+        removed: None,
     };
     assert_eq!(report.summary(), "bash \"grep -n foo\"");
 }
@@ -491,6 +492,7 @@ fn summary_text_echo_names_response() {
         canonical_args: "I need to investigate".to_string(),
         args_preview: "I need to investigate".to_string(),
         count: 3,
+        removed: None,
     };
     assert_eq!(report.summary(), "repeated response \"I need to investigate\"");
 }
@@ -544,4 +546,108 @@ fn regression_5b6b68d3_text_echo_trips_at_third() {
     assert_eq!(report.kind, LoopKind::TextEcho);
     assert!(report.canonical_args.contains("update_snapshot"));
     assert_eq!(report.count, 10);
+}
+
+// ---------------------------------------------------------------------------
+// find_context_loop_cut_index
+// ---------------------------------------------------------------------------
+
+use crate::agent::loop_detector::find_context_loop_cut_index;
+use crate::session::{AgentMessage, ContentBlock, ToolCall};
+
+/// Build an assistant message with a single tool call block.
+fn assistant_with_tool_call(id: &str, name: &str, args: serde_json::Value) -> AgentMessage {
+    AgentMessage::assistant_with_blocks(
+        vec![ContentBlock::ToolCall {
+            tool_call: ToolCall {
+                id: id.to_string(),
+                name: name.to_string(),
+                arguments: args,
+            },
+        }],
+        None,
+    )
+}
+
+/// Build a minimal context: [system, user(task), ...messages].
+fn context_with(messages: Vec<AgentMessage>) -> Vec<AgentMessage> {
+    let mut ctx = vec![
+        AgentMessage::System {
+            content: "system prompt".to_string(),
+        },
+        AgentMessage::user("task".to_string()),
+    ];
+    ctx.extend(messages);
+    ctx
+}
+
+#[test]
+fn cut_index_finds_first_matching_tool_call() {
+    let ctx = context_with(vec![
+        assistant_with_tool_call("tc1", "bash", json!({"command": "ls"})),
+        AgentMessage::Tool {
+            tool_call_id: "tc1".to_string(),
+            tool_name: "bash".to_string(),
+            tool_arguments: json!({"command": "ls"}),
+            result: "file.txt".to_string(),
+            images: vec![],
+            has_error: false,
+            cancelled: false,
+            rtk_original: None,
+        },
+        assistant_with_tool_call("tc2", "bash", json!({"command": "grep -n foo"})),
+        AgentMessage::Tool {
+            tool_call_id: "tc2".to_string(),
+            tool_name: "bash".to_string(),
+            tool_arguments: json!({"command": "grep -n foo"}),
+            result: "match".to_string(),
+            images: vec![],
+            has_error: false,
+            cancelled: false,
+            rtk_original: None,
+        },
+        assistant_with_tool_call("tc3", "bash", json!({"command": "grep -n foo"})),
+    ]);
+
+    let target = canonical_args(&json!({"command": "grep -n foo"}));
+    let idx = find_context_loop_cut_index(&ctx, "bash", &target);
+    // First match is at index 4 (the second assistant message, 0-based:
+    // system=0, user=1, assistant=2, tool=3, assistant=4).
+    assert_eq!(idx, Some(4));
+}
+
+#[test]
+fn cut_index_canonicalization_key_order() {
+    let ctx = context_with(vec![assistant_with_tool_call(
+        "tc1",
+        "bash",
+        json!({"command": "grep -n foo", "timeout": 30}),
+    )]);
+
+    // Different key order in the target — canonical form must match.
+    let target = canonical_args(&json!({"timeout": 30, "command": "grep -n foo"}));
+    let idx = find_context_loop_cut_index(&ctx, "bash", &target);
+    assert_eq!(idx, Some(2));
+}
+
+#[test]
+fn cut_index_floor_never_before_task_message() {
+    // Only system + user in context — no assistant messages to match.
+    let ctx = context_with(vec![]);
+    let target = canonical_args(&json!({"command": "ls"}));
+    let idx = find_context_loop_cut_index(&ctx, "bash", &target);
+    assert_eq!(idx, None);
+}
+
+#[test]
+fn cut_index_returns_none_when_no_match() {
+    let ctx = context_with(vec![assistant_with_tool_call(
+        "tc1",
+        "read",
+        json!({"path": "src/main.rs"}),
+    )]);
+
+    let target = canonical_args(&json!({"command": "grep -n foo"}));
+    let idx = find_context_loop_cut_index(&ctx, "bash", &target);
+    assert_eq!(idx, None);
 }
