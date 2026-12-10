@@ -162,7 +162,7 @@ impl std::fmt::Debug for App {
 }
 
 impl App {
-    pub fn new(config: Config, cwd: PathBuf) -> Self {
+    pub async fn new(config: Config, cwd: PathBuf) -> Self {
         // The `llamacpp` provider autodetects its model at startup (resolved
         // non-blocking by the event loop). Until then it shows a `…`
         // placeholder with the graceful defaults. The `openai` provider reads
@@ -224,7 +224,7 @@ impl App {
         }
 
         // Load hooks from directory-based sources
-        let hook_registry = crate::hooks::load_all_hooks(&Config::config_dir(), &cwd);
+        let hook_registry = crate::hooks::load_all_hooks(&Config::config_dir(), &cwd).await;
 
         Self {
             editor: EditorState::new(),

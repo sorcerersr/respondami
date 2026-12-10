@@ -47,7 +47,8 @@ pub async fn execute_palette_command<B: Backend>(
                     &app.active_skills,
                     &Config::config_dir(),
                     &app.config.cwd,
-                );
+                )
+                .await;
                 app.session.reset_for_new_session();
                 app.text_loop_detector.reset();
             }
@@ -185,7 +186,8 @@ pub async fn execute_palette_command<B: Backend>(
                 &app.active_skills,
                 &Config::config_dir(),
                 &app.config.cwd,
-            );
+            )
+            .await;
             app.add_system_message(&format!(
                 "Hooks reloaded: {} active",
                 app.config.hook_registry.total_count()

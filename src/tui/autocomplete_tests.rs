@@ -6,39 +6,39 @@ use super::app::App;
 use super::mode::AutocompleteMode;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
-    #[test]
-    fn get_query_after_char_basic() {
+    #[tokio::test]
+    async fn get_query_after_char_basic() {
         assert_eq!(get_query_after_char("hello @src/main.rs", '@'), "src/main.rs");
     }
 
-    #[test]
-    fn get_query_after_char_no_trigger() {
+    #[tokio::test]
+    async fn get_query_after_char_no_trigger() {
         assert_eq!(get_query_after_char("hello world", '@'), "");
     }
 
-    #[test]
-    fn get_query_after_char_trigger_at_end() {
+    #[tokio::test]
+    async fn get_query_after_char_trigger_at_end() {
         assert_eq!(get_query_after_char("hello @", '@'), "");
     }
 
-    #[test]
-    fn get_query_after_char_multiple_triggers() {
+    #[tokio::test]
+    async fn get_query_after_char_multiple_triggers() {
         // Returns text after the LAST trigger
         assert_eq!(get_query_after_char("@a @b @c", '@'), "c");
     }
 
-    #[test]
-    fn get_query_after_char_slash() {
+    #[tokio::test]
+    async fn get_query_after_char_slash() {
         assert_eq!(get_query_after_char("hello /new my model", '/'), "new my model");
     }
 
-    #[test]
-    fn get_query_after_char_empty_string() {
+    #[tokio::test]
+    async fn get_query_after_char_empty_string() {
         assert_eq!(get_query_after_char("", '@'), "");
     }
 
-    #[test]
-    fn get_query_after_char_only_trigger() {
+    #[tokio::test]
+    async fn get_query_after_char_only_trigger() {
         assert_eq!(get_query_after_char("@", '@'), "");
     }
 
@@ -46,57 +46,57 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifi
     // clamp_scroll
     // ---------------------------------------------------------------------------
 
-    #[test]
-    fn clamp_scroll_selected_in_view() {
+    #[tokio::test]
+    async fn clamp_scroll_selected_in_view() {
         assert_eq!(clamp_scroll(3, 0, 10), 0);
     }
 
-    #[test]
-    fn clamp_scroll_selected_below_view() {
+    #[tokio::test]
+    async fn clamp_scroll_selected_below_view() {
         assert_eq!(clamp_scroll(12, 0, 10), 3);
     }
 
-    #[test]
-    fn clamp_scroll_selected_above_view() {
+    #[tokio::test]
+    async fn clamp_scroll_selected_above_view() {
         assert_eq!(clamp_scroll(2, 5, 10), 2);
     }
 
-    #[test]
-    fn clamp_scroll_at_bottom() {
+    #[tokio::test]
+    async fn clamp_scroll_at_bottom() {
         // 50 items, page size 10, selected at 49
         assert_eq!(clamp_scroll(49, 40, 10), 40);
     }
 
-    #[test]
-    fn clamp_scroll_selected_moves_window_past_end() {
+    #[tokio::test]
+    async fn clamp_scroll_selected_moves_window_past_end() {
         // 50 items, page size 10, selected at 49, offset at 35
         assert_eq!(clamp_scroll(49, 35, 10), 40);
     }
 
-    #[test]
-    fn clamp_scroll_single_item() {
+    #[tokio::test]
+    async fn clamp_scroll_single_item() {
         assert_eq!(clamp_scroll(0, 0, 10), 0);
     }
 
-    #[test]
-    fn clamp_scroll_fewer_items_than_page() {
+    #[tokio::test]
+    async fn clamp_scroll_fewer_items_than_page() {
         assert_eq!(clamp_scroll(3, 0, 10), 0);
     }
 
-    #[test]
-    fn get_query_after_char_partial_path() {
+    #[tokio::test]
+    async fn get_query_after_char_partial_path() {
         // @slide should extract "slide" as query
         assert_eq!(get_query_after_char("@slide", '@'), "slide");
     }
 
-    #[test]
-    fn get_query_after_char_full_path() {
+    #[tokio::test]
+    async fn get_query_after_char_full_path() {
         // @slider should extract "slider" as query
         assert_eq!(get_query_after_char("@slider", '@'), "slider");
     }
 
-    #[test]
-    fn get_query_after_char_with_path_slash() {
+    #[tokio::test]
+    async fn get_query_after_char_with_path_slash() {
         assert_eq!(get_query_after_char("@src/slide", '@'), "src/slide");
     }
 
@@ -113,13 +113,13 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifi
         }
     }
 
-    fn make_app() -> App {
-        App::new(crate::config::Config::default(), std::path::PathBuf::from("."))
+    async fn make_app() -> App {
+        App::new(crate::config::Config::default(), std::path::PathBuf::from(".")).await
     }
 
-    #[test]
-    fn skill_autocomplete_space_dismisses_popup() {
-        let mut app = make_app();
+    #[tokio::test]
+    async fn skill_autocomplete_space_dismisses_popup() {
+        let mut app = make_app().await;
         app.editor.input_buffer = "/refine".to_string();
         app.editor.cursor_pos = 7;
         app.editor.autocomplete_mode = AutocompleteMode::Skill {

@@ -105,7 +105,7 @@ async fn palette_quit_command_returns_quit_signal() {
     let mut app = crate::tui::App::new(
         crate::config::Config::default(),
         std::path::PathBuf::from("."),
-    );
+    ).await;
     let mut terminal = ratatui::Terminal::with_options(
         ratatui::backend::TestBackend::new(80, 24),
         ratatui::TerminalOptions {
@@ -133,7 +133,7 @@ async fn compact_without_session_returns_early_without_state_change() {
     let mut app = crate::tui::App::new(
         crate::config::Config::default(),
         std::path::PathBuf::from("."),
-    );
+    ).await;
     let before = app.modal.state.clone();
     crate::commands::execute_compact(&mut app, None).await.unwrap();
     assert_eq!(app.modal.state, before, "no phantom Compacting state on early return");

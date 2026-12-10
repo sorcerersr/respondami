@@ -3,39 +3,39 @@
 
 use super::layout::LayoutRenderer;
 
-    #[test]
-    fn input_area_height_empty_is_minimum() {
+    #[tokio::test]
+    async fn input_area_height_empty_is_minimum() {
         assert_eq!(LayoutRenderer::input_area_height_for("", 80), 1);
     }
 
-    #[test]
-    fn input_area_height_short_line_is_minimum() {
+    #[tokio::test]
+    async fn input_area_height_short_line_is_minimum() {
         assert_eq!(LayoutRenderer::input_area_height_for("hello", 80), 1);
     }
 
-    #[test]
-    fn input_area_height_wraps_long_line() {
+    #[tokio::test]
+    async fn input_area_height_wraps_long_line() {
         // 80 chars at width 20 = 4 visual lines → capped at 4
         let input = "a".repeat(80);
         assert_eq!(LayoutRenderer::input_area_height_for(&input, 20), 4);
     }
 
-    #[test]
-    fn input_area_height_capped_at_max() {
+    #[tokio::test]
+    async fn input_area_height_capped_at_max() {
         // 200 chars at width 10 = 20 visual lines → capped at 6
         let input = "a".repeat(200);
         assert_eq!(LayoutRenderer::input_area_height_for(&input, 10), 6);
     }
 
-    #[test]
-    fn input_area_height_multiline_no_wrap() {
+    #[tokio::test]
+    async fn input_area_height_multiline_no_wrap() {
         // 3 short lines at width 80 = 3 visual lines
         let input = "line1\nline2\nline3";
         assert_eq!(LayoutRenderer::input_area_height_for(input, 80), 3);
     }
 
-    #[test]
-    fn input_area_height_multiline_with_wrap() {
+    #[tokio::test]
+    async fn input_area_height_multiline_with_wrap() {
         // "a".repeat(20) = 2 visual lines at width 10
         // "b".repeat(10) = 1 visual line at width 10
         // Total: 3 visual lines
@@ -45,8 +45,8 @@ use super::layout::LayoutRenderer;
         assert_eq!(LayoutRenderer::input_area_height_for(&input, 10), 3);
     }
 
-    #[test]
-    fn input_area_height_zero_width_uses_minimum() {
+    #[tokio::test]
+    async fn input_area_height_zero_width_uses_minimum() {
         // wrap_width.max(1) guards against zero
         let input = "hello";
         let result = LayoutRenderer::input_area_height_for(input, 0);
@@ -65,13 +65,13 @@ use ratatui::layout::Rect;
 use ratatui::Terminal;
 
 /// Build an llamacpp app with the given discovered models and picker list.
-fn llamacpp_app(discovered: Vec<DiscoveredModel>, models: Vec<String>, index: usize) -> App {
+async fn llamacpp_app(discovered: Vec<DiscoveredModel>, models: Vec<String>, index: usize) -> App {
     let mut config = Config::default();
     config.provider.settings = ProviderSettings::LlamaCpp(LlamaCppSettings {
         url: "http://127.0.0.1:8080".to_string(),
         api_key: "k".to_string(),
     });
-    let mut app = App::new(config, std::path::PathBuf::from("."));
+    let mut app = App::new(config, std::path::PathBuf::from(".")).await;
     app.config.discovered_models = discovered;
     app.modal.model_select_models = models;
     app.modal.model_select_index = index;
@@ -80,7 +80,7 @@ fn llamacpp_app(discovered: Vec<DiscoveredModel>, models: Vec<String>, index: us
 }
 
 /// Build an openai app with the given models and per-model vision flags.
-fn openai_app(models: Vec<String>, vision: Vec<bool>, index: usize) -> App {
+async fn openai_app(models: Vec<String>, vision: Vec<bool>, index: usize) -> App {
     let mut config = Config::default();
     for (i, name) in models.iter().enumerate() {
         config.provider.models.push(ModelConfig {
@@ -89,7 +89,7 @@ fn openai_app(models: Vec<String>, vision: Vec<bool>, index: usize) -> App {
             vision: vision.get(i).copied().unwrap_or(false),
         });
     }
-    let mut app = App::new(config, std::path::PathBuf::from("."));
+    let mut app = App::new(config, std::path::PathBuf::from(".")).await;
     app.modal.model_select_models = models;
     app.modal.model_select_index = index;
     app.modal.model_select_scroll_offset = 0;
@@ -123,18 +123,16 @@ fn render_grid(app: &mut App) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn model_select_header_row_present() {
-    let mut app = llamacpp_app(
-        vec![DiscoveredModel {
+#[tokio::test]
+async fn model_select_header_row_present() {
+    let mut app = llamacpp_app(        vec![DiscoveredModel {
             name: "coder-27b".into(),
             context_length: Some(4096),
             loaded: Some(true),
             vision: Some(true),
         }],
         vec!["coder-27b".into()],
-        0,
-    );
+        0,).await;
     let grid = render_grid(&mut app);
     // The header row contains the three column labels.
     let header = grid
@@ -145,12 +143,11 @@ fn model_select_header_row_present() {
     assert!(header.contains("Vision"), "header has 'Vision': {header}");
 }
 
-#[test]
-fn model_select_name_column_aligned() {
+#[tokio::test]
+async fn model_select_name_column_aligned() {
     // Two models of different lengths; the Name column must start at the same
     // x on the header row and on every model row.
-    let mut app = llamacpp_app(
-        vec![
+    let mut app = llamacpp_app(        vec![
             DiscoveredModel {
                 name: "alpha".into(),
                 context_length: None,
@@ -165,8 +162,7 @@ fn model_select_name_column_aligned() {
             },
         ],
         vec!["alpha".into(), "bravo-longer-model-name".into()],
-        0,
-    );
+        0,).await;
     let grid = render_grid(&mut app);
     let header = grid.iter().find(|r| r.contains("Name")).unwrap();
     // Visual (char) column of the Name header — byte offsets differ between
@@ -187,10 +183,9 @@ fn model_select_name_column_aligned() {
     }
 }
 
-#[test]
-fn model_select_loaded_icons_llamacpp() {
-    let mut app = llamacpp_app(
-        vec![
+#[tokio::test]
+async fn model_select_loaded_icons_llamacpp() {
+    let mut app = llamacpp_app(        vec![
             DiscoveredModel {
                 name: "loaded".into(),
                 context_length: None,
@@ -211,8 +206,7 @@ fn model_select_loaded_icons_llamacpp() {
             },
         ],
         vec!["loaded".into(), "unloaded".into(), "unknown".into()],
-        0,
-    );
+        0,).await;
     let grid = render_grid(&mut app);
     let loaded_row = grid.iter().find(|r| r.contains("loaded")).unwrap();
     assert!(loaded_row.contains('●'), "loaded row has ●: {loaded_row}");
@@ -222,9 +216,9 @@ fn model_select_loaded_icons_llamacpp() {
     assert!(unknown_row.contains('?'), "unknown row has ?: {unknown_row}");
 }
 
-#[test]
-fn model_select_loaded_dash_openai() {
-    let mut app = openai_app(vec!["m1".into(), "m2".into()], vec![true, false], 0);
+#[tokio::test]
+async fn model_select_loaded_dash_openai() {
+    let mut app = openai_app(vec!["m1".into(), "m2".into()], vec![true, false], 0).await;
     let grid = render_grid(&mut app);
     for name in ["m1", "m2"] {
         let row = grid.iter().find(|r| r.contains(name)).unwrap();
@@ -233,9 +227,9 @@ fn model_select_loaded_dash_openai() {
     }
 }
 
-#[test]
-fn model_select_vision_column() {
-    let mut app = openai_app(vec!["vision".into(), "text".into()], vec![true, false], 0);
+#[tokio::test]
+async fn model_select_vision_column() {
+    let mut app = openai_app(vec!["vision".into(), "text".into()], vec![true, false], 0).await;
     let grid = render_grid(&mut app);
     let vision_row = grid.iter().find(|r| r.contains("vision")).unwrap();
     assert!(vision_row.contains('◉'), "vision row has ◉: {vision_row}");
@@ -244,8 +238,8 @@ fn model_select_vision_column() {
     assert!(text_row.contains('-'), "text row has '-' vision: {text_row}");
 }
 
-#[test]
-fn model_select_selected_row_arrow() {
+#[tokio::test]
+async fn model_select_selected_row_arrow() {
     let mut app = llamacpp_app(
         vec![
             DiscoveredModel {
@@ -263,7 +257,8 @@ fn model_select_selected_row_arrow() {
         ],
         vec!["first".into(), "second".into()],
         1, // select the second row
-    );
+    )
+    .await;
     let grid = render_grid(&mut app);
     let selected_row = grid.iter().find(|r| r.contains("second")).unwrap();
     assert!(selected_row.contains('→'), "selected row has →: {selected_row}");
@@ -271,20 +266,18 @@ fn model_select_selected_row_arrow() {
     assert!(!other_row.contains('→'), "unselected row has no →: {other_row}");
 }
 
-#[test]
-fn model_select_long_name_truncated() {
+#[tokio::test]
+async fn model_select_long_name_truncated() {
     // A name far longer than the clamped popup width must be front-truncated.
     let long = "x".repeat(200);
-    let mut app = llamacpp_app(
-        vec![DiscoveredModel {
+    let mut app = llamacpp_app(        vec![DiscoveredModel {
             name: long.clone(),
             context_length: None,
             loaded: Some(true),
             vision: None,
         }],
         vec![long.clone()],
-        0,
-    );
+        0,).await;
     let grid = render_grid(&mut app);
     let row = grid
         .iter()
@@ -298,8 +291,8 @@ fn model_select_long_name_truncated() {
     );
 }
 
-#[test]
-fn model_select_truncate_front_helper() {
+#[tokio::test]
+async fn model_select_truncate_front_helper() {
     use ratatui_widgets::AutocompletePopup;
     assert_eq!(AutocompletePopup::truncate_front_str("short", 10), "short");
     let t = AutocompletePopup::truncate_front_str("abcdefghij", 5);
@@ -312,8 +305,8 @@ fn model_select_truncate_front_helper() {
 // ChatRenderer — separator + temp-buffer pre-fill
 // ---------------------------------------------------------------------------
 
-#[test]
-fn total_height_includes_separators() {
+#[tokio::test]
+async fn total_height_includes_separators() {
     use crate::tui::hook_display::HookDisplay;
     use crate::tui::messages::{ChatMessage, ChatRenderer, UserMessage};
     use crate::tui::thinking_display::ThinkingDisplay;
@@ -339,8 +332,8 @@ fn total_height_includes_separators() {
     assert_eq!(total, sum + (messages.len() - 1), "N-1 separators");
 }
 
-#[test]
-fn render_empty_assistant_row_is_theme_bg() {
+#[tokio::test]
+async fn render_empty_assistant_row_is_theme_bg() {
     // Direct regression test for the black bar: an empty assistant message
     // must render its row as theme.bg, never the terminal default background.
     use crate::tui::messages::{AssistantMessage, ChatMessage, ChatRenderer};
@@ -348,7 +341,7 @@ fn render_empty_assistant_row_is_theme_bg() {
     let theme = Theme::gh_dark();
     let width = 40u16;
     let height = 10u16;
-    let mut app = App::new(Config::default(), std::path::PathBuf::from("."));
+    let mut app = App::new(Config::default(), std::path::PathBuf::from(".")).await;
     app.chat
         .chat_messages
         .push(ChatMessage::Assistant(AssistantMessage { content: String::new() }));
@@ -371,8 +364,8 @@ fn render_empty_assistant_row_is_theme_bg() {
     }
 }
 
-#[test]
-fn render_separator_rows_are_theme_bg() {
+#[tokio::test]
+async fn render_separator_rows_are_theme_bg() {
     // With two messages, the row between them (the separator) must carry
     // theme.bg in the frame buffer.
     use crate::tui::messages::{ChatMessage, ChatRenderer, UserMessage};
@@ -380,7 +373,7 @@ fn render_separator_rows_are_theme_bg() {
     let theme = Theme::gh_dark();
     let width = 40u16;
     let height = 10u16;
-    let mut app = App::new(Config::default(), std::path::PathBuf::from("."));
+    let mut app = App::new(Config::default(), std::path::PathBuf::from(".")).await;
     app.chat
         .chat_messages
         .push(ChatMessage::User(UserMessage { content: "one".into() }));

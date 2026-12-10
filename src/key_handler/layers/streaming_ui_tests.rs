@@ -13,16 +13,16 @@ fn make_key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
     }
 }
 
-fn make_app() -> App {
+async fn make_app() -> App {
     App::new(
         crate::config::Config::default(),
         std::path::PathBuf::from("."),
-    )
+    ).await
 }
 
-#[test]
-fn f1_opens_help_popup() {
-    let mut app = make_app();
+#[tokio::test]
+async fn f1_opens_help_popup() {
+    let mut app = make_app().await;
     assert_eq!(app.modal.state, AppState::Idle);
 
     let key = make_key(KeyCode::F(1), KeyModifiers::NONE);
@@ -32,9 +32,9 @@ fn f1_opens_help_popup() {
     assert_eq!(app.modal.state, AppState::HelpPopup);
 }
 
-#[test]
-fn ctrl_o_toggles_thinking_display() {
-    let mut app = make_app();
+#[tokio::test]
+async fn ctrl_o_toggles_thinking_display() {
+    let mut app = make_app().await;
     app.config.thinking_display = ThinkingDisplay::Collapsed;
 
     let key = make_key(KeyCode::Char('o'), KeyModifiers::CONTROL);
@@ -44,9 +44,9 @@ fn ctrl_o_toggles_thinking_display() {
     assert_eq!(app.config.thinking_display, ThinkingDisplay::Expanded);
 }
 
-#[test]
-fn ctrl_slash_toggles_thinking_display() {
-    let mut app = make_app();
+#[tokio::test]
+async fn ctrl_slash_toggles_thinking_display() {
+    let mut app = make_app().await;
     app.config.thinking_display = ThinkingDisplay::Expanded;
 
     let key = make_key(KeyCode::Char('/'), KeyModifiers::CONTROL);
@@ -56,9 +56,9 @@ fn ctrl_slash_toggles_thinking_display() {
     assert_eq!(app.config.thinking_display, ThinkingDisplay::Hidden);
 }
 
-#[test]
-fn ctrl_t_toggles_tool_output() {
-    let mut app = make_app();
+#[tokio::test]
+async fn ctrl_t_toggles_tool_output() {
+    let mut app = make_app().await;
 
     let key = make_key(KeyCode::Char('t'), KeyModifiers::CONTROL);
     let handled = handle_ui_shortcuts(&mut app, &key).unwrap();
@@ -66,9 +66,9 @@ fn ctrl_t_toggles_tool_output() {
     assert!(handled);
 }
 
-#[test]
-fn non_matching_key_returns_false() {
-    let mut app = make_app();
+#[tokio::test]
+async fn non_matching_key_returns_false() {
+    let mut app = make_app().await;
 
     let key = make_key(KeyCode::Char('x'), KeyModifiers::NONE);
     let handled = handle_ui_shortcuts(&mut app, &key).unwrap();
@@ -76,9 +76,9 @@ fn non_matching_key_returns_false() {
     assert!(!handled);
 }
 
-#[test]
-fn char_o_without_control_returns_false() {
-    let mut app = make_app();
+#[tokio::test]
+async fn char_o_without_control_returns_false() {
+    let mut app = make_app().await;
     let initial = app.config.thinking_display;
 
     let key = make_key(KeyCode::Char('o'), KeyModifiers::NONE);
@@ -88,9 +88,9 @@ fn char_o_without_control_returns_false() {
     assert_eq!(app.config.thinking_display, initial);
 }
 
-#[test]
-fn char_t_without_control_returns_false() {
-    let mut app = make_app();
+#[tokio::test]
+async fn char_t_without_control_returns_false() {
+    let mut app = make_app().await;
 
     let key = make_key(KeyCode::Char('t'), KeyModifiers::NONE);
     let handled = handle_ui_shortcuts(&mut app, &key).unwrap();
@@ -101,9 +101,9 @@ fn char_t_without_control_returns_false() {
 /// M-20 regression (review pass 2, M-1): a config persistence failure must
 /// not kill the app — the toggle still applies in memory and the arm returns
 /// `Ok(true)`.
-#[test]
-fn ctrl_o_toggles_even_when_config_save_fails() {
-    let mut app = make_app();
+#[tokio::test]
+async fn ctrl_o_toggles_even_when_config_save_fails() {
+    let mut app = make_app().await;
     // Point the config save at a path whose parent is a regular file, so
     // `create_dir_all` fails and the write cannot happen.
     let blocker = tempfile::NamedTempFile::new().expect("temp blocker file");
@@ -123,9 +123,9 @@ fn ctrl_o_toggles_even_when_config_save_fails() {
 }
 
 /// M-20 regression (review pass 2, M-1): same for the Ctrl+T tool-output arm.
-#[test]
-fn ctrl_t_toggles_even_when_config_save_fails() {
-    let mut app = make_app();
+#[tokio::test]
+async fn ctrl_t_toggles_even_when_config_save_fails() {
+    let mut app = make_app().await;
     let blocker = tempfile::NamedTempFile::new().expect("temp blocker file");
     app.config.config.config_path_override =
         Some(blocker.path().join("config.json"));

@@ -99,13 +99,13 @@ fn native_fn_display(fn_name: &NativeHookFn) -> &'static str {
     clippy::implicit_hasher,
     reason = "skill-name set; the default hasher is the only sensible representation"
 )]
-pub fn rebuild_hook_registry(
+pub async fn rebuild_hook_registry(
     skills: &[Skill],
     active_skills: &HashSet<String>,
     config_dir: &Path,
     cwd: &Path,
 ) -> HookRegistry {
-    let mut registry = load_all_hooks(config_dir, cwd);
+    let mut registry = load_all_hooks(config_dir, cwd).await;
     for name in active_skills {
         if let Some(skill) = skills.iter().find(|s| &s.name == name) {
             register_skill_hooks(&mut registry, skill);
@@ -247,9 +247,12 @@ pub(crate) async fn run_tui_hooks(
 /// blocked hook is an objection, not a veto).
 ///
 /// Returns `(blocked, blocked_error, results)` where `results` is the full
-/// `HookResult` per executed hook, in registry order; the caller
-/// interprets them (`PreToolUse` collects stdout, `PostToolUse` builds the
-/// framed instruction).
+/// `HookResult` per executed hook, in registry order. Callers use only the
+/// veto signal: `PreToolUse` acts on `blocked`/`blocked_error` alone (a
+/// successful hook's stdout never reaches the model), and `PostToolUse`
+/// collects *blocked* hooks' stderr as objections. The only model-bound
+/// stdout in the whole hooks system is the `PreCompact` success path
+/// (appended to the compaction summary) — see the module header.
 pub(crate) async fn run_tool_hooks(
     tx: &mpsc::Sender<AgentEvent>,
     registry: &HookRegistry,

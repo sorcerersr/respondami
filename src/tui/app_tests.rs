@@ -8,11 +8,11 @@ use crate::session::{RequestTokenUsage, Usage};
 use crate::skills::{Skill, SkillHook, SkillSource};
 use crate::hooks::HookKind;
 
-fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
+async fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
     let mut app = App::new(
         crate::config::Config::default(),
         std::path::PathBuf::from("."),
-    );
+    ).await;
     // Hermetic: drop any directory hooks loaded from the real config dir so
     // the exact-count assertions below are environment-independent.
     app.config.hook_registry = crate::hooks::HookRegistry::new();
@@ -31,8 +31,8 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
 }
 
     // Scroll behavior tests (pinned scroll, auto-scroll)
-    #[test]
-    fn scroll_up_sets_pinned_scroll_and_disables_auto_scroll() {
+    #[tokio::test]
+    async fn scroll_up_sets_pinned_scroll_and_disables_auto_scroll() {
         let mut chat = ChatState::new();
         chat.scroll_offset = 10;
         chat.auto_scroll = true;
@@ -45,8 +45,8 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert!(chat.pinned_scroll);
     }
 
-    #[test]
-    fn scroll_down_resumes_auto_scroll_when_at_bottom() {
+    #[tokio::test]
+    async fn scroll_down_resumes_auto_scroll_when_at_bottom() {
         let mut chat = ChatState::new();
         chat.scroll_offset = 0;
         chat.last_total_height = 20;
@@ -60,8 +60,8 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert!(chat.auto_scroll);
     }
 
-    #[test]
-    fn scroll_down_does_not_resume_when_not_at_bottom() {
+    #[tokio::test]
+    async fn scroll_down_does_not_resume_when_not_at_bottom() {
         let mut chat = ChatState::new();
         chat.scroll_offset = 0;
         chat.last_total_height = 100;
@@ -75,8 +75,8 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert!(!chat.auto_scroll);
     }
 
-    #[test]
-    fn scroll_to_bottom_sets_offset_to_max() {
+    #[tokio::test]
+    async fn scroll_to_bottom_sets_offset_to_max() {
         let mut chat = ChatState::new();
         chat.scroll_offset = 0;
         chat.last_total_height = 100;
@@ -87,14 +87,14 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(chat.scroll_offset, 90);
     }
 
-    #[test]
-    fn is_at_bottom_returns_true_when_no_content() {
+    #[tokio::test]
+    async fn is_at_bottom_returns_true_when_no_content() {
         let chat = ChatState::new();
         assert!(chat.is_at_bottom(3), "empty chat should be considered at bottom");
     }
 
-    #[test]
-    fn is_at_bottom_returns_true_when_at_exact_bottom() {
+    #[tokio::test]
+    async fn is_at_bottom_returns_true_when_at_exact_bottom() {
         let chat = ChatState {
             scroll_offset: 90,
             last_total_height: 100,
@@ -104,8 +104,8 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert!(chat.is_at_bottom(0), "exact bottom should return true");
     }
 
-    #[test]
-    fn is_at_bottom_returns_false_when_scrolled_up() {
+    #[tokio::test]
+    async fn is_at_bottom_returns_false_when_scrolled_up() {
         let chat = ChatState {
             scroll_offset: 0,
             last_total_height: 100,
@@ -115,8 +115,8 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert!(!chat.is_at_bottom(3), "scrolled to top should not be at bottom");
     }
 
-    #[test]
-    fn auto_scroll_guarded_by_pinned_scroll() {
+    #[tokio::test]
+    async fn auto_scroll_guarded_by_pinned_scroll() {
         // When pinned_scroll is true, auto_scroll should NOT be set
         let pinned_scroll = true;
         let should_set_auto_scroll = !pinned_scroll;
@@ -128,12 +128,12 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
     }
 
     // History navigation tests
-    #[test]
-    fn get_history_message_returns_user_messages_in_reverse_order() {
+    #[tokio::test]
+    async fn get_history_message_returns_user_messages_in_reverse_order() {
         let mut app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         app.chat.chat_messages.push(ChatMessage::User(UserMessage {
             content: "first".to_string(),
         }));
@@ -149,12 +149,12 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(app.get_history_message(2), None);
     }
 
-    #[test]
-    fn get_history_message_skips_non_user_messages() {
+    #[tokio::test]
+    async fn get_history_message_skips_non_user_messages() {
         let mut app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         app.chat.chat_messages.push(ChatMessage::System(SystemMessage {
             content: "system".to_string(),
         }));
@@ -166,21 +166,21 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(app.get_history_message(1), None);
     }
 
-    #[test]
-    fn get_history_message_empty_chat() {
+    #[tokio::test]
+    async fn get_history_message_empty_chat() {
         let app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         assert_eq!(app.get_history_message(0), None);
     }
 
-    #[test]
-    fn history_message_count() {
+    #[tokio::test]
+    async fn history_message_count() {
         let mut app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         app.chat.chat_messages.push(ChatMessage::User(UserMessage {
             content: "a".to_string(),
         }));
@@ -194,12 +194,12 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(app.history_message_count(), 2);
     }
 
-    #[test]
-    fn reset_history_clears_state() {
+    #[tokio::test]
+    async fn reset_history_clears_state() {
         let mut app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         app.editor.history_index = 3;
         app.editor.saved_input = Some("test".to_string());
         app.editor.saved_cursor = 5;
@@ -212,10 +212,9 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
     }
 
     // Skill activation tests (`/skillname` path: set + hook registry sync)
-    #[test]
-    fn activate_skill_registers_hooks_on_new_activation() {
-        let mut app = app_with_skill(
-            "refine",
+    #[tokio::test]
+    async fn activate_skill_registers_hooks_on_new_activation() {
+        let mut app = app_with_skill(            "refine",
             vec![SkillHook {
                 event: crate::hooks::HookEvent::PreToolUse,
                 command: "sh /skills/refine/scripts/enforce.sh".to_string(),
@@ -223,8 +222,7 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
                 kind: HookKind::Command,
                 native_fn: None,
                 native_args: Vec::new(),
-            }],
-        );
+            }],).await;
 
         let newly = app.activate_skill("refine");
 
@@ -236,10 +234,9 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(hooks[0].skill_name, Some("refine".to_string()));
     }
 
-    #[test]
-    fn activate_skill_second_activation_no_duplicate_hooks() {
-        let mut app = app_with_skill(
-            "refine",
+    #[tokio::test]
+    async fn activate_skill_second_activation_no_duplicate_hooks() {
+        let mut app = app_with_skill(            "refine",
             vec![SkillHook {
                 event: crate::hooks::HookEvent::PreToolUse,
                 command: "sh /skills/refine/scripts/enforce.sh".to_string(),
@@ -247,8 +244,7 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
                 kind: HookKind::Command,
                 native_fn: None,
                 native_args: Vec::new(),
-            }],
-        );
+            }],).await;
 
         assert!(app.activate_skill("refine"));
         assert!(!app.activate_skill("refine"));
@@ -262,9 +258,9 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         );
     }
 
-    #[test]
-    fn activate_skill_unknown_name_updates_set_without_hooks() {
-        let mut app = app_with_skill("refine", Vec::new());
+    #[tokio::test]
+    async fn activate_skill_unknown_name_updates_set_without_hooks() {
+        let mut app = app_with_skill("refine", Vec::new()).await;
 
         let newly = app.activate_skill("nonexistent");
 
@@ -274,12 +270,12 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
     }
 
     // Token usage reset tests (session boundary vs turn boundary)
-    #[test]
-    fn reset_for_new_session_zeroes_all_usage() {
+    #[tokio::test]
+    async fn reset_for_new_session_zeroes_all_usage() {
         let mut app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         // Simulate a used session
         app.session.current_request_usage = RequestTokenUsage {
             input_tokens: 75_000,
@@ -300,12 +296,12 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(app.session.cumulative_usage.output_tokens, 0);
     }
 
-    #[test]
-    fn reset_request_usage_preserves_input_for_delta_accounting() {
+    #[tokio::test]
+    async fn reset_request_usage_preserves_input_for_delta_accounting() {
         let mut app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         app.session.current_request_usage = RequestTokenUsage {
             input_tokens: 50_000,
             output_tokens: 8_000,
@@ -321,12 +317,12 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert!(!app.session.current_request_usage.estimated);
     }
 
-    #[test]
-    fn accumulate_after_full_reset_records_first_usage_without_stale_inflation() {
+    #[tokio::test]
+    async fn accumulate_after_full_reset_records_first_usage_without_stale_inflation() {
         let mut app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         // Stale usage from a previous session
         app.session.current_request_usage = RequestTokenUsage {
             input_tokens: 75_000,
@@ -353,7 +349,7 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
     // Live model state tests (Phase 3: ConfigState vision/loaded/discovered +
     // live_config injection + switch_model divergence)
 
-    fn llamacpp_app() -> App {
+    async fn llamacpp_app() -> App {
         let mut config = crate::config::Config::default();
         config.provider.settings = crate::provider::ProviderSettings::LlamaCpp(
             crate::provider::LlamaCppSettings {
@@ -363,12 +359,12 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         );
         config.provider.models.clear();
         config.provider.active_model.clear();
-        App::new(config, std::path::PathBuf::from("."))
+        App::new(config, std::path::PathBuf::from(".")).await
     }
 
-    #[test]
-    fn app_new_llamacpp_placeholder() {
-        let app = llamacpp_app();
+    #[tokio::test]
+    async fn app_new_llamacpp_placeholder() {
+        let app = llamacpp_app().await;
         assert_eq!(app.config.model_name, "…");
         assert_eq!(app.config.context_window, 32768);
         assert!(!app.config.vision);
@@ -376,21 +372,21 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(app.config.discovered_models.len(), 0);
     }
 
-    #[test]
-    fn app_new_openai_from_config() {
+    #[tokio::test]
+    async fn app_new_openai_from_config() {
         let app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         assert_eq!(app.config.model_name, "llama3.2");
         assert_eq!(app.config.context_window, 32768);
         assert!(app.config.vision);
         assert_eq!(app.config.loaded, None);
     }
 
-    #[test]
-    fn live_config_llamacpp_injects_synthetic_entry() {
-        let mut app = llamacpp_app();
+    #[tokio::test]
+    async fn live_config_llamacpp_injects_synthetic_entry() {
+        let mut app = llamacpp_app().await;
         app.config.model_name = "coder-27b".to_string();
         app.config.context_window = 200192;
         app.config.vision = false;
@@ -400,12 +396,12 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert!(!live.provider.active_vision());
     }
 
-    #[test]
-    fn live_config_openai_updates_existing_entry() {
+    #[tokio::test]
+    async fn live_config_openai_updates_existing_entry() {
         let mut app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         // The default config has one model (llama3.2). Change the live values.
         app.config.model_name = "llama3.2".to_string();
         app.config.context_window = 12345;
@@ -416,9 +412,9 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert!(!live.provider.active_vision());
     }
 
-    #[test]
-    fn resolve_discovered_returns_fields() {
-        let mut app = llamacpp_app();
+    #[tokio::test]
+    async fn resolve_discovered_returns_fields() {
+        let mut app = llamacpp_app().await;
         app.config.discovered_models = vec![crate::provider::DiscoveredModel {
             name: "coder-27b-vision".to_string(),
             context_length: Some(161072),
@@ -432,16 +428,16 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(loaded, Some(false));
     }
 
-    #[test]
-    fn resolve_discovered_missing_is_none() {
-        let app = llamacpp_app();
+    #[tokio::test]
+    async fn resolve_discovered_missing_is_none() {
+        let app = llamacpp_app().await;
         assert!(app.config.resolve_discovered("nope").is_none());
     }
 
-    #[test]
-    fn resolve_discovered_fallbacks() {
+    #[tokio::test]
+    async fn resolve_discovered_fallbacks() {
         // vision None → false, context_length None → 32768, loaded None → None.
-        let mut app = llamacpp_app();
+        let mut app = llamacpp_app().await;
         app.config.discovered_models = vec![crate::provider::DiscoveredModel {
             name: "mystery".to_string(),
             context_length: None,
@@ -456,7 +452,7 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
 
     #[tokio::test]
     async fn switch_model_llamacpp_updates_live_no_config_write() {
-        let mut app = llamacpp_app();
+        let mut app = llamacpp_app().await;
         app.config.discovered_models = vec![crate::provider::DiscoveredModel {
             name: "coder-27b-vision".to_string(),
             context_length: Some(161072),
@@ -473,12 +469,12 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(app.config.config.provider.models.len(), 0);
     }
 
-    #[test]
-    fn switch_model_openai_writes_config() {
+    #[tokio::test]
+    async fn switch_model_openai_writes_config() {
         let mut app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         // Add a second model to switch to.
         app.config
             .config
@@ -508,9 +504,9 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         }
     }
 
-    #[test]
-    fn apply_fetched_models_startup_prefers_loaded() {
-        let mut app = llamacpp_app();
+    #[tokio::test]
+    async fn apply_fetched_models_startup_prefers_loaded() {
+        let mut app = llamacpp_app().await;
         app.apply_fetched_models(
             vec![
                 discovered("a", Some(1000), Some(false), None),
@@ -526,9 +522,9 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(app.config.discovered_models.len(), 3);
     }
 
-    #[test]
-    fn apply_fetched_models_startup_falls_back_to_unknown() {
-        let mut app = llamacpp_app();
+    #[tokio::test]
+    async fn apply_fetched_models_startup_falls_back_to_unknown() {
+        let mut app = llamacpp_app().await;
         app.apply_fetched_models(
             vec![
                 discovered("a", Some(1000), Some(false), None),
@@ -541,9 +537,9 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(app.config.context_window, 32768); // None → default
     }
 
-    #[test]
-    fn apply_fetched_models_startup_falls_back_to_first() {
-        let mut app = llamacpp_app();
+    #[tokio::test]
+    async fn apply_fetched_models_startup_falls_back_to_first() {
+        let mut app = llamacpp_app().await;
         app.apply_fetched_models(
             vec![discovered("a", Some(1000), Some(false), None), discovered("b", Some(2000), Some(false), None)],
             false,
@@ -553,9 +549,9 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(app.config.context_window, 1000);
     }
 
-    #[test]
-    fn apply_fetched_models_refresh_keeps_current() {
-        let mut app = llamacpp_app();
+    #[tokio::test]
+    async fn apply_fetched_models_refresh_keeps_current() {
+        let mut app = llamacpp_app().await;
         app.config.model_name = "b".to_string();
         app.apply_fetched_models(
             vec![
@@ -571,9 +567,9 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(app.config.loaded, Some(true));
     }
 
-    #[test]
-    fn apply_fetched_models_empty_keeps_state() {
-        let mut app = llamacpp_app();
+    #[tokio::test]
+    async fn apply_fetched_models_empty_keeps_state() {
+        let mut app = llamacpp_app().await;
         app.config.model_name = "keepme".to_string();
         app.config.context_window = 4242;
         app.apply_fetched_models(vec![], false);
@@ -584,9 +580,9 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
 
     // mark_model_loaded: turn-start loaded-state update (status bar + picker)
 
-    #[test]
-    fn mark_model_loaded_llamacpp_sets_both() {
-        let mut app = llamacpp_app();
+    #[tokio::test]
+    async fn mark_model_loaded_llamacpp_sets_both() {
+        let mut app = llamacpp_app().await;
         app.config.model_name = "coder-27b".to_string();
         app.config.discovered_models = vec![discovered("coder-27b", Some(1000), Some(false), None)];
         app.start_streaming("hi");
@@ -594,19 +590,19 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(app.config.discovered_models[0].loaded, Some(true));
     }
 
-    #[test]
-    fn mark_model_loaded_openai_noop() {
+    #[tokio::test]
+    async fn mark_model_loaded_openai_noop() {
         let mut app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         app.start_streaming("hi");
         assert_eq!(app.config.loaded, None);
     }
 
-    #[test]
-    fn mark_model_loaded_missing_entry_only_config() {
-        let mut app = llamacpp_app();
+    #[tokio::test]
+    async fn mark_model_loaded_missing_entry_only_config() {
+        let mut app = llamacpp_app().await;
         app.config.model_name = "not-in-list".to_string();
         app.config.discovered_models = vec![discovered("other", Some(1000), Some(false), None)];
         app.start_streaming("hi");
@@ -620,14 +616,14 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         let mut app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         app.spawn_model_fetch(false);
         assert!(app.model_fetch.is_none());
     }
 
     #[tokio::test]
     async fn spawn_model_fetch_sets_receiver_for_llamacpp() {
-        let mut app = llamacpp_app();
+        let mut app = llamacpp_app().await;
         app.spawn_model_fetch(false);
         assert!(app.model_fetch.is_some());
         // Let the task run a bit; the receiver should be present (or the
@@ -649,7 +645,7 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         );
         config.provider.models.clear();
         config.provider.active_model.clear();
-        let mut app = App::new(config, std::path::PathBuf::from("."));
+        let mut app = App::new(config, std::path::PathBuf::from(".")).await;
         app.spawn_model_fetch(false);
         let Some((rx, _)) = app.model_fetch.take() else {
             panic!("expected an in-flight model fetch");
@@ -671,8 +667,8 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
 
     // WorkMode tests (serde round-trip, toggle_mode, config default)
 
-    #[test]
-    fn work_mode_serde_roundtrip() {
+    #[tokio::test]
+    async fn work_mode_serde_roundtrip() {
         let sdd = crate::tui::WorkMode::Sdd;
         let normal = crate::tui::WorkMode::Normal;
         assert_eq!(serde_json::to_string(&sdd).unwrap(), "\"sdd\"");
@@ -684,42 +680,42 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         );
     }
 
-    #[test]
-    fn work_mode_invalid_deserializes_to_sdd() {
+    #[tokio::test]
+    async fn work_mode_invalid_deserializes_to_sdd() {
         // An invalid value deserializes to the default (Sdd).
         let mode: crate::tui::WorkMode =
             serde_json::from_str("\"bogus\"").unwrap_or_default();
         assert_eq!(mode, crate::tui::WorkMode::Sdd);
     }
 
-    #[test]
-    fn work_mode_default_is_sdd() {
+    #[tokio::test]
+    async fn work_mode_default_is_sdd() {
         assert_eq!(
             crate::tui::WorkMode::default(),
             crate::tui::WorkMode::Sdd
         );
     }
 
-    #[test]
-    fn work_mode_label_and_toggled() {
+    #[tokio::test]
+    async fn work_mode_label_and_toggled() {
         assert_eq!(crate::tui::WorkMode::Sdd.label(), "sdd");
         assert_eq!(crate::tui::WorkMode::Normal.label(), "normal");
         assert_eq!(crate::tui::WorkMode::Sdd.toggled(), crate::tui::WorkMode::Normal);
         assert_eq!(crate::tui::WorkMode::Normal.toggled(), crate::tui::WorkMode::Sdd);
     }
 
-    #[test]
-    fn config_default_mode_is_sdd() {
+    #[tokio::test]
+    async fn config_default_mode_is_sdd() {
         let config = crate::config::Config::default();
         assert_eq!(config.mode, crate::tui::WorkMode::Sdd);
     }
 
-    #[test]
-    fn toggle_mode_flips_and_mirrors() {
+    #[tokio::test]
+    async fn toggle_mode_flips_and_mirrors() {
         let mut app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         assert_eq!(app.mode, crate::tui::WorkMode::Sdd);
         app.toggle_mode();
         assert_eq!(app.mode, crate::tui::WorkMode::Normal);
@@ -733,14 +729,14 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
     // push_token — empty token guard
     // ---------------------------------------------------------------------------
 
-    #[test]
-    fn push_token_empty_creates_no_message() {
+    #[tokio::test]
+    async fn push_token_empty_creates_no_message() {
         // A fresh app whose last message is a user message: push_token("")
         // must not create an empty Assistant message.
         let mut app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         app.add_user_message("hello");
         let before = app.chat.chat_messages.len();
 
@@ -754,14 +750,14 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
         assert_eq!(app.agent.streaming_content, "");
     }
 
-    #[test]
-    fn push_token_empty_after_assistant_is_noop() {
+    #[tokio::test]
+    async fn push_token_empty_after_assistant_is_noop() {
         // After a real assistant message exists, push_token("") must not
         // append to it.
         let mut app = App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         app.add_user_message("hello");
         app.push_token("world");
         assert!(

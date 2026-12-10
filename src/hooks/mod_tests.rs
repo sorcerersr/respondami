@@ -237,8 +237,8 @@ fn register_skill_hooks_re_register_does_not_touch_other_skills() {
 // rebuild_hook_registry
 // ---------------------------------------------------------------------------
 
-#[test]
-fn rebuild_hook_registry_includes_active_skill_hooks() {
+#[tokio::test]
+async fn rebuild_hook_registry_includes_active_skill_hooks() {
     let config_dir = TempDir::new().unwrap();
     let cwd = TempDir::new().unwrap();
     let skill = make_skill(
@@ -266,14 +266,14 @@ fn rebuild_hook_registry_includes_active_skill_hooks() {
     let skills = vec![skill, inactive];
     let active: HashSet<String> = HashSet::from(["active".to_string()]);
 
-    let registry = rebuild_hook_registry(&skills, &active, config_dir.path(), cwd.path());
+    let registry = rebuild_hook_registry(&skills, &active, config_dir.path(), cwd.path()).await;
     assert_eq!(registry.total_count(), 1);
     assert!(registry.has_hooks(HookEvent::Stop));
     assert_eq!(registry.hooks(HookEvent::Stop)[0].name, "active:echo bye");
 }
 
-#[test]
-fn rebuild_hook_registry_empty_active_set() {
+#[tokio::test]
+async fn rebuild_hook_registry_empty_active_set() {
     let config_dir = TempDir::new().unwrap();
     let cwd = TempDir::new().unwrap();
     let skill = make_skill(
@@ -288,12 +288,12 @@ fn rebuild_hook_registry_empty_active_set() {
         }],
     );
     let active: HashSet<String> = HashSet::new();
-    let registry = rebuild_hook_registry(&[skill], &active, config_dir.path(), cwd.path());
+    let registry = rebuild_hook_registry(&[skill], &active, config_dir.path(), cwd.path()).await;
     assert_eq!(registry.total_count(), 0);
 }
 
-#[test]
-fn rebuild_hook_registry_merges_directory_hooks() {
+#[tokio::test]
+async fn rebuild_hook_registry_merges_directory_hooks() {
     let config_dir = TempDir::new().unwrap();
     let cwd = TempDir::new().unwrap();
     // A project directory hook.
@@ -317,7 +317,7 @@ fn rebuild_hook_registry_merges_directory_hooks() {
         }],
     );
     let active: HashSet<String> = HashSet::from(["s".to_string()]);
-    let registry = rebuild_hook_registry(&[skill], &active, config_dir.path(), cwd.path());
+    let registry = rebuild_hook_registry(&[skill], &active, config_dir.path(), cwd.path()).await;
     assert_eq!(registry.total_count(), 2);
     assert!(registry.has_hooks(HookEvent::PreToolUse));
     assert!(registry.has_hooks(HookEvent::Stop));

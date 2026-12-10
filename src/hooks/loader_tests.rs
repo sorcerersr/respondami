@@ -204,15 +204,15 @@ fn remove_skill_hooks_empty_registry_is_noop() {
 // Directory-based hooks
 // ---------------------------------------------------------------------------
 
-#[test]
-fn load_directory_hooks_empty_dir() {
+#[tokio::test]
+async fn load_directory_hooks_empty_dir() {
     let dir = TempDir::new().unwrap();
-    let hooks = load_directory_hooks(dir.path(), HookSource::Project);
+    let hooks = load_directory_hooks(dir.path(), HookSource::Project).await;
     assert!(hooks.is_empty());
 }
 
-#[test]
-fn load_directory_hooks_finds_scripts() {
+#[tokio::test]
+async fn load_directory_hooks_finds_scripts() {
     let dir = TempDir::new().unwrap();
     let hooks_dir = dir.path().join("hooks");
     let pre_tool_use_dir = hooks_dir.join("PreToolUse");
@@ -228,15 +228,15 @@ fn load_directory_hooks_finds_scripts() {
     // Create a non-shell file (should be ignored)
     fs::write(pre_tool_use_dir.join("readme.txt"), "not a script").unwrap();
 
-    let hooks = load_directory_hooks(dir.path(), HookSource::Project);
+    let hooks = load_directory_hooks(dir.path(), HookSource::Project).await;
     assert_eq!(hooks.len(), 1);
     assert_eq!(hooks[0].event, HookEvent::PreToolUse);
     assert_eq!(hooks[0].name, "security-check.sh");
     assert!(hooks[0].command.contains("security-check.sh"));
 }
 
-#[test]
-fn load_directory_hooks_multiple_events() {
+#[tokio::test]
+async fn load_directory_hooks_multiple_events() {
     let dir = TempDir::new().unwrap();
     let hooks_dir = dir.path().join("hooks");
     for event in HookEvent::all() {
@@ -245,15 +245,15 @@ fn load_directory_hooks_multiple_events() {
         fs::write(event_dir.join("test.sh"), "#!/bin/bash").unwrap();
     }
 
-    let hooks = load_directory_hooks(dir.path(), HookSource::Global);
+    let hooks = load_directory_hooks(dir.path(), HookSource::Global).await;
     assert_eq!(hooks.len(), 6);
     for event in HookEvent::all() {
         assert!(hooks.iter().any(|h| h.event == *event));
     }
 }
 
-#[test]
-fn load_directory_hooks_sorted_by_name() {
+#[tokio::test]
+async fn load_directory_hooks_sorted_by_name() {
     let dir = TempDir::new().unwrap();
     let hooks_dir = dir.path().join("hooks");
     let stop_dir = hooks_dir.join("Stop");
@@ -262,14 +262,14 @@ fn load_directory_hooks_sorted_by_name() {
     fs::write(stop_dir.join("b-zap.sh"), "").unwrap();
     fs::write(stop_dir.join("a-first.sh"), "").unwrap();
 
-    let hooks = load_directory_hooks(dir.path(), HookSource::Global);
+    let hooks = load_directory_hooks(dir.path(), HookSource::Global).await;
     assert_eq!(hooks.len(), 2);
     assert_eq!(hooks[0].name, "a-first.sh");
     assert_eq!(hooks[1].name, "b-zap.sh");
 }
 
-#[test]
-fn load_directory_hooks_path_with_space_and_quote_has_script() {
+#[tokio::test]
+async fn load_directory_hooks_path_with_space_and_quote_has_script() {
     // M-4: a path with a space and a single quote must load with `script`
     // set so the executor spawns `bash <path>` (no `-c`, no quoting).
     let dir = TempDir::new().unwrap();
@@ -281,26 +281,65 @@ fn load_directory_hooks_path_with_space_and_quote_has_script() {
     let script_path = event_dir.join(script_name);
     fs::write(&script_path, "#!/bin/bash\necho ok").unwrap();
 
-    let hooks = load_directory_hooks(dir.path(), HookSource::Project);
+    let hooks = load_directory_hooks(dir.path(), HookSource::Project).await;
     assert_eq!(hooks.len(), 1);
     assert_eq!(hooks[0].name, script_name);
     assert_eq!(hooks[0].script.as_deref(), Some(script_path.as_path()));
+}
+
+#[tokio::test]
+async fn load_directory_hooks_skips_syntax_broken_script() {
+    // H-4 / AC-1: a script that fails `bash -n` would exit 2 at runtime —
+    // the protocol's "blocked" code — so discovery must skip it instead of
+    // letting one typo veto every firing.
+    let dir = TempDir::new().unwrap();
+    let hooks_dir = dir.path().join("hooks");
+    let event_dir = hooks_dir.join("PreToolUse");
+    fs::create_dir_all(&event_dir).unwrap();
+
+    fs::write(event_dir.join("good.sh"), "#!/bin/bash\necho ok").unwrap();
+    fs::write(event_dir.join("broken.sh"), "if then\n").unwrap();
+
+    let hooks = load_directory_hooks(dir.path(), HookSource::Project).await;
+    assert_eq!(hooks.len(), 1);
+    assert_eq!(hooks[0].name, "good.sh");
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn load_directory_hooks_skips_python_file_with_exec_bit() {
+    // H-4 / AC-2: any file with the execute bit is accepted by discovery and
+    // run through bash; a realistic Python file fails `bash -n` and must be
+    // skipped rather than becoming a false veto.
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let hooks_dir = dir.path().join("hooks");
+    let event_dir = hooks_dir.join("PreToolUse");
+    fs::create_dir_all(&event_dir).unwrap();
+
+    let py_path = event_dir.join("helper.py");
+    fs::write(&py_path, "def f(x):\n    return x + 1\n\nprint(f(2))\n").unwrap();
+    fs::set_permissions(&py_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let hooks = load_directory_hooks(dir.path(), HookSource::Project).await;
+    assert!(hooks.is_empty());
 }
 
 // ---------------------------------------------------------------------------
 // Combined loading
 // ---------------------------------------------------------------------------
 
-#[test]
-fn load_all_hooks_empty() {
+#[tokio::test]
+async fn load_all_hooks_empty() {
     let dir = TempDir::new().unwrap();
     let cwd = TempDir::new().unwrap();
-    let registry = load_all_hooks(dir.path(), cwd.path());
+    let registry = load_all_hooks(dir.path(), cwd.path()).await;
     assert_eq!(registry.total_count(), 0);
 }
 
-#[test]
-fn load_all_hooks_with_project_hooks() {
+#[tokio::test]
+async fn load_all_hooks_with_project_hooks() {
     let config_dir = TempDir::new().unwrap();
     let cwd = TempDir::new().unwrap();
 
@@ -313,7 +352,7 @@ fn load_all_hooks_with_project_hooks() {
     fs::create_dir_all(&project_hooks).unwrap();
     fs::write(project_hooks.join("project-hook.sh"), "#!/bin/bash").unwrap();
 
-    let registry = load_all_hooks(config_dir.path(), cwd.path());
+    let registry = load_all_hooks(config_dir.path(), cwd.path()).await;
     assert_eq!(registry.total_count(), 1);
     assert!(matches!(
         registry.hooks(HookEvent::PreToolUse)[0].source,

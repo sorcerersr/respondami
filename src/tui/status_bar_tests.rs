@@ -19,7 +19,7 @@ use unicode_width::UnicodeWidthStr;
         span.content.as_ref()
     }
 
-    fn llamacpp_app(loaded: Option<bool>, vision: bool) -> super::app::App {
+    async fn llamacpp_app(loaded: Option<bool>, vision: bool) -> super::app::App {
         let mut config = crate::config::Config::default();
         config.provider.settings = crate::provider::ProviderSettings::LlamaCpp(
             crate::provider::LlamaCppSettings {
@@ -29,16 +29,16 @@ use unicode_width::UnicodeWidthStr;
         );
         config.provider.models.clear();
         config.provider.active_model.clear();
-        let mut app = super::app::App::new(config, std::path::PathBuf::from("."));
+        let mut app = super::app::App::new(config, std::path::PathBuf::from(".")).await;
         app.config.loaded = loaded;
         app.config.vision = vision;
         app.config.model_name = "coder-27b".to_string();
         app
     }
 
-    #[test]
-    fn model_spans_llamacpp_loaded_no_vision() {
-        let app = llamacpp_app(Some(true), false);
+    #[tokio::test]
+    async fn model_spans_llamacpp_loaded_no_vision() {
+        let app = llamacpp_app(Some(true), false).await;
         let spans = build_model_spans(&app, &Theme::gh_dark(), false);
         // " ", "●", " ", "coder-27b", " │"
         assert_eq!(spans.len(), 5);
@@ -49,9 +49,9 @@ use unicode_width::UnicodeWidthStr;
         assert_eq!(span_text(&spans[4]), " │");
     }
 
-    #[test]
-    fn model_spans_llamacpp_not_loaded_vision() {
-        let app = llamacpp_app(Some(false), true);
+    #[tokio::test]
+    async fn model_spans_llamacpp_not_loaded_vision() {
+        let app = llamacpp_app(Some(false), true).await;
         let spans = build_model_spans(&app, &Theme::gh_dark(), false);
         // " ", "○", " ", "coder-27b", " ◉", " │"
         assert_eq!(spans.len(), 6);
@@ -60,21 +60,21 @@ use unicode_width::UnicodeWidthStr;
         assert_eq!(span_text(&spans[4]), " ◉");
     }
 
-    #[test]
-    fn model_spans_llamacpp_unknown_loaded() {
-        let app = llamacpp_app(None, false);
+    #[tokio::test]
+    async fn model_spans_llamacpp_unknown_loaded() {
+        let app = llamacpp_app(None, false).await;
         let spans = build_model_spans(&app, &Theme::gh_dark(), false);
         assert_eq!(spans.len(), 5);
         assert_eq!(span_text(&spans[1]), "?");
         assert_eq!(span_text(&spans[2]), " ");
     }
 
-    #[test]
-    fn model_spans_openai_no_loaded_icon() {
+    #[tokio::test]
+    async fn model_spans_openai_no_loaded_icon() {
         let mut app = super::app::App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         app.config.vision = true;
         app.config.model_name = "llama3.2".to_string();
         let spans = build_model_spans(&app, &Theme::gh_dark(), false);
@@ -84,8 +84,8 @@ use unicode_width::UnicodeWidthStr;
         assert_eq!(span_text(&spans[2]), " ◉");
     }
 
-    #[test]
-    fn gradient_0_is_green() {
+    #[tokio::test]
+    async fn gradient_0_is_green() {
         let color = gradient_color(0.0, &Theme::gh_dark());
         match color {
             Color::Rgb(r, g, b) => {
@@ -97,8 +97,8 @@ use unicode_width::UnicodeWidthStr;
         }
     }
 
-    #[test]
-    fn gradient_0_5_is_yellow() {
+    #[tokio::test]
+    async fn gradient_0_5_is_yellow() {
         let color = gradient_color(0.5, &Theme::gh_dark());
         match color {
             Color::Rgb(r, g, b) => {
@@ -110,8 +110,8 @@ use unicode_width::UnicodeWidthStr;
         }
     }
 
-    #[test]
-    fn gradient_1_is_red() {
+    #[tokio::test]
+    async fn gradient_1_is_red() {
         let color = gradient_color(1.0, &Theme::gh_dark());
         match color {
             Color::Rgb(r, g, b) => {
@@ -123,8 +123,8 @@ use unicode_width::UnicodeWidthStr;
         }
     }
 
-    #[test]
-    fn gradient_clamps_above_1() {
+    #[tokio::test]
+    async fn gradient_clamps_above_1() {
         let color = gradient_color(2.0, &Theme::gh_dark());
         match color {
             Color::Rgb(r, g, b) => {
@@ -136,8 +136,8 @@ use unicode_width::UnicodeWidthStr;
         }
     }
 
-    #[test]
-    fn gradient_clamps_below_0() {
+    #[tokio::test]
+    async fn gradient_clamps_below_0() {
         let color = gradient_color(-0.5, &Theme::gh_dark());
         match color {
             Color::Rgb(r, g, b) => {
@@ -149,37 +149,37 @@ use unicode_width::UnicodeWidthStr;
         }
     }
 
-    #[test]
-    fn gradient_nan_falls_back_to_accent() {
+    #[tokio::test]
+    async fn gradient_nan_falls_back_to_accent() {
         let color = gradient_color(f64::NAN, &Theme::gh_dark());
         assert_eq!(color, Color::Rgb(0x47, 0x8b, 0xe6));
     }
 
-    #[test]
-    fn gradient_midpoint_is_between_green_and_yellow() {
+    #[tokio::test]
+    async fn gradient_midpoint_is_between_green_and_yellow() {
         // 25% should be halfway between green and yellow
         let color = gradient_color(0.25, &Theme::gh_dark());
         let expected = interpolate_rgb(GRADIENT_GREEN, GRADIENT_YELLOW, 0.5);
         assert_eq!(color, expected);
     }
 
-    #[test]
-    fn format_k_under_1000() {
+    #[tokio::test]
+    async fn format_k_under_1000() {
         assert_eq!(format_k(500), "500");
     }
 
-    #[test]
-    fn format_k_over_1000() {
+    #[tokio::test]
+    async fn format_k_over_1000() {
         assert_eq!(format_k(131072), "131.1k");
     }
 
-    #[test]
-    fn format_k_exactly_1000() {
+    #[tokio::test]
+    async fn format_k_exactly_1000() {
         assert_eq!(format_k(1000), "1.0k");
     }
 
-    #[test]
-    fn git_branch_fresh_cache_returns_cached_value() {
+    #[tokio::test]
+    async fn git_branch_fresh_cache_returns_cached_value() {
         let detected_at = Instant::now();
         let mut cache = Some((Some(GitBranch::Ok("cached-branch".to_string())), detected_at));
 
@@ -191,8 +191,8 @@ use unicode_width::UnicodeWidthStr;
         assert_eq!(*at, detected_at);
     }
 
-    #[test]
-    fn git_branch_fresh_cache_keeps_none_result() {
+    #[tokio::test]
+    async fn git_branch_fresh_cache_keeps_none_result() {
         let detected_at = Instant::now();
         let mut cache = Some((None, detected_at));
 
@@ -204,8 +204,8 @@ use unicode_width::UnicodeWidthStr;
         assert_eq!(*at, detected_at);
     }
 
-    #[test]
-    fn git_branch_stale_cache_redetects() {
+    #[tokio::test]
+    async fn git_branch_stale_cache_redetects() {
         let stale = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
         let mut cache = Some((Some(GitBranch::Ok("cached-branch".to_string())), stale));
 
@@ -217,8 +217,8 @@ use unicode_width::UnicodeWidthStr;
         assert!(at > &stale, "stale cache must be re-detected");
     }
 
-    #[test]
-    fn git_branch_empty_cache_detects_and_stores() {
+    #[tokio::test]
+    async fn git_branch_empty_cache_detects_and_stores() {
         let before = Instant::now();
         let mut cache: Option<(Option<GitBranch>, Instant)> = None;
 
@@ -231,8 +231,8 @@ use unicode_width::UnicodeWidthStr;
     }
 
     // AC-1: the dedicated Subagent status-bar state (R-1)
-    #[test]
-    fn get_activity_subagent() {
+    #[tokio::test]
+    async fn get_activity_subagent() {
         let theme = Theme::gh_dark();
         let (label, color, animated) = get_activity(&super::mode::AppState::Subagent, &theme);
         assert_eq!(label, "◐ Subagent ◐");
@@ -241,8 +241,8 @@ use unicode_width::UnicodeWidthStr;
     }
 
     // AC-1: the other working states are unchanged by the new variant
-    #[test]
-    fn get_activity_other_states_unchanged() {
+    #[tokio::test]
+    async fn get_activity_other_states_unchanged() {
         let theme = Theme::gh_dark();
         let (label, color, animated) = get_activity(&super::mode::AppState::Streaming, &theme);
         assert_eq!(label, "◐ Streaming ◐");
@@ -258,8 +258,8 @@ use unicode_width::UnicodeWidthStr;
     }
 
     // AC-2: status bar mode segment (first span text + fg differ per mode)
-    #[test]
-    fn status_bar_mode_segment() {
+    #[tokio::test]
+    async fn status_bar_mode_segment() {
         let theme = super::theme::Theme::gh_dark();
         let sdd_spans = build_mode_spans(super::mode::WorkMode::Sdd, &theme, false);
         let normal_spans = build_mode_spans(super::mode::WorkMode::Normal, &theme, false);
@@ -272,8 +272,8 @@ use unicode_width::UnicodeWidthStr;
     }
 
     // AC-3: status bar phase segment (active skill → label)
-    #[test]
-    fn status_bar_phase_segment() {
+    #[tokio::test]
+    async fn status_bar_phase_segment() {
         let theme = super::theme::Theme::gh_dark();
         use std::collections::HashSet;
         // refine → design
@@ -329,11 +329,11 @@ use unicode_width::UnicodeWidthStr;
     /// An app with SDD mode + refine skill active (phase segment visible),
     /// vision off so the model segment is bare `model` (matches the design's
     /// canonical compact string).
-    fn sdd_refine_app() -> super::app::App {
+    async fn sdd_refine_app() -> super::app::App {
         let mut app = super::app::App::new(
             crate::config::Config::default(),
             std::path::PathBuf::from("."),
-        );
+        ).await;
         app.mode = super::mode::WorkMode::Sdd;
         app.active_skills.insert("refine".to_string());
         app.config.model_name = "model".to_string();
@@ -341,29 +341,29 @@ use unicode_width::UnicodeWidthStr;
         app
     }
 
-    #[test]
-    fn truncate_middle_no_truncation_when_fits() {
+    #[tokio::test]
+    async fn truncate_middle_no_truncation_when_fits() {
         assert_eq!(truncate_middle("main", 10), "main");
         // Exact fit: no ellipsis needed.
         assert_eq!(truncate_middle("main", 4), "main");
     }
 
-    #[test]
-    fn truncate_middle_middle_split() {
+    #[tokio::test]
+    async fn truncate_middle_middle_split() {
         // 10 chars at budget 8: ellipsis + head 4 + tail 3.
         assert_eq!(truncate_middle("respondami", 8), "resp…ami");
         // max_width 3: budget 2 → ellipsis + head 1 + tail 1.
         assert_eq!(truncate_middle("abcdef", 3), "a…f");
     }
 
-    #[test]
-    fn truncate_middle_min_widths() {
+    #[tokio::test]
+    async fn truncate_middle_min_widths() {
         assert_eq!(truncate_middle("main", 1), "…");
         assert_eq!(truncate_middle("main", 0), "…");
     }
 
-    #[test]
-    fn truncate_middle_wide_chars() {
+    #[tokio::test]
+    async fn truncate_middle_wide_chars() {
         // CJK: 6 chars × 2 = 12 columns. Budget 6: ellipsis + head 3 (1 char) + tail 2 (1 char).
         // Wide chars can't fill the budget exactly; the width must stay ≤ budget.
         let out = truncate_middle("プロジェクト", 6);
@@ -371,44 +371,44 @@ use unicode_width::UnicodeWidthStr;
         assert!(out.width() <= 6);
     }
 
-    #[test]
-    fn compact_budgets_no_shrink_when_fits() {
+    #[tokio::test]
+    async fn compact_budgets_no_shrink_when_fits() {
         // base 20 + cwd 10 + branch 5 = 35 ≤ 40 → full budgets.
         assert_eq!(compact_budgets("abcdefghij", Some("abcde"), 20, 40), (10, 5));
     }
 
-    #[test]
-    fn compact_budgets_shrinks_longer_first() {
+    #[tokio::test]
+    async fn compact_budgets_shrinks_longer_first() {
         // base 20 + 20 + 10 = 50 > 45 → must cut 5; cwd is longer → cwd 15, branch 10.
         let cwd = "a".repeat(20);
         let branch = "b".repeat(10);
         assert_eq!(compact_budgets(&cwd, Some(&branch), 20, 45), (15, 10));
     }
 
-    #[test]
-    fn compact_budgets_splits_when_equal() {
+    #[tokio::test]
+    async fn compact_budgets_splits_when_equal() {
         // base 20 + 10 + 10 = 40 > 36 → cut 4; equal → cwd first (>=), then alternate.
         let cwd = "a".repeat(10);
         let branch = "b".repeat(10);
         assert_eq!(compact_budgets(&cwd, Some(&branch), 20, 36), (8, 8));
     }
 
-    #[test]
-    fn compact_budgets_no_branch() {
+    #[tokio::test]
+    async fn compact_budgets_no_branch() {
         // Only cwd shrinkable: base 20 + 10 = 30 > 24 → cwd to 4.
         assert_eq!(compact_budgets("abcdefghij", None, 20, 24), (4, 0));
     }
 
-    #[test]
-    fn compact_budgets_floor_at_ellipsis() {
+    #[tokio::test]
+    async fn compact_budgets_floor_at_ellipsis() {
         // Even at the floor the line still overflows → both budgets 1.
         assert_eq!(compact_budgets("abcdefghij", Some("abcde"), 20, 10), (1, 1));
     }
 
     // AC-2: compact span sequence, byte-for-byte (R-2)
-    #[test]
-    fn compact_spans_exact_sequence() {
-        let app = sdd_refine_app();
+    #[tokio::test]
+    async fn compact_spans_exact_sequence() {
+        let app = sdd_refine_app().await;
         let theme = Theme::gh_dark();
         let v = fixed_values("cwd", Some(GitBranch::Ok("branch".to_string())));
         let spans = build_status_spans(&app, &v, &theme, true);
@@ -422,9 +422,9 @@ use unicode_width::UnicodeWidthStr;
     }
 
     // AC-2: no branch → no ⎇ span; Error → ⎇? without leading space
-    #[test]
-    fn compact_spans_branch_variants() {
-        let app = sdd_refine_app();
+    #[tokio::test]
+    async fn compact_spans_branch_variants() {
+        let app = sdd_refine_app().await;
         let theme = Theme::gh_dark();
         let v = fixed_values("cwd", None);
         let text: String = build_status_spans(&app, &v, &theme, true)
@@ -443,9 +443,9 @@ use unicode_width::UnicodeWidthStr;
     }
 
     // AC-2: openai provider → model segment without loaded icon in compact
-    #[test]
-    fn compact_spans_model_no_loaded_icon() {
-        let app = sdd_refine_app(); // default openai provider
+    #[tokio::test]
+    async fn compact_spans_model_no_loaded_icon() {
+        let app = sdd_refine_app().await; // default openai provider
         let theme = Theme::gh_dark();
         let v = fixed_values("cwd", None);
         let spans = build_status_spans(&app, &v, &theme, true);
@@ -454,7 +454,7 @@ use unicode_width::UnicodeWidthStr;
         assert!(!text.contains("●"));
 
         // llamacpp with loaded model: icon present, no spaces.
-        let app = llamacpp_app(Some(true), false);
+        let app = llamacpp_app(Some(true), false).await;
         let text: String = build_status_spans(&app, &v, &theme, true)
             .iter()
             .map(|s| s.content.as_ref())
@@ -462,7 +462,7 @@ use unicode_width::UnicodeWidthStr;
         assert!(text.contains("●coder-27b│"));
 
         // Vision on: ◉ attached without a space.
-        let mut app = sdd_refine_app();
+        let mut app = sdd_refine_app().await;
         app.config.vision = true;
         let text: String = build_status_spans(&app, &v, &theme, true)
             .iter()
@@ -472,9 +472,9 @@ use unicode_width::UnicodeWidthStr;
     }
 
     // AC-1: fit decision at the boundary (R-1)
-    #[test]
-    fn choose_status_line_fit_boundary() {
-        let app = sdd_refine_app();
+    #[tokio::test]
+    async fn choose_status_line_fit_boundary() {
+        let app = sdd_refine_app().await;
         let theme = Theme::gh_dark();
         let v = fixed_values("cwd", Some(GitBranch::Ok("branch".to_string())));
         let normal = Line::from(build_status_spans(&app, &v, &theme, false));
@@ -496,9 +496,9 @@ use unicode_width::UnicodeWidthStr;
     }
 
     // AC-3: shrink loop — longer shrinks first, result fits, both truncated (R-3)
-    #[test]
-    fn choose_status_line_shrinks_longer_first() {
-        let app = sdd_refine_app();
+    #[tokio::test]
+    async fn choose_status_line_shrinks_longer_first() {
+        let app = sdd_refine_app().await;
         let theme = Theme::gh_dark();
         let long_cwd = "c".repeat(30);
         let long_branch = "b".repeat(15);
@@ -529,9 +529,9 @@ use unicode_width::UnicodeWidthStr;
     }
 
     // AC-3: no branch → cwd alone shrinks to the ⌂… floor
-    #[test]
-    fn choose_status_line_cwd_floor() {
-        let app = sdd_refine_app();
+    #[tokio::test]
+    async fn choose_status_line_cwd_floor() {
+        let app = sdd_refine_app().await;
         let theme = Theme::gh_dark();
         let long_cwd = "c".repeat(30);
         let v = fixed_values(&long_cwd, None);
@@ -544,9 +544,9 @@ use unicode_width::UnicodeWidthStr;
     }
 
     // AC-5: normal mode byte-identical to the pre-change format (R-5)
-    #[test]
-    fn normal_spans_regression_format() {
-        let app = sdd_refine_app();
+    #[tokio::test]
+    async fn normal_spans_regression_format() {
+        let app = sdd_refine_app().await;
         let theme = Theme::gh_dark();
         let v = fixed_values("cwd", Some(GitBranch::Ok("branch".to_string())));
         let spans = build_status_spans(&app, &v, &theme, false);
@@ -574,9 +574,9 @@ use unicode_width::UnicodeWidthStr;
     }
 
     // AC-4: compact line width never exceeds the area after shrinking (R-3)
-    #[test]
-    fn compact_line_never_exceeds_area_above_floor() {
-        let app = sdd_refine_app();
+    #[tokio::test]
+    async fn compact_line_never_exceeds_area_above_floor() {
+        let app = sdd_refine_app().await;
         let theme = Theme::gh_dark();
         let long_cwd = "d".repeat(40);
         let long_branch = "e".repeat(20);

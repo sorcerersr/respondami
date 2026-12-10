@@ -16,10 +16,10 @@ const DIM_COLOR: Color = Color::Rgb(0x65, 0x6c, 0x76);
 /// `TestBackend` never touches the real terminal, so this is hermetic. The
 /// point of the H-2 tests is that rendering a short terminal does not panic
 /// (pre-fix, the unclamped row writes indexed past the buffer bottom).
-fn render_welcome(width: u16, height: u16) {
+async fn render_welcome(width: u16, height: u16) {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("test terminal");
-    let app = App::new(Config::default(), std::path::PathBuf::from("."));
+    let app = App::new(Config::default(), std::path::PathBuf::from(".")).await;
     let theme = Theme::gh_dark();
     terminal
         .draw(|frame| {
@@ -28,29 +28,29 @@ fn render_welcome(width: u16, height: u16) {
         .expect("render welcome screen");
 }
 
-#[test]
-fn welcome_short_three_column_does_not_panic() {
+#[tokio::test]
+async fn welcome_short_three_column_does_not_panic() {
     // 120 wide → three-column layout; 10 tall → content overflows the buffer.
     // Pre-fix, the help lines wrote past the buffer bottom and panicked.
-    render_welcome(120, 10);
+    render_welcome(120, 10).await;
 }
 
-#[test]
-fn welcome_short_single_column_does_not_panic() {
+#[tokio::test]
+async fn welcome_short_single_column_does_not_panic() {
     // 40 wide → stacked single-column layout; 10 tall → severe overflow.
-    render_welcome(40, 10);
+    render_welcome(40, 10).await;
 }
 
-#[test]
-fn welcome_very_short_does_not_panic() {
+#[tokio::test]
+async fn welcome_very_short_does_not_panic() {
     // Extreme case: only 4 rows tall. Everything below the big text is clipped.
-    render_welcome(120, 4);
+    render_welcome(120, 4).await;
 }
 
-#[test]
-fn welcome_normal_size_still_renders() {
+#[tokio::test]
+async fn welcome_normal_size_still_renders() {
     // A normal terminal must still render without panic (regression guard).
-    render_welcome(120, 30);
+    render_welcome(120, 30).await;
 }
 
 fn make_hook(event: HookEvent, name: &str, source: HookSource) -> Hook {
@@ -69,16 +69,16 @@ kind: HookKind::Command,
     }
 }
 
-#[test]
-fn empty_registry_shows_no_hooks_configured() {
+#[tokio::test]
+async fn empty_registry_shows_no_hooks_configured() {
     let registry = HookRegistry::new();
     let lines = WelcomeScreen::build_hooks_content(&registry, DIM_COLOR);
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].spans[0].content.as_ref(), "No hooks configured");
 }
 
-#[test]
-fn single_event_type_shows_one_group() {
+#[tokio::test]
+async fn single_event_type_shows_one_group() {
     let mut registry = HookRegistry::new();
     registry.add(make_hook(
         HookEvent::PreToolUse,
@@ -91,8 +91,8 @@ fn single_event_type_shows_one_group() {
     assert_eq!(lines[1].spans[0].content.as_ref(), "  security-check.sh");
 }
 
-#[test]
-fn multiple_event_types_shows_all_groups() {
+#[tokio::test]
+async fn multiple_event_types_shows_all_groups() {
     let mut registry = HookRegistry::new();
     registry.add(make_hook(
         HookEvent::PreToolUse,
@@ -112,8 +112,8 @@ fn multiple_event_types_shows_all_groups() {
     assert_eq!(lines[3].spans[0].content.as_ref(), "  log.sh");
 }
 
-#[test]
-fn mixed_sources_includes_both_global_and_project() {
+#[tokio::test]
+async fn mixed_sources_includes_both_global_and_project() {
     let mut registry = HookRegistry::new();
     registry.add(make_hook(
         HookEvent::Stop,
@@ -132,8 +132,8 @@ fn mixed_sources_includes_both_global_and_project() {
     assert_eq!(lines[2].spans[0].content.as_ref(), "  project-stop.sh");
 }
 
-#[test]
-fn empty_event_types_are_skipped() {
+#[tokio::test]
+async fn empty_event_types_are_skipped() {
     let mut registry = HookRegistry::new();
     registry.add(make_hook(
         HookEvent::PostToolUse,
@@ -161,8 +161,8 @@ fn make_skill(name: &str, source: SkillSource) -> Skill {
     }
 }
 
-#[test]
-fn skills_content_colors_by_source() {
+#[tokio::test]
+async fn skills_content_colors_by_source() {
     let theme = Theme::gh_dark();
     let skills = vec![
         make_skill("embedded-skill", SkillSource::Embedded),
@@ -185,8 +185,8 @@ fn skills_content_colors_by_source() {
     assert_eq!(lines[2].spans[0].style.fg, Some(theme.text_dim));
 }
 
-#[test]
-fn skills_content_empty_uses_text_dim() {
+#[tokio::test]
+async fn skills_content_empty_uses_text_dim() {
     let theme = Theme::gh_dark();
     let lines = WelcomeScreen::build_skills_content(&[], &theme);
     assert_eq!(lines.len(), 1);

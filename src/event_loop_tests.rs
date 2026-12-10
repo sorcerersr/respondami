@@ -13,8 +13,8 @@ use crate::tui::{App, AppState, ChatMessage};
 
 // ---- CompactionResult tests ----
 
-#[test]
-fn compaction_result_success_display() {
+#[tokio::test]
+async fn compaction_result_success_display() {
     let result = CompactionResult::Success {
         tokens_before: 1000,
         tokens_after: 500,
@@ -23,20 +23,20 @@ fn compaction_result_success_display() {
     assert_eq!(format!("{result}"), "compaction succeeded");
 }
 
-#[test]
-fn compaction_result_failed_display() {
+#[tokio::test]
+async fn compaction_result_failed_display() {
     let result = CompactionResult::Failed("provider error".to_string());
     assert_eq!(format!("{result}"), "compaction failed: provider error");
 }
 
-#[test]
-fn compaction_result_panicked_display() {
+#[tokio::test]
+async fn compaction_result_panicked_display() {
     let result = CompactionResult::Panicked;
     assert_eq!(format!("{result}"), "compaction task panicked");
 }
 
-#[test]
-fn compaction_result_debug() {
+#[tokio::test]
+async fn compaction_result_debug() {
     let result = CompactionResult::Success {
         tokens_before: 100,
         tokens_after: 50,
@@ -83,23 +83,23 @@ async fn join_panic_message_non_string_falls_back_to_generic() {
 
 // ---- transition_to_idle tests ----
 
-#[test]
-fn transition_to_idle_sets_idle_state() {
+#[tokio::test]
+async fn transition_to_idle_sets_idle_state() {
     let mut app = crate::tui::App::new(
         crate::config::Config::default(),
         std::path::PathBuf::from("."),
-    );
+    ).await;
     app.modal.state = crate::tui::AppState::Compacting;
     transition_to_idle(&mut app);
     assert_eq!(app.modal.state, crate::tui::AppState::Idle);
 }
 
-#[test]
-fn transition_to_idle_from_streaming() {
+#[tokio::test]
+async fn transition_to_idle_from_streaming() {
     let mut app = crate::tui::App::new(
         crate::config::Config::default(),
         std::path::PathBuf::from("."),
-    );
+    ).await;
     app.modal.state = crate::tui::AppState::Streaming;
     transition_to_idle(&mut app);
     assert_eq!(app.modal.state, crate::tui::AppState::Idle);
@@ -107,8 +107,8 @@ fn transition_to_idle_from_streaming() {
 
 // ---- poll_compaction_task tests ----
 
-fn make_poll_app() -> App {
-    App::new(crate::config::Config::default(), std::path::PathBuf::from("."))
+async fn make_poll_app() -> App {
+    App::new(crate::config::Config::default(), std::path::PathBuf::from(".")).await
 }
 
 /// Build a test terminal that never queries the real terminal size.
@@ -152,7 +152,7 @@ async fn yield_to_runtime() {
 
 #[tokio::test]
 async fn poll_not_finished_when_no_task() {
-    let mut app = make_poll_app();
+    let mut app = make_poll_app().await;
     let mut terminal = make_poll_terminal();
 
     let result = poll_compaction_task(&mut app, &mut terminal).await;
@@ -164,7 +164,7 @@ async fn poll_not_finished_when_no_task() {
 
 #[tokio::test]
 async fn poll_not_finished_while_task_running() {
-    let mut app = make_poll_app();
+    let mut app = make_poll_app().await;
     app.compaction_task = Some(tokio::spawn(std::future::pending()));
     let mut terminal = make_poll_terminal();
 
@@ -181,7 +181,7 @@ async fn poll_not_finished_while_task_running() {
 
 #[tokio::test]
 async fn poll_manual_compaction_success_returns_idle() {
-    let mut app = make_poll_app();
+    let mut app = make_poll_app().await;
     app.compaction_task = Some(tokio::spawn(async move {
         Ok::<_, anyhow::Error>(noop_plan())
     }));
@@ -204,7 +204,7 @@ async fn poll_manual_compaction_success_returns_idle() {
 
 #[tokio::test]
 async fn poll_manual_compaction_failure_returns_idle() {
-    let mut app = make_poll_app();
+    let mut app = make_poll_app().await;
     app.compaction_task = Some(tokio::spawn(async move {
         Err(anyhow::anyhow!("provider down"))
     }));
@@ -223,7 +223,7 @@ async fn poll_manual_compaction_failure_returns_idle() {
 
 #[tokio::test]
 async fn poll_panicked_task_returns_idle() {
-    let mut app = make_poll_app();
+    let mut app = make_poll_app().await;
     let handle = tokio::spawn(async move {
         std::future::pending::<anyhow::Result<CompactionPlan>>().await
     });
@@ -245,7 +245,7 @@ async fn poll_panicked_task_returns_idle() {
 
 #[tokio::test]
 async fn poll_panicking_task_surfaces_panic_message() {
-    let mut app = make_poll_app();
+    let mut app = make_poll_app().await;
     // A task that panics with a String payload — the JoinError carries the
     // message, which handle_compaction_result must surface in the TUI.
     app.compaction_task = Some(tokio::spawn(async move {
@@ -266,7 +266,7 @@ async fn poll_panicking_task_surfaces_panic_message() {
 
 #[tokio::test]
 async fn poll_panicking_task_shows_first_line_only() {
-    let mut app = make_poll_app();
+    let mut app = make_poll_app().await;
     // A multi-line panic payload: the TUI shows only the first line while the
     // full detail goes to the log.
     app.compaction_task = Some(tokio::spawn(async move {
@@ -298,7 +298,7 @@ fn seed_pre_compaction_usage(app: &mut App) {
 
 #[tokio::test]
 async fn handle_compaction_result_success_resets_request_usage() {
-    let mut app = make_poll_app();
+    let mut app = make_poll_app().await;
     seed_pre_compaction_usage(&mut app);
     let handle = tokio::spawn(async move {
         Ok::<_, anyhow::Error>(noop_plan())
@@ -317,7 +317,7 @@ async fn handle_compaction_result_success_resets_request_usage() {
 
 #[tokio::test]
 async fn handle_compaction_result_failure_keeps_request_usage() {
-    let mut app = make_poll_app();
+    let mut app = make_poll_app().await;
     seed_pre_compaction_usage(&mut app);
     let handle = tokio::spawn(async move {
         Err::<CompactionPlan, anyhow::Error>(anyhow::anyhow!("provider down"))
@@ -332,7 +332,7 @@ async fn handle_compaction_result_failure_keeps_request_usage() {
 
 #[tokio::test]
 async fn handle_compaction_result_panic_keeps_request_usage() {
-    let mut app = make_poll_app();
+    let mut app = make_poll_app().await;
     seed_pre_compaction_usage(&mut app);
     let handle = tokio::spawn(async move {
         panic!("compaction panic");
@@ -355,7 +355,7 @@ async fn poll_launches_pending_turn_when_compaction_finishes() {
     };
     settings.url = "http://127.0.0.1:1".to_string();
     config.retry.enabled = false;
-    let mut app = App::new(config, std::path::PathBuf::from("."));
+    let mut app = App::new(config, std::path::PathBuf::from(".")).await;
     app.compaction_task = Some(tokio::spawn(async move {
         Ok::<_, anyhow::Error>(noop_plan())
     }));
@@ -390,7 +390,7 @@ async fn poll_launches_pending_turn_when_compaction_finishes() {
 
 #[tokio::test]
 async fn handle_compaction_result_appends_pending_precompact_context() {
-    let mut app = make_poll_app();
+    let mut app = make_poll_app().await;
     // Keep the test session out of the real `.respondami/sessions/`.
     let dir = tempfile::TempDir::new().unwrap();
     app.session.session_store = SessionStore::new(dir.path());
@@ -429,7 +429,7 @@ async fn handle_compaction_result_appends_pending_precompact_context() {
 
 #[tokio::test]
 async fn handle_compaction_result_no_pending_context_is_noop() {
-    let mut app = make_poll_app();
+    let mut app = make_poll_app().await;
     // Keep the test session out of the real `.respondami/sessions/`.
     let dir = tempfile::TempDir::new().unwrap();
     app.session.session_store = SessionStore::new(dir.path());
@@ -459,7 +459,7 @@ async fn handle_compaction_result_no_pending_context_is_noop() {
 
 #[tokio::test]
 async fn handle_compaction_result_clears_pending_context_on_failure() {
-    let mut app = make_poll_app();
+    let mut app = make_poll_app().await;
     app.pending_precompact_context = Some("\n\n[hook: precompact]\nx".to_string());
     let handle = tokio::spawn(async move {
         Err::<CompactionPlan, anyhow::Error>(anyhow::anyhow!("provider down"))
@@ -476,8 +476,8 @@ async fn handle_compaction_result_clears_pending_context_on_failure() {
 
 /// Seed a session whose kept tail contains an image tool result. The caller
 /// owns `cwd` (a `TempDir`) so the session files stay on disk for the rewrite.
-fn app_with_image_tail(cwd: &std::path::Path) -> App {
-    let mut app = App::new(crate::config::Config::default(), cwd.to_path_buf());
+async fn app_with_image_tail(cwd: &std::path::Path) -> App {
+    let mut app = App::new(crate::config::Config::default(), cwd.to_path_buf()).await;
     app.session
         .session_store
         .create_session("model".to_string(), 32768, "/".to_string())
@@ -522,7 +522,7 @@ fn keep_tail_plan() -> CompactionPlan {
 #[tokio::test]
 async fn handle_compaction_result_strips_images_when_flag_on() {
     let dir = tempfile::TempDir::new().unwrap();
-    let mut app = app_with_image_tail(dir.path());
+    let mut app = app_with_image_tail(dir.path()).await;
     app.config.config.provider.strip_images_after_view = true;
     let handle = tokio::spawn(async move {
         Ok::<_, anyhow::Error>(keep_tail_plan())
@@ -553,7 +553,7 @@ async fn handle_compaction_result_strips_images_when_flag_on() {
 #[tokio::test]
 async fn handle_compaction_result_keeps_images_when_flag_off() {
     let dir = tempfile::TempDir::new().unwrap();
-    let mut app = app_with_image_tail(dir.path());
+    let mut app = app_with_image_tail(dir.path()).await;
     // Default config: strip_images_after_view is false.
     assert!(!app.config.config.provider.strip_images_after_view);
     let handle = tokio::spawn(async move {

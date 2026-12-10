@@ -16,7 +16,7 @@ use super::layers::{NavigationLayer, StateTransitionLayer, TransitionAction};
 use super::KeyHandler;
 
 /// Load the selected session and rebuild the chat display.
-fn do_load_session(app: &mut App) -> anyhow::Result<()> {
+async fn do_load_session(app: &mut App) -> anyhow::Result<()> {
     let selected = &app.modal.session_select_matches[app.modal.session_select_index];
     app.session.session_store.load_session(&selected.path)?;
     app.chat.chat_messages.clear();
@@ -51,7 +51,8 @@ fn do_load_session(app: &mut App) -> anyhow::Result<()> {
         &app.active_skills,
         &crate::config::Config::config_dir(),
         &app.config.cwd,
-    );
+    )
+    .await;
     // Rebuild chat display from session using the adapter
     let adapter = crate::session::SessionDisplayAdapter::new(app.config.tool_output_expanded);
     app.chat.chat_messages = adapter.build_messages(app.session.session_store.entries());
@@ -85,9 +86,30 @@ impl KeyHandler for SessionSelectHandler {
         // 1. State transitions
         let mut transitions = StateTransitionLayer::new()
             .with_enter(Box::new(|app| {
-                if let Err(e) = do_load_session(app) {
-                    // Show error and stay in session select
-                    tracing::error!("Failed to load session: {}", e);
+                // `do_load_session` is async (rebuilds the hook registry via
+                // `spawn_blocking`); the enter callback is sync, so drive the
+                // future to completion with `block_in_place`. CONTRACT:
+                // `block_in_place` requires a multi-thread runtime worker
+                // thread — the app's `#[tokio::main]` provides one. A
+                // current-thread runtime (e.g. a bare `#[tokio::test]`) would
+                // panic here, and `App` is not `Send` (it holds the animation
+                // context's `Rc`/`dyn Shader`), so a scoped-thread bridge is
+                // not an option (review pass 8, M-2). The debug assertion
+                // below catches that misuse in debug/test builds.
+                debug_assert!(
+                    matches!(
+                        tokio::runtime::Handle::current().runtime_flavor(),
+                        tokio::runtime::RuntimeFlavor::MultiThread
+                    ),
+                    "session-select enter callback requires a multi-thread runtime (block_in_place)"
+                );
+                let fut = do_load_session(app);
+                // Restore the error handling (review pass 6, M-1): a failed
+                // load must surface as a log line + user message, not vanish.
+                if let Err(e) =
+                    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(fut))
+                {
+                    tracing::error!("Failed to load session: {e}");
                     app.add_system_message(&format!("Failed to load session: {e}"));
                 }
                 TransitionAction::None

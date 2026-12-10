@@ -4,11 +4,11 @@ use crate::skills::{Skill, SkillHook, SkillSource};
 use crate::hooks::HookKind;
 use crate::tui::App;
 
-fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
+async fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
     let mut app = App::new(
         crate::config::Config::default(),
         std::path::PathBuf::from("."),
-    );
+    ).await;
     // Hermetic: drop any directory hooks loaded from the real config dir so
     // the exact-count assertions below are environment-independent.
     app.config.hook_registry = crate::hooks::HookRegistry::new();
@@ -28,10 +28,9 @@ fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
 
 /// `SkillActivation` handler: first activation registers the skill's hooks
 /// into the TUI registry (the persistent source every agent launch clones).
-#[test]
-fn skill_activation_registers_hooks_on_first_activation() {
-    let mut app = app_with_skill(
-        "planning",
+#[tokio::test]
+async fn skill_activation_registers_hooks_on_first_activation() {
+    let mut app = app_with_skill(        "planning",
         vec![SkillHook {
             event: crate::hooks::HookEvent::PreToolUse,
             command: "sh /skills/planning/scripts/enforce.sh".to_string(),
@@ -39,8 +38,7 @@ fn skill_activation_registers_hooks_on_first_activation() {
             kind: HookKind::Command,
             native_fn: None,
             native_args: Vec::new(),
-        }],
-    );
+        }],).await;
 
     super::agent_events::handle_skill_activation_event(&mut app, "planning");
 
@@ -58,10 +56,9 @@ fn skill_activation_registers_hooks_on_first_activation() {
 
 /// `SkillActivation` handler: a re-activation (skill already active) keeps
 /// exactly one copy of the hooks — the double-fire regression guard.
-#[test]
-fn skill_activation_reactivation_keeps_single_copy() {
-    let mut app = app_with_skill(
-        "planning",
+#[tokio::test]
+async fn skill_activation_reactivation_keeps_single_copy() {
+    let mut app = app_with_skill(        "planning",
         vec![SkillHook {
             event: crate::hooks::HookEvent::PreToolUse,
             command: "sh /skills/planning/scripts/enforce.sh".to_string(),
@@ -69,8 +66,7 @@ fn skill_activation_reactivation_keeps_single_copy() {
             kind: HookKind::Command,
             native_fn: None,
             native_args: Vec::new(),
-        }],
-    );
+        }],).await;
 
     super::agent_events::handle_skill_activation_event(&mut app, "planning");
     super::agent_events::handle_skill_activation_event(&mut app, "planning");
@@ -93,8 +89,8 @@ fn skill_activation_reactivation_keeps_single_copy() {
 ///
 /// Fix: All drain paths now include Usage events (previously error paths
 /// called with `include_usage = false`, silently discarding Usage events).
-#[test]
-fn drain_pending_events_processes_all_event_types() {
+#[tokio::test]
+async fn drain_pending_events_processes_all_event_types() {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<AgentEvent>(256);
     let _ = tx.try_send(AgentEvent::Token("hello".into()));
     let _ = tx.try_send(AgentEvent::Token(" world".into()));
@@ -145,10 +141,10 @@ fn image_tool_msg() -> crate::session::AgentMessage {
 
 /// `StripImages` handler: strips the matching tool result from the active
 /// session and rewrites the JSONL (base64 gone, note present).
-#[test]
-fn strip_images_event_strips_active_session() {
+#[tokio::test]
+async fn strip_images_event_strips_active_session() {
     let dir = tempfile::TempDir::new().unwrap();
-    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf());
+    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
     app.session
         .session_store
         .create_session("model".to_string(), 32768, "/".to_string())
@@ -174,10 +170,10 @@ fn strip_images_event_strips_active_session() {
 }
 
 /// `StripImages` handler with no active session: a no-op (no panic, no error).
-#[test]
-fn strip_images_event_no_active_session_is_noop() {
+#[tokio::test]
+async fn strip_images_event_no_active_session_is_noop() {
     let dir = tempfile::TempDir::new().unwrap();
-    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf());
+    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
     // No session created — the handler must be a clean no-op.
     super::agent_events::handle_strip_images_event(&mut app, vec!["call_img".to_string()]);
     assert!(!app.session.session_store.has_active_session());
@@ -214,9 +210,9 @@ fn grep_report() -> crate::agent::LoopReport {
 
 /// Build an app with a session: user task, a pre-loop `ls` turn, then the
 /// repeated `grep` loop (assistant + tool ×2).
-fn app_with_loop_session() -> (App, tempfile::TempDir) {
+async fn app_with_loop_session() -> (App, tempfile::TempDir) {
     let dir = tempfile::TempDir::new().unwrap();
-    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf());
+    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
     app.session
         .session_store
         .create_session("model".to_string(), 32768, "/".to_string())
@@ -265,9 +261,9 @@ fn app_with_loop_session() -> (App, tempfile::TempDir) {
 /// `LoopDetected` within budget: the cut is applied (loop removed, pre-loop
 /// work kept), the guard is reset, the recovery counter increments, and a
 /// recovery prompt is returned.
-#[test]
-fn loop_recovery_within_budget_cuts_and_restarts() {
-    let (mut app, _dir) = app_with_loop_session();
+#[tokio::test]
+async fn loop_recovery_within_budget_cuts_and_restarts() {
+    let (mut app, _dir) = app_with_loop_session().await;
     let report = grep_report();
 
     let decision = super::agent_events::decide_loop_recovery(&mut app, &report);
@@ -291,9 +287,9 @@ fn loop_recovery_within_budget_cuts_and_restarts() {
 
 /// `LoopDetected` with the budget already spent: `Exhausted`, no cut, counter
 /// unchanged.
-#[test]
-fn loop_recovery_exhausted_stops_without_cut() {
-    let (mut app, _dir) = app_with_loop_session();
+#[tokio::test]
+async fn loop_recovery_exhausted_stops_without_cut() {
+    let (mut app, _dir) = app_with_loop_session().await;
     app.loop_recovery_count = app.config.config.loop_detection.max_recoveries;
     let entries_before = app.session.session_store.entries().len();
     let report = grep_report();
@@ -317,10 +313,10 @@ fn loop_recovery_exhausted_stops_without_cut() {
 
 /// `LoopDetected` with no active session: still `Recover` (nothing to cut),
 /// counter increments, empty prompt path is safe.
-#[test]
-fn loop_recovery_no_active_session_recovers_without_cut() {
+#[tokio::test]
+async fn loop_recovery_no_active_session_recovers_without_cut() {
     let dir = tempfile::TempDir::new().unwrap();
-    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf());
+    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
     // No session created.
     let report = grep_report();
 
@@ -337,10 +333,10 @@ fn loop_recovery_no_active_session_recovers_without_cut() {
 
 /// `apply_loop_decay`: after `reset_after_calls` loop-free tool calls, an
 /// elevated recovery counter resets to 0; below the threshold it does not.
-#[test]
-fn loop_decay_resets_elevated_counter() {
+#[tokio::test]
+async fn loop_decay_resets_elevated_counter() {
     let dir = tempfile::TempDir::new().unwrap();
-    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf());
+    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
     let reset_after = app.config.config.loop_detection.reset_after_calls;
     app.loop_recovery_count = 1;
 
@@ -358,10 +354,10 @@ fn loop_decay_resets_elevated_counter() {
 }
 
 /// `apply_loop_decay` is a no-op until a recovery has happened (counter 0).
-#[test]
-fn loop_decay_noop_without_recovery() {
+#[tokio::test]
+async fn loop_decay_noop_without_recovery() {
     let dir = tempfile::TempDir::new().unwrap();
-    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf());
+    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
     app.loop_recovery_count = 0;
     for _ in 0..100 {
         app.apply_loop_decay();
@@ -397,9 +393,9 @@ fn text_assistant(text: &str) -> crate::session::AgentMessage {
 
 /// Build an app with the 5b6b68d3 shape: user task, then the repeated
 /// (stop-block user, assistant text) pairs ×3.
-fn app_with_text_loop_session() -> (App, tempfile::TempDir) {
+async fn app_with_text_loop_session() -> (App, tempfile::TempDir) {
     let dir = tempfile::TempDir::new().unwrap();
-    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf());
+    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
     app.session
         .session_store
         .create_session("model".to_string(), 32768, "/".to_string())
@@ -430,9 +426,9 @@ fn app_with_text_loop_session() -> (App, tempfile::TempDir) {
 /// `TextEcho` within budget: the cut removes the repeated pairs (preserving
 /// the real task), the recovery counter increments, and a text recovery
 /// prompt is returned.
-#[test]
-fn text_loop_recovery_within_budget_cuts_and_restarts() {
-    let (mut app, _dir) = app_with_text_loop_session();
+#[tokio::test]
+async fn text_loop_recovery_within_budget_cuts_and_restarts() {
+    let (mut app, _dir) = app_with_text_loop_session().await;
     let report = text_echo_report();
 
     let decision = super::agent_events::decide_loop_recovery(&mut app, &report);
@@ -462,9 +458,9 @@ fn text_loop_recovery_within_budget_cuts_and_restarts() {
 
 /// `TextEcho` with the budget already spent: `Exhausted`, no cut, counter
 /// unchanged.
-#[test]
-fn text_loop_recovery_exhausted_stops_without_cut() {
-    let (mut app, _dir) = app_with_text_loop_session();
+#[tokio::test]
+async fn text_loop_recovery_exhausted_stops_without_cut() {
+    let (mut app, _dir) = app_with_text_loop_session().await;
     app.loop_recovery_count = app.config.config.loop_detection.max_recoveries;
     let entries_before = app.session.session_store.entries().len();
     let report = text_echo_report();
@@ -488,9 +484,9 @@ fn text_loop_recovery_exhausted_stops_without_cut() {
 
 /// Build an app with a session and a subagent transcript tagged `call-1`
 /// (user task + assistant + tool + assistant = 4 entries, enough for VCC).
-fn app_with_subagent_transcript() -> (App, tempfile::TempDir) {
+async fn app_with_subagent_transcript() -> (App, tempfile::TempDir) {
     let dir = tempfile::TempDir::new().unwrap();
-    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf());
+    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
     app.config.config.retry.enabled = false;
     app.session
         .session_store
@@ -558,9 +554,9 @@ fn app_with_subagent_transcript() -> (App, tempfile::TempDir) {
 /// R-6: a child that crossed the threshold compacted its own context in
 /// place; the TUI mirrors the result into the tagged group (the run
 /// continues — no restart, no spurious failure).
-#[test]
-fn subagent_compaction() {
-    let (mut app, _dir) = app_with_subagent_transcript();
+#[tokio::test]
+async fn subagent_compaction() {
+    let (mut app, _dir) = app_with_subagent_transcript().await;
 
     // The child sent `CompactionApplied` (it compacted in place and
     // continues): the TUI mirrors the plan onto the tagged group (a tagged
@@ -614,9 +610,9 @@ fn subagent_compaction() {
 
 /// Build an app with a single subagent card at index 0 and the active
 /// subagent registered (so `subagent_card_mut` resolves).
-fn app_with_subagent_card() -> (App, tempfile::TempDir) {
+async fn app_with_subagent_card() -> (App, tempfile::TempDir) {
     let dir = tempfile::TempDir::new().unwrap();
-    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf());
+    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
     app.config.config.retry.enabled = false;
     app.session
         .session_store
@@ -659,7 +655,7 @@ async fn drive(app: &mut App, event: AgentEvent) {
 /// `ToolExec`).
 #[tokio::test]
 async fn agent_tool_start_sets_subagent_state() {
-    let (mut app, _dir) = app_with_subagent_card();
+    let (mut app, _dir) = app_with_subagent_card().await;
     app.modal.state = crate::tui::AppState::Streaming;
     drive(&mut app, AgentEvent::ToolCallStart {
         tool_call_id: "call-1".to_string(),
@@ -677,7 +673,7 @@ async fn agent_tool_start_sets_subagent_state() {
 /// AC-1: a non-`agent` tool start keeps `AppState::ToolExec`.
 #[tokio::test]
 async fn non_agent_tool_start_keeps_tool_exec() {
-    let (mut app, _dir) = app_with_subagent_card();
+    let (mut app, _dir) = app_with_subagent_card().await;
     app.modal.state = crate::tui::AppState::Streaming;
     drive(&mut app, AgentEvent::ToolCallStart {
         tool_call_id: "c1".to_string(),
@@ -692,7 +688,7 @@ async fn non_agent_tool_start_keeps_tool_exec() {
 /// AC-1: a parent `Token` while in `Subagent` returns the state to `Streaming`.
 #[tokio::test]
 async fn parent_token_returns_subagent_to_streaming() {
-    let (mut app, _dir) = app_with_subagent_card();
+    let (mut app, _dir) = app_with_subagent_card().await;
     app.modal.state = crate::tui::AppState::Subagent;
     drive(&mut app, AgentEvent::Token("hello".to_string())).await;
     assert_eq!(app.modal.state, crate::tui::AppState::Streaming);
@@ -705,7 +701,7 @@ async fn parent_token_returns_subagent_to_streaming() {
 /// `ToolCallDone` then sets the result string via `last_card_index`.
 #[tokio::test]
 async fn subagent_done_finalizes_card_and_parent_toolcalldone_sets_result() {
-    let (mut app, _dir) = app_with_subagent_card();
+    let (mut app, _dir) = app_with_subagent_card().await;
     // The child's `Subagent{Done(Ok)}` arrives first: it finalizes the card
     // (status = Done, collapsed) and clears the active subagent.
     drive(&mut app, AgentEvent::Subagent {
@@ -758,7 +754,7 @@ async fn subagent_done_finalizes_card_and_parent_toolcalldone_sets_result() {
 /// H-1: a child `Subagent{Done(Err(UserCancelled))}` sets `status = Cancelled`.
 #[tokio::test]
 async fn subagent_done_cancelled_sets_cancelled_status() {
-    let (mut app, _dir) = app_with_subagent_card();
+    let (mut app, _dir) = app_with_subagent_card().await;
     drive(&mut app, AgentEvent::Subagent {
         id: "call-1".to_string(),
         inner: Box::new(AgentEvent::Done(Err(
@@ -783,7 +779,7 @@ async fn subagent_done_cancelled_sets_cancelled_status() {
 /// H-1: a child `Subagent{Done(Err(Error))}` sets `status = Error`.
 #[tokio::test]
 async fn subagent_done_error_sets_error_status() {
-    let (mut app, _dir) = app_with_subagent_card();
+    let (mut app, _dir) = app_with_subagent_card().await;
     drive(&mut app, AgentEvent::Subagent {
         id: "call-1".to_string(),
         inner: Box::new(AgentEvent::Done(Err(crate::tui::AbortReason::Error(
@@ -811,7 +807,7 @@ async fn subagent_done_error_sets_error_status() {
 #[tokio::test]
 async fn subagent_done_sets_streaming_state() {
     // Ok arm: the state drops to Streaming after the card is finalized.
-    let (mut app, _dir) = app_with_subagent_card();
+    let (mut app, _dir) = app_with_subagent_card().await;
     app.modal.state = crate::tui::AppState::Subagent;
     drive(&mut app, AgentEvent::Subagent {
         id: "call-1".to_string(),
@@ -821,7 +817,7 @@ async fn subagent_done_sets_streaming_state() {
     assert_eq!(app.modal.state, crate::tui::AppState::Streaming);
 
     // Err arm: the state also drops to Streaming on a failed/cancelled run.
-    let (mut app, _dir) = app_with_subagent_card();
+    let (mut app, _dir) = app_with_subagent_card().await;
     app.modal.state = crate::tui::AppState::Subagent;
     drive(&mut app, AgentEvent::Subagent {
         id: "call-1".to_string(),
@@ -835,7 +831,7 @@ async fn subagent_done_sets_streaming_state() {
     // Guarded transition: if the state is not Subagent (e.g. the user opened
     // the help popup with F1 during the subagent run), the Done event must not
     // clobber it. The state stays HelpPopup.
-    let (mut app, _dir) = app_with_subagent_card();
+    let (mut app, _dir) = app_with_subagent_card().await;
     app.modal.state = crate::tui::AppState::HelpPopup;
     drive(&mut app, AgentEvent::Subagent {
         id: "call-1".to_string(),
@@ -847,4 +843,28 @@ async fn subagent_done_sets_streaming_state() {
         crate::tui::AppState::HelpPopup,
         "Done must not clobber an open HelpPopup"
     );
+}
+
+// ---------------------------------------------------------------------------
+// H-4: Stop-hook restart cap
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn stop_restart_allowed_first_two_blocks() {
+    // AC-4: the first two consecutive blocks may restart the agent.
+    assert!(crate::agent_events::stop_restart_allowed(0));
+    assert!(crate::agent_events::stop_restart_allowed(1));
+    assert!(crate::agent_events::stop_restart_allowed(2));
+}
+
+#[tokio::test]
+async fn stop_restart_allowed_third_block_gives_up() {
+    // AC-4: after MAX_STOP_RESTARTS consecutive blocks the turn is finished.
+    assert!(!crate::agent_events::stop_restart_allowed(3));
+    assert!(!crate::agent_events::stop_restart_allowed(100));
+}
+
+#[tokio::test]
+async fn max_stop_restarts_is_two() {
+    assert_eq!(crate::agent_events::MAX_STOP_RESTARTS, 2);
 }

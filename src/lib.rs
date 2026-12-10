@@ -168,7 +168,7 @@ pub async fn run() -> anyhow::Result<()> {
     let mut terminal = Terminal::new(backend)?;
 
     // Create app
-    let mut app = App::new(config, cwd);
+    let mut app = App::new(config, cwd).await;
     let theme = Theme::gh_dark();
 
     // Discover files for @-autocomplete
@@ -316,7 +316,7 @@ pub async fn run() -> anyhow::Result<()> {
                         && let Some(task) = app.compaction_task.take()
                     {
                         task.abort();
-                        crate::turn::rollback_pending_turn(&mut app);
+                        crate::turn::rollback_pending_turn(&mut app).await;
                         app.add_system_message("Compaction cancelled.");
                         app.chat.auto_scroll = true;
                     }

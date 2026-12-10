@@ -16,12 +16,12 @@ use crossterm::event::{KeyCode, KeyEventKind, KeyEventState, KeyModifiers};
         }
     }
 
-    fn make_app() -> App {
-        App::new(crate::config::Config::default(), std::path::PathBuf::from("."))
+    async fn make_app() -> App {
+        App::new(crate::config::Config::default(), std::path::PathBuf::from(".")).await
     }
 
-    #[test]
-    fn navigate_up_from_middle() {
+    #[tokio::test]
+    async fn navigate_up_from_middle() {
         let selected = Rc::new(Cell::new(3usize));
         let selected_getter = {
             let s = Rc::clone(&selected);
@@ -35,13 +35,13 @@ use crossterm::event::{KeyCode, KeyEventKind, KeyEventState, KeyModifiers};
 
         let mut nav = NavigationLayer::new(item_count, selected_getter, selected_setter);
         let key = make_key(KeyCode::Up, KeyModifiers::NONE);
-        let mut app = make_app();
+        let mut app = make_app().await;
         nav.handle(&mut app, &key).unwrap();
         assert_eq!(selected.get(), 2);
     }
 
-    #[test]
-    fn navigate_up_from_zero_cycles_to_end() {
+    #[tokio::test]
+    async fn navigate_up_from_zero_cycles_to_end() {
         let selected = Rc::new(Cell::new(0usize));
         let selected_getter = {
             let s = Rc::clone(&selected);
@@ -55,13 +55,13 @@ use crossterm::event::{KeyCode, KeyEventKind, KeyEventState, KeyModifiers};
 
         let mut nav = NavigationLayer::new(item_count, selected_getter, selected_setter);
         let key = make_key(KeyCode::Up, KeyModifiers::NONE);
-        let mut app = make_app();
+        let mut app = make_app().await;
         nav.handle(&mut app, &key).unwrap();
         assert_eq!(selected.get(), 4);
     }
 
-    #[test]
-    fn navigate_down_from_middle() {
+    #[tokio::test]
+    async fn navigate_down_from_middle() {
         let selected = Rc::new(Cell::new(2usize));
         let selected_getter = {
             let s = Rc::clone(&selected);
@@ -75,13 +75,13 @@ use crossterm::event::{KeyCode, KeyEventKind, KeyEventState, KeyModifiers};
 
         let mut nav = NavigationLayer::new(item_count, selected_getter, selected_setter);
         let key = make_key(KeyCode::Down, KeyModifiers::NONE);
-        let mut app = make_app();
+        let mut app = make_app().await;
         nav.handle(&mut app, &key).unwrap();
         assert_eq!(selected.get(), 3);
     }
 
-    #[test]
-    fn navigate_down_at_end_wraps_to_zero() {
+    #[tokio::test]
+    async fn navigate_down_at_end_wraps_to_zero() {
         let selected = Rc::new(Cell::new(4usize));
         let selected_getter = {
             let s = Rc::clone(&selected);
@@ -95,13 +95,13 @@ use crossterm::event::{KeyCode, KeyEventKind, KeyEventState, KeyModifiers};
 
         let mut nav = NavigationLayer::new(item_count, selected_getter, selected_setter);
         let key = make_key(KeyCode::Down, KeyModifiers::NONE);
-        let mut app = make_app();
+        let mut app = make_app().await;
         nav.handle(&mut app, &key).unwrap();
         assert_eq!(selected.get(), 0);
     }
 
-    #[test]
-    fn navigate_up_empty_list_noop() {
+    #[tokio::test]
+    async fn navigate_up_empty_list_noop() {
         let selected = Rc::new(Cell::new(0usize));
         let selected_getter = {
             let s = Rc::clone(&selected);
@@ -115,7 +115,7 @@ use crossterm::event::{KeyCode, KeyEventKind, KeyEventState, KeyModifiers};
 
         let mut nav = NavigationLayer::new(item_count, selected_getter, selected_setter);
         let key = make_key(KeyCode::Up, KeyModifiers::NONE);
-        let mut app = make_app();
+        let mut app = make_app().await;
         nav.handle(&mut app, &key).unwrap();
         assert_eq!(selected.get(), 0);
     }

@@ -66,6 +66,10 @@ pub async fn process_agent_events<B: Backend>(
     // creates it; held until the event loop ends so the provider can write
     // captures for every request of the turn).
     let mut sse_guard: Option<crate::sse_debug::TurnCaptureGuard> = None;
+    // H-4: consecutive Stop-hook block counter (per-turn). A broken Stop hook
+    // would otherwise restart the agent forever; after MAX_STOP_RESTARTS
+    // consecutive blocks we give up and finish the turn.
+    let mut stop_block_count: u32 = 0;
     while !done {
         // Draw the frame
         if crate::event_loop::draw_frame(app, terminal, &theme).is_err() {
@@ -762,28 +766,42 @@ pub async fn process_agent_events<B: Backend>(
                         .await;
 
                 if stop_blocked {
-                    // Feed stderr back to the model as its next instruction
+                    stop_block_count += 1;
+                    if stop_restart_allowed(stop_block_count) {
+                        // Feed stderr back to the model as its next instruction
+                        app.add_system_message(&format!(
+                            "Agent blocked from stopping: {stop_blocked_error}"
+                        ));
+                        app.maybe_auto_scroll();
+                        // Restart the agent with the error as a user message
+                        let wrapped_error = format!(
+                            "Agent was blocked from stopping. Reason: {stop_blocked_error}\n\nContinue your current work.",
+                        );
+
+                        let new_agent = crate::turn::restart_agent(app, wrapped_error);
+                        sse_guard = new_agent.sse_guard;
+
+                        agent_handle = new_agent.handle;
+
+                        // Cancel the old cancel channel
+                        let _ = cancel_tx.send(true);
+
+                        // Replace channels and continue event loop
+                        rx = new_agent.rx;
+                        cancel_tx = new_agent.cancel_tx;
+                        continue;
+                    }
+                    // Cap reached — a broken hook must not loop forever (H-4).
+                    tracing::warn!(
+                        "Stop hook blocked the agent {stop_block_count} times in a row — giving up"
+                    );
                     app.add_system_message(&format!(
-                        "Agent blocked from stopping: {stop_blocked_error}"
+                        "Stop hook blocked the agent {stop_block_count} times in a row — giving up; check your hook script"
                     ));
                     app.maybe_auto_scroll();
-                    // Restart the agent with the error as a user message
-                    let wrapped_error = format!(
-                        "Agent was blocked from stopping. Reason: {stop_blocked_error}\n\nContinue your current work.",
-                    );
-
-                    let new_agent = crate::turn::restart_agent(app, wrapped_error);
-                    sse_guard = new_agent.sse_guard;
-
-                    agent_handle = new_agent.handle;
-
-                    // Cancel the old cancel channel
-                    let _ = cancel_tx.send(true);
-
-                    // Replace channels and continue event loop
-                    rx = new_agent.rx;
-                    cancel_tx = new_agent.cancel_tx;
-                    continue;
+                } else {
+                    // A clean Stop-hook pass resets the consecutive counter.
+                    stop_block_count = 0;
                 }
 
                 // Snap viewport to bottom so the complete response is visible.
@@ -1150,3 +1168,17 @@ pub fn get_chat_visible_height(app: &App) -> usize {
         .terminal_height
         .saturating_sub(input_height + status_height)
 }
+
+/// Whether a Stop-hook block at `consecutive_blocks` may restart the agent
+/// (H-4). A broken Stop hook would otherwise loop forever burning tokens;
+/// after [`MAX_STOP_RESTARTS`] consecutive blocks the turn is finished
+/// instead. The counter resets on a clean Stop-hook pass or when a new
+/// `process_agent_events` call starts (a new turn); mid-turn loop-recovery
+/// restarts do not reset it — blocks remain "consecutive" across them.
+#[must_use]
+pub(crate) fn stop_restart_allowed(consecutive_blocks: u32) -> bool {
+    consecutive_blocks <= MAX_STOP_RESTARTS
+}
+
+/// Maximum consecutive Stop-hook blocks before giving up (H-4).
+pub(crate) const MAX_STOP_RESTARTS: u32 = 2;

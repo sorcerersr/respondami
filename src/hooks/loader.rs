@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use regex::Regex;
 
@@ -257,7 +259,7 @@ impl HookRegistry {
 /// │   └── security-check.sh
 /// └── ...
 /// ```
-pub fn load_directory_hooks(base_dir: &Path, source: HookSource) -> Vec<Hook> {
+pub async fn load_directory_hooks(base_dir: &Path, source: HookSource) -> Vec<Hook> {
     let hooks_dir = base_dir.join("hooks");
     if !hooks_dir.is_dir() {
         return Vec::new();
@@ -294,6 +296,44 @@ pub fn load_directory_hooks(base_dir: &Path, source: HookSource) -> Vec<Hook> {
             // Check if file is executable (Unix) or has a supported extension
             let is_executable = is_executable_file(&path);
             if !is_executable {
+                // Review pass 4, L-4: a `.zsh`/`.ps1` file without the exec bit
+                // was accepted before the bash-only extension list (pass 3 M-1);
+                // surface the drop so an upgraded user notices a missing guardrail.
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if ext == "zsh" || ext == "ps1" {
+                    tracing::warn!(
+                        "Hook file {} has extension .{ext} but is not executable — skipping (only bash scripts are supported; set the exec bit or rename to .sh)",
+                        path.display()
+                    );
+                }
+                continue;
+            }
+
+            // Review pass 9, M-1: an executable file with a foreign extension
+            // (not `.sh`/`.bash`/none) is accepted via the Unix exec bit, but
+            // the executor runs every directory hook as `bash <path>`. A
+            // `.zsh` script that parses under `bash -n` but uses zsh-specific
+            // features may fail at runtime with exit 2 — a false veto the
+            // syntax gate can't catch. Warn so the user knows the script is
+            // being run under bash (rejecting would break hooks that happen to
+            // be bash-compatible).
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !ext.is_empty() && ext != "sh" && ext != "bash" {
+                tracing::warn!(
+                    "Hook file {} is executable but has extension .{ext} — the executor runs it through bash; zsh/PowerShell-specific features may misbehave or trigger a false veto (rename to .sh or run under the intended interpreter)",
+                    path.display()
+                );
+            }
+
+            // Syntax-check the script before accepting it (H-4): a script that
+            // fails `bash -n` would exit 2 at runtime — the same code the hook
+            // protocol reads as "blocked" — turning one typo into a hard veto
+            // on every firing. Skip + warn instead.
+            if !script_parses(&path).await {
+                tracing::warn!(
+                    "Hook script {} failed `bash -n` syntax check — skipping",
+                    path.display()
+                );
                 continue;
             }
 
@@ -329,10 +369,16 @@ pub fn load_directory_hooks(base_dir: &Path, source: HookSource) -> Vec<Hook> {
 }
 
 /// Check if a file is executable (Unix permission or supported extension).
+///
+/// The extension list is deliberately bash-only: the executor runs every
+/// directory hook as `bash <path>`, so accepting `.zsh`/`.ps1` here would
+/// admit scripts the executor cannot run (review pass 3, M-1). Files with
+/// the Unix executable bit are still accepted regardless of extension —
+/// the `bash -n` discovery gate then rejects ones bash can't parse.
 fn is_executable_file(path: &Path) -> bool {
     // Check file extension for common shell scripts
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    if ext == "sh" || ext == "bash" || ext == "zsh" || ext == "ps1" {
+    if ext == "sh" || ext == "bash" {
         return true;
     }
 
@@ -347,6 +393,85 @@ fn is_executable_file(path: &Path) -> bool {
     false
 }
 
+/// Cache of `bash -n` verdicts keyed by path, value = (`mtime`, `parses_ok`).
+///
+/// Avoids re-spawning bash on every registry rebuild (review pass 4, M-1):
+/// `/new`, `/reload_hooks`, session resume, and turn rollback all call
+/// `load_directory_hooks`, and the TUI event loop runs on a tokio worker
+/// (`#[tokio::main]`), so a blocking spawn per file would stall the executor
+/// on every rebuild. Unchanged files hit the cache; only edited files re-spawn.
+static SYNTAX_CACHE: Mutex<Option<HashMap<PathBuf, (SystemTime, bool)>>> = Mutex::new(None);
+
+/// Parse-only syntax check via `bash -n` (H-4).
+///
+/// Returns `true` when the script parses cleanly under bash. A non-zero exit
+/// means the script would fail at runtime with bash's own exit code 2 — the
+/// hook protocol's "blocked" code — so such scripts are rejected at discovery
+/// instead of becoming false vetoes. Parse-only: the script never executes.
+///
+/// A spawn failure (bash missing / broken PATH) is *not* a syntax failure:
+/// it logs a distinct warning and accepts the script, deferring to the
+/// runtime downgrade (R-2) rather than silently dropping every hook. The
+/// fail-open verdict is NOT cached (review pass 5, L-2) so a transient
+/// environment failure re-checks on the next rebuild.
+///
+/// Verdicts are cached per (path, mtime) so repeated rebuilds of unchanged
+/// files skip the spawn (review pass 4, M-1). The spawn itself runs on the
+/// blocking pool via `spawn_blocking` so it never stalls the tokio worker
+/// (review pass 5, M-2). The mtime-tick window (a file edited within the same
+/// mtime granularity reuses the stale verdict) is accepted as negligible.
+async fn script_parses(path: &Path) -> bool {
+    let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+
+    // Cache hit: same file, same mtime → reuse the verdict, no spawn.
+    if let Some(mtime) = mtime
+        && let Ok(cache) = SYNTAX_CACHE.lock()
+        && let Some(cache) = cache.as_ref()
+        && let Some((cached_mtime, verdict)) = cache.get(path)
+        && *cached_mtime == mtime
+    {
+        return *verdict;
+    }
+
+    let path_owned = path.to_path_buf();
+    let verdict = tokio::task::spawn_blocking(move || {
+        match std::process::Command::new("bash")
+            .arg("-n")
+            .arg(&path_owned)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            Ok(status) => Some(status.success()),
+            Err(e) => {
+                tracing::warn!(
+                    "Could not run `bash -n` on {} ({e}) — accepting script, deferring to runtime check",
+                    path_owned.display()
+                );
+                None // spawn failure: fail-open, but do NOT cache (L-2)
+            }
+        }
+    })
+    .await
+    // JoinError (runtime shutdown / pool rejection): fail-open, no cache.
+    .unwrap_or(None);
+
+    let Some(verdict) = verdict else {
+        return true; // spawn failed — accept, defer to runtime
+    };
+
+    // Store the verdict keyed by mtime so unchanged files skip the spawn.
+    if let Some(mtime) = mtime
+        && let Ok(mut cache) = SYNTAX_CACHE.lock()
+    {
+        cache
+            .get_or_insert_with(HashMap::new)
+            .insert(path.to_path_buf(), (mtime, verdict));
+    }
+
+    verdict
+}
+
 // ---------------------------------------------------------------------------
 // Combined loading
 // ---------------------------------------------------------------------------
@@ -355,18 +480,18 @@ fn is_executable_file(path: &Path) -> bool {
 ///
 /// Order of priority: project hooks > global hooks.
 #[must_use]
-pub fn load_all_hooks(config_dir: &Path, cwd: &Path) -> HookRegistry {
+pub async fn load_all_hooks(config_dir: &Path, cwd: &Path) -> HookRegistry {
     let mut registry = HookRegistry::new();
 
     // 1. Load project hooks
     let project_dir = cwd.join(".respondami");
-    let project_hooks = load_directory_hooks(&project_dir, HookSource::Project);
+    let project_hooks = load_directory_hooks(&project_dir, HookSource::Project).await;
     for hook in project_hooks {
         registry.add(hook);
     }
 
     // 2. Load global hooks
-    let global_hooks = load_directory_hooks(config_dir, HookSource::Global);
+    let global_hooks = load_directory_hooks(config_dir, HookSource::Global).await;
     for hook in global_hooks {
         registry.add(hook);
     }

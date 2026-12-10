@@ -406,7 +406,8 @@ pub async fn run_turn_with_input<B: Backend>(
                     created_session,
                     display,
                     pre_turn_skills,
-                );
+                )
+                .await;
                 // Added after the truncation so the block note survives.
                 app.add_system_message(&format!(
                     "Compaction blocked by hook: {precompact_blocked_error}"
@@ -470,7 +471,7 @@ pub async fn run_turn_with_input<B: Backend>(
 /// Truncates chat to the pre-turn length, discards an auto-created
 /// session, restores active skills, and puts the typed text back in the
 /// editor. No-op if no turn is pending.
-pub fn rollback_pending_turn(app: &mut App) {
+pub async fn rollback_pending_turn(app: &mut App) {
     let Some(pending) = app.pending_turn.take() else {
         return;
     };
@@ -480,7 +481,8 @@ pub fn rollback_pending_turn(app: &mut App) {
         pending.created_session,
         pending.restore_input,
         pending.pre_turn_skills,
-    );
+    )
+    .await;
 }
 
 /// Undo the setup a turn performed before it was launched: truncate chat to
@@ -495,7 +497,7 @@ pub fn rollback_pending_turn(app: &mut App) {
 /// Shared by `rollback_pending_turn` (compaction cancel) and the blocked
 /// `PreCompact` pre-prompt path (a hook vetoed compaction, so the turn must
 /// not proceed).
-pub(crate) fn undo_turn_setup(
+pub(crate) async fn undo_turn_setup(
     app: &mut App,
     pre_turn_chat_len: usize,
     created_session: bool,
@@ -524,7 +526,8 @@ pub(crate) fn undo_turn_setup(
         &app.active_skills,
         &crate::config::Config::config_dir(),
         &app.config.cwd,
-    );
+    )
+    .await;
     app.editor.input_buffer = restore_input;
     app.editor.cursor_pos = app.editor.input_buffer.len();
 }
