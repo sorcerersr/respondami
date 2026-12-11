@@ -32,6 +32,48 @@ async fn f1_opens_help_popup() {
     assert_eq!(app.modal.state, AppState::HelpPopup);
 }
 
+/// H-2 regression: F1 must not overwrite a working state — mid-turn it would
+/// disable cooperative cancellation (the cancel gate requires `is_working()`).
+#[tokio::test]
+async fn f1_refused_while_streaming() {
+    let mut app = make_app().await;
+    app.modal.state = AppState::Streaming;
+
+    let key = make_key(KeyCode::F(1), KeyModifiers::NONE);
+    let handled = handle_ui_shortcuts(&mut app, &key).unwrap();
+
+    assert!(handled, "F1 is consumed even when refused");
+    assert_eq!(app.modal.state, AppState::Streaming);
+}
+
+/// H-2 regression: F1 must not overwrite Compacting — the main loop's abort
+/// branch fires on any state change away from Compacting and would kill the
+/// background compaction task plus roll back the pending turn.
+#[tokio::test]
+async fn f1_refused_while_compacting() {
+    let mut app = make_app().await;
+    app.modal.state = AppState::Compacting;
+
+    let key = make_key(KeyCode::F(1), KeyModifiers::NONE);
+    let handled = handle_ui_shortcuts(&mut app, &key).unwrap();
+
+    assert!(handled);
+    assert_eq!(app.modal.state, AppState::Compacting);
+}
+
+/// H-2 regression: `ToolExec` is also a working state — F1 must refuse there too.
+#[tokio::test]
+async fn f1_refused_while_tool_exec() {
+    let mut app = make_app().await;
+    app.modal.state = AppState::ToolExec;
+
+    let key = make_key(KeyCode::F(1), KeyModifiers::NONE);
+    let handled = handle_ui_shortcuts(&mut app, &key).unwrap();
+
+    assert!(handled);
+    assert_eq!(app.modal.state, AppState::ToolExec);
+}
+
 #[tokio::test]
 async fn ctrl_o_toggles_thinking_display() {
     let mut app = make_app().await;

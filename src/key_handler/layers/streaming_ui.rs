@@ -5,7 +5,7 @@
 //!
 //! These shortcuts are pure UI operations — they don't touch the agent loop
 //! or modify any state that would interfere with LLM work:
-//! - `F1` — open help popup
+//! - `F1` — open help popup (refused while working — see H-2)
 //! - `Ctrl+O` / `Ctrl+/` — toggle thinking/reasoning display
 //! - `Ctrl+T` — toggle tool output expand/collapse
 //! - `Ctrl+M` — toggle work mode (sdd ⇄ normal)
@@ -23,8 +23,14 @@ use crate::tui::{App, AppState};
 /// Never: config persistence failures are logged and swallowed (review
 /// finding M-20), so the `Result` is kept only for signature stability.
 pub fn handle_ui_shortcuts(app: &mut App, key: &KeyEvent) -> anyhow::Result<bool> {
-    // F1 — open help popup
+    // F1 — open help popup. Refused while working (H-2): flipping the state
+    // mid-turn would disable cooperative cancellation (the cancel gate in
+    // `process_agent_events` requires `is_working()`), and mid-compaction it
+    // would trip the main loop's abort branch and kill the background task.
     if key.code == KeyCode::F(1) {
+        if app.is_working() {
+            return Ok(true);
+        }
         app.modal.state = AppState::HelpPopup;
         return Ok(true);
     }

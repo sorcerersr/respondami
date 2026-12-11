@@ -22,6 +22,23 @@ use super::KeyHandler;
 #[derive(Debug)]
 pub struct IdleHandler;
 
+/// Ctrl+G callback: open the command palette.
+///
+/// Refuses while Compacting (H-2): Compacting routes to the Idle handler via
+/// `App::current_handler`, and the main loop aborts the background compaction
+/// task on any state change away from Compacting — opening the palette would
+/// silently kill the compaction and roll back the pending turn.
+pub(crate) fn ctrl_g_callback(app: &mut App) {
+    if app.modal.state == AppState::Compacting {
+        return;
+    }
+    app.modal.command_palette_preserved_input = app.editor.input_buffer.clone();
+    app.modal.command_palette_preserved_cursor = app.editor.cursor_pos;
+    app.modal.command_palette_query.clear();
+    app.modal.command_palette_selected = 0;
+    app.modal.state = AppState::CommandPalette;
+}
+
 #[async_trait(?Send)]
 impl KeyHandler for IdleHandler {
     async fn handle(
@@ -31,14 +48,7 @@ impl KeyHandler for IdleHandler {
         terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     ) -> anyhow::Result<bool> {
         // 1. State transitions (highest priority)
-        let mut transitions = StateTransitionLayer::new()
-            .with_ctrl_g(Box::new(|app| {
-                app.modal.command_palette_preserved_input = app.editor.input_buffer.clone();
-                app.modal.command_palette_preserved_cursor = app.editor.cursor_pos;
-                app.modal.command_palette_query.clear();
-                app.modal.command_palette_selected = 0;
-                app.modal.state = AppState::CommandPalette;
-            }))
+        let mut transitions = StateTransitionLayer::new().with_ctrl_g(Box::new(ctrl_g_callback))
             .with_ctrl_c(Box::new(|app| {
                 app.editor.input_buffer.clear();
                 app.editor.cursor_pos = 0;
