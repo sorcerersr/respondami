@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
@@ -78,6 +78,22 @@ impl ToolDefinition for BashTool {
 
 /// Maximum output size before truncation.
 const MAX_OUTPUT_BYTES: usize = 50 * 1024;
+
+/// Shared output buffer with a hard cap on accumulated text.
+///
+/// The `text` field never grows beyond `MAX_OUTPUT_BYTES` plus one bounded
+/// read chunk (the line that straddles the cap). `total_bytes` counts every
+/// raw byte read — including dropped overflow — so the truncation message
+/// can report the true total. `overflowed` is set once bytes are dropped.
+#[derive(Default)]
+pub(crate) struct OutputBuffer {
+    /// Collected text, capped at `MAX_OUTPUT_BYTES` (+ one chunk).
+    pub(crate) text: String,
+    /// Total raw bytes read, including discarded overflow.
+    pub(crate) total_bytes: usize,
+    /// True once the cap is reached and bytes are being dropped.
+    pub(crate) overflowed: bool,
+}
 
 #[async_trait]
 impl ToolHandler for BashTool {
@@ -152,11 +168,11 @@ impl ToolHandler for BashTool {
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
 
-        // Shared output buffer: readers append every line as it arrives. The
-        // buffer — not the drain futures — is the single source of output
-        // truth, so partial output survives any path that abandons a drain
-        // (grace expiry, bounded flush).
-        let output_buf = Arc::new(Mutex::new(String::new()));
+        // Shared output buffer: readers append every line as it arrives,
+        // capped at MAX_OUTPUT_BYTES. The buffer — not the drain futures — is
+        // the single source of output truth, so partial output survives any
+        // path that abandons a drain (grace expiry, bounded flush).
+        let output_buf = Arc::new(Mutex::new(OutputBuffer::default()));
 
         // Clone cancel guard for stream readers
         let cancel_stdout = cancel.clone();
@@ -218,7 +234,7 @@ impl ToolHandler for BashTool {
                     Err(_) => -1,
                 };
                 let combined = take_output(&output_buf);
-                Ok(ToolOutput::text(build_exit_output(&combined, exit_code)))
+                Ok(ToolOutput::text(build_exit_output(combined, exit_code)))
             }
             Outcome::TimedOut => {
                 // Kill immediately — this is the fix: the old code's kill sat
@@ -228,7 +244,7 @@ impl ToolHandler for BashTool {
                 let _ = tokio::time::timeout(FLUSH_GRACE, drain_readers(&mut readers)).await;
 
                 let combined = take_output(&output_buf);
-                Err(anyhow::anyhow!(build_timeout_output(&combined, timeout_secs)))
+                Err(anyhow::anyhow!(build_timeout_output(combined, timeout_secs)))
             }
             Outcome::Cancelled => {
                 // Unchanged: kill the whole process group, discard partial output.
@@ -296,9 +312,9 @@ fn kill_lingering_group(_pgid: Option<u32>) {}
 
 /// Take the collected output from the shared buffer, leaving it empty.
 ///
-/// Recovers from a poisoned lock: the critical section is a plain string
+/// Recovers from a poisoned lock: the critical section is a plain struct
 /// move, so a panic elsewhere says nothing about the buffer's contents.
-fn take_output(buf: &Mutex<String>) -> String {
+fn take_output(buf: &Mutex<OutputBuffer>) -> OutputBuffer {
     let mut guard = buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     std::mem::take(&mut *guard)
 }
@@ -310,14 +326,15 @@ fn take_output(buf: &Mutex<String>) -> String {
 /// this, raw terminal output (colored ls, progress bars, etc.) injects ESC
 /// bytes and control chars into the LLM context, which can corrupt the chat
 /// template and cause the model to return empty responses.
-fn build_exit_output(combined: &str, exit_code: i32) -> String {
-    let sanitized = sanitize_output(combined);
-    if sanitized.len() > MAX_OUTPUT_BYTES {
+pub(crate) fn build_exit_output(buf: OutputBuffer, exit_code: i32) -> String {
+    let sanitized = sanitize_output(&buf.text);
+    if buf.overflowed {
         let truncated = truncate_to_bytes(&sanitized, MAX_OUTPUT_BYTES);
         format!(
-            "{}\n\n... (output truncated at 50KB, {} bytes total)\nExit code: {exit_code}",
+            "{}\n\n... (output truncated at {}KB, {} bytes total)\nExit code: {exit_code}",
             truncated,
-            sanitized.len(),
+            MAX_OUTPUT_BYTES / 1024,
+            buf.total_bytes,
         )
     } else {
         format!("{}\nExit code: {exit_code}", sanitized.trim_end())
@@ -329,17 +346,18 @@ fn build_exit_output(combined: &str, exit_code: i32) -> String {
 /// The guidance suggests an explicit doubled timeout so weaker models can fix
 /// their timeout parameter without guessing. Output is sanitized and truncated
 /// at 50KB as usual.
-fn build_timeout_output(combined: &str, timeout_secs: u64) -> String {
+pub(crate) fn build_timeout_output(buf: OutputBuffer, timeout_secs: u64) -> String {
     let note = format!(
         "Command timed out after {timeout_secs} seconds and was killed. If this command is expected to run longer (e.g. a build or test run), retry it with an explicit timeout parameter — e.g. \"timeout\": {} for roughly double the allowance.",
         timeout_secs.saturating_mul(2),
     );
-    let sanitized = sanitize_output(combined);
-    if sanitized.len() > MAX_OUTPUT_BYTES {
+    let sanitized = sanitize_output(&buf.text);
+    if buf.overflowed {
         let truncated = truncate_to_bytes(&sanitized, MAX_OUTPUT_BYTES);
         format!(
-            "{truncated}\n\n... (output truncated at 50KB, {} bytes total)\n{note}",
-            sanitized.len(),
+            "{truncated}\n\n... (output truncated at {}KB, {} bytes total)\n{note}",
+            MAX_OUTPUT_BYTES / 1024,
+            buf.total_bytes,
         )
     } else {
         format!("{}\n{note}", sanitized.trim_end())
@@ -548,13 +566,17 @@ pub(crate) fn truncate_to_bytes(input: &str, max_bytes: usize) -> &str {
 /// Read a stream until EOF or cancellation.
 ///
 /// Forwards each line via `tx` (TUI streaming) and appends it to the shared
-/// `buf` (single source of output truth). The mutex lock is held only for the
-/// append — never across an await point.
-async fn read_stream(
+/// `buf` (single source of output truth), capped at `MAX_OUTPUT_BYTES`. Once
+/// the cap is reached the reader stops appending and stops forwarding, but
+/// keeps draining to EOF so the child process is never blocked on a full
+/// pipe. Each read is bounded via `take(MAX_OUTPUT_BYTES)` so a newline-free
+/// stream (binary garbage) cannot grow one allocation without bound. The
+/// mutex lock is held only for the append — never across an await point.
+pub(crate) async fn read_stream(
     stream: impl AsyncRead + Unpin,
     tx: Option<mpsc::Sender<String>>,
     cancel: CancelGuard,
-    buf: Arc<Mutex<String>>,
+    buf: Arc<Mutex<OutputBuffer>>,
 ) {
     let mut reader = tokio::io::BufReader::new(stream);
     let mut chunk = Vec::new();
@@ -564,16 +586,42 @@ async fn read_stream(
             break;
         }
         chunk.clear();
-        match reader.read_until(b'\n', &mut chunk).await {
+        // Bound each read: a stream with no newlines must not accumulate
+        // without limit in a single chunk allocation.
+        match (&mut reader).take(MAX_OUTPUT_BYTES as u64).read_until(b'\n', &mut chunk).await
+        {
             Ok(0) => break, // EOF
             Ok(_) => {
                 let text = String::from_utf8_lossy(&chunk).to_string();
                 // Append to the buffer BEFORE streaming: a slow consumer on
                 // the bounded channel must not starve the source of truth —
                 // the returned result keeps every line even if the send blocks.
-                buf.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push_str(&text);
+                // The guard is scoped to this block so it never spans the
+                // `tx.send` await below (the future must stay Send).
+                let overflowed = {
+                    let mut guard = buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.total_bytes += chunk.len();
+                    if !guard.overflowed {
+                        if guard.text.len() < MAX_OUTPUT_BYTES {
+                            guard.text.push_str(&text);
+                            // A chunk that straddles the cap still gets
+                            // appended (whole-line granularity), but must
+                            // mark the overflow so the truncation note fires.
+                            if guard.text.len() > MAX_OUTPUT_BYTES {
+                                guard.overflowed = true;
+                            }
+                        } else {
+                            guard.overflowed = true;
+                        }
+                    }
+                    guard.overflowed
+                };
+                // Once overflowed, stop forwarding to the TUI as well — the
+                // streaming buffer must not accumulate unboundedly either.
+                // Keep draining (loop continues) so the child never blocks.
+                if overflowed {
+                    continue;
+                }
                 if let Some(tx) = &tx {
                     let _ = tx.send(text).await;
                 }
