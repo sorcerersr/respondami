@@ -1653,3 +1653,48 @@ fn apply_self_loop_recovery_no_cut_still_resets_and_appends() {
     assert!(matches!(&context[3], AgentMessage::User { content } if content.contains("loop recovery")));
     assert!(detector.detect().is_none());
 }
+
+/// M-4 (AC-3): the retry backoff sleep is abortable — a cancellation landing
+/// mid-sleep ends the turn immediately (Done(UserCancelled)) instead of after
+/// the full delay.
+#[tokio::test]
+async fn handle_retry_sleep_is_abortable() {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<AgentEvent>(8);
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+
+    // Flip the cancel signal 50 ms into a 60 s backoff.
+    let cancel_tx2 = cancel_tx.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let _ = cancel_tx2.send(true);
+    });
+
+    let start = std::time::Instant::now();
+    let result = super::handle_retry(
+        &tx,
+        &cancel_rx,
+        &mut 1,
+        3,
+        1,
+        "test error",
+        Some(std::time::Duration::from_secs(60)),
+    )
+    .await;
+    let elapsed = start.elapsed();
+
+    assert!(!result, "cancellation must break the retry loop");
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "cancel must interrupt the 60s sleep, took {elapsed:?}"
+    );
+
+    // The turn must end with a UserCancelled Done event.
+    let mut saw_cancel = false;
+    while let Ok(ev) = tokio::time::timeout(std::time::Duration::from_millis(100), rx.recv()).await {
+        if let Some(AgentEvent::Done(Err(crate::tui::AbortReason::UserCancelled))) = ev {
+            saw_cancel = true;
+            break;
+        }
+    }
+    assert!(saw_cancel, "expected Done(UserCancelled) after mid-sleep cancel");
+}

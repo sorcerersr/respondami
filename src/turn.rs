@@ -676,9 +676,11 @@ pub async fn launch_agent_turn<B: Backend>(
 
     let agent = restart_agent(app, user_msg);
 
-    // Process agent events while maintaining TUI responsiveness
-    process_agent_events(app, agent.handle, agent.cancel_tx, agent.rx, terminal).await;
+    // Process agent events while maintaining TUI responsiveness.
+    // The bool is the force-quit signal (Ctrl+D mid-turn, M-2): true means
+    // the caller must tear down and exit.
+    let quit = process_agent_events(app, agent.handle, agent.cancel_tx, agent.rx, terminal).await;
 
     app.modal.state = AppState::Idle;
-    Ok(false)
+    Ok(quit)
 }

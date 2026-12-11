@@ -68,12 +68,27 @@ impl OpenAIProvider {
     ///   misconfigured HTTP stack).
     #[must_use]
     pub fn from_settings(settings: &OpenAISettings) -> Self {
-        let mut cfg = OpenAIConfig::new().with_api_base(&settings.url);
+        // M-12: canonicalize the base once so the async-openai `api_base`
+        // (complete_inner) and the hand-built streaming URL agree with the
+        // models endpoint on `/v1`.
+        let base = canonical_base(&settings.url);
+        // M-2 (review pass 4): make the normalization visible — if a
+        // root-only server ever breaks, this line points at the cause.
+        // Compare against the slash-trimmed original so a trailing-slash-only
+        // difference doesn't warn.
+        if base != settings.url.trim_end_matches('/') {
+            tracing::warn!(
+                configured = %settings.url,
+                canonical = %base,
+                "OpenAI base URL normalized (appended /v1) — chat requests will use the /v1 path"
+            );
+        }
+        let mut cfg = OpenAIConfig::new().with_api_base(&base);
         if !settings.api_key.is_empty() {
             cfg = cfg.with_api_key(&settings.api_key);
         }
         Self {
-            url: settings.url.clone(),
+            url: base,
             api_key: settings.api_key.clone(),
             client: Client::with_config(cfg),
             http_client: reqwest::Client::builder()
@@ -202,7 +217,10 @@ impl OpenAIProvider {
             .chat()
             .create(request)
             .await
-            .map_err(|e| ProviderError::Network(std::io::Error::other(e)))?;
+            // M-1 (review pass 1): same mapping as ping_inner — an API error
+            // keeps its real status (a 401 during compaction must not be
+            // reported as "connection refused" nor burn the retry budget).
+            .map_err(map_openai_error)?;
 
         parse_completion_response(response)
     }
@@ -287,11 +305,27 @@ impl OpenAIProvider {
 
         match self.client.chat().create(request).await {
             Ok(_) => Ok(()),
-            Err(e) => Err(ProviderError::Network(std::io::Error::new(
-                std::io::ErrorKind::ConnectionRefused,
-                e,
-            ))),
+            // M-11: preserve the real failure (see `map_openai_error`).
+            Err(e) => Err(map_openai_error(e)),
         }
+    }
+}
+
+/// Map an async-openai client error to a [`ProviderError`] (M-11).
+///
+/// An API error carries the HTTP status and the provider's message — a 401
+/// (bad key) or 404 (wrong model) must not be reported as "connection
+/// refused", and must classify correctly via `is_retryable` (401 → not
+/// retryable, 5xx → retryable). Only transport failures map to `Network`.
+#[must_use]
+pub(crate) fn map_openai_error(e: async_openai::error::OpenAIError) -> ProviderError {
+    match e {
+        async_openai::error::OpenAIError::ApiError(api_err) => ProviderError::Http {
+            status: api_err.status_code.as_u16(),
+            body: api_err.api_error.to_string(),
+            retry_after: None,
+        },
+        other => ProviderError::Network(std::io::Error::other(other)),
     }
 }
 
@@ -324,6 +358,46 @@ pub(crate) fn parse_completion_response(
     Ok(CompletionResponse { content, usage })
 }
 
+/// Canonicalize a base URL by ensuring it ends with `/v1`.
+///
+/// M-12: the chat paths (`/chat/completions`, async-openai `api_base`) and the
+/// models path (`/v1/models`) must agree on whether `/v1` is part of the base.
+/// Normalizing here — appending `/v1` when absent — targets the common
+/// OpenAI-compatible servers (llama.cpp, Ollama, vLLM) that serve chat under
+/// `/v1`; a base that already ends in a version marker is untouched.
+///
+/// Caveat (review pass 2, M-1): a server that serves chat at the *root* only
+/// (no `/v1` prefix at all) would break — such servers are rare among
+/// OpenAI-compatible providers. If it ever bites, the fallback is a
+/// per-provider config flag, not a silent guess here.
+///
+/// H-1 (review pass 1): a base whose last path segment is any version marker
+/// (`/v2`, `/v4`, …) is left untouched — appending `/v1` to
+/// `https://open.bigmodel.cn/api/paas/v4` would produce `.../v4/v1` and break
+/// a working config. Only unversioned bases gain `/v1`.
+///
+/// Examples:
+/// - `http://localhost:8080` → `http://localhost:8080/v1`
+/// - `http://localhost:8080/v1` → `http://localhost:8080/v1`
+/// - `http://localhost:8080/v1/` → `http://localhost:8080/v1`
+/// - `https://open.bigmodel.cn/api/paas/v4` → unchanged
+#[must_use]
+pub(crate) fn canonical_base(base_url: &str) -> String {
+    let trimmed = base_url.trim_end_matches('/');
+    let last_segment = trimmed.rsplit('/').next().unwrap_or("");
+    // Version marker: `v` followed by an alphanumeric suffix (e.g. `v1`, `v4`,
+    // `v1beta`, `v1alpha`) — M-1 (review pass 7): digit-only matching missed
+    // the beta/alpha suffixes and appended `/v1` to working configs.
+    let is_versioned = last_segment.len() >= 2
+        && last_segment.starts_with('v')
+        && last_segment[1..].bytes().all(|b| b.is_ascii_alphanumeric());
+    if is_versioned {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/v1")
+    }
+}
+
 /// Build the `/v1/models` endpoint URL from the base URL.
 ///
 /// Handles base URLs with or without a trailing `/v1` and with or without a
@@ -333,12 +407,18 @@ pub(crate) fn parse_completion_response(
 /// - `http://localhost:8080/v1/` → `http://localhost:8080/v1/models`
 #[must_use]
 pub(crate) fn models_endpoint_url(base_url: &str) -> String {
-    let trimmed = base_url.trim_end_matches('/');
-    if trimmed.ends_with("/v1") {
-        format!("{trimmed}/models")
-    } else {
-        format!("{trimmed}/v1/models")
-    }
+    format!("{}/models", canonical_base(base_url))
+}
+
+/// Shared entry-extraction scaffolding for the `/v1/models` parsers (L-13).
+///
+/// Parses the body and returns the `data` array; `None` on a non-JSON body or
+/// a missing/non-array `data` field. Both the basic and rich parsers delegate
+/// to this so the tolerance behavior can never diverge.
+#[must_use]
+pub(crate) fn parse_model_entries(body: &str) -> Option<Vec<serde_json::Value>> {
+    let value = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    value.get("data").and_then(|d| d.as_array()).cloned()
 }
 
 /// Parse a `/v1/models` response body into a list of [`DiscoveredModel`]s
@@ -351,10 +431,7 @@ pub(crate) fn models_endpoint_url(base_url: &str) -> String {
 /// (falling back to `data[].max_context_length`).
 #[must_use]
 pub(crate) fn parse_models_basic(body: &str) -> Vec<DiscoveredModel> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
-        return Vec::new();
-    };
-    let Some(data) = value.get("data").and_then(|d| d.as_array()) else {
+    let Some(data) = parse_model_entries(body) else {
         return Vec::new();
     };
     data.iter()
@@ -389,10 +466,7 @@ pub(crate) fn parse_models_basic(body: &str) -> Vec<DiscoveredModel> {
 /// non-JSON body.
 #[must_use]
 pub(crate) fn parse_models_rich(body: &str) -> Vec<DiscoveredModel> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
-        return Vec::new();
-    };
-    let Some(data) = value.get("data").and_then(|d| d.as_array()) else {
+    let Some(data) = parse_model_entries(body) else {
         return Vec::new();
     };
     data.iter()

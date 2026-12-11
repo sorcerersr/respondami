@@ -339,3 +339,123 @@ use super::sse::{ParseState, SseChoice, SseChunk, append_utf8_safe, process_sse_
         assert_eq!(buffer, "a\u{FFFD}é\u{FFFD}");
         assert_eq!(pending, Vec::<u8>::new());
     }
+
+// ---------------------------------------------------------------------------
+// M-9 / L-14 regression tests (2026-12-11 review hardening)
+// ---------------------------------------------------------------------------
+
+mod in_band_error_tests {
+    use super::super::sse::in_band_error;
+    use super::super::ProviderError;
+
+    /// M-9: the OpenAI-standard nested error shape is detected — the old
+    /// top-level-only check missed it entirely.
+    #[test]
+    fn nested_error_shape_detected_as_context_overflow() {
+        let data = r#"{"error":{"message":"Request exceeds the model's context length","type":"invalid_request_error"}}"#;
+        assert!(matches!(
+            in_band_error(data),
+            Some(ProviderError::ContextOverflow { .. })
+        ));
+    }
+
+    /// M-1 (review pass 4): the structured `error.type` check fires even when
+    /// the message itself carries no overflow text — the full data line is
+    /// handed to `is_context_overflow`, not just the message.
+    #[test]
+    fn structured_type_detected_without_message_text() {
+        let data = r#"{"error":{"message":"Something went wrong","type":"context_length_exceeded"}}"#;
+        assert!(matches!(
+            in_band_error(data),
+            Some(ProviderError::ContextOverflow { .. })
+        ));
+    }
+
+    /// M-9: the top-level shape still works (no regression).
+    #[test]
+    fn top_level_error_shape_still_detected() {
+        let data = r#"{"message":"context length exceeded"}"#;
+        assert!(matches!(
+            in_band_error(data),
+            Some(ProviderError::ContextOverflow { .. })
+        ));
+    }
+
+    /// A non-overflow error is not special-cased — it falls through to normal
+    /// chunk parsing (returns None).
+    #[test]
+    fn non_overflow_error_returns_none() {
+        let data = r#"{"error":{"message":"bad api key","type":"authentication_error"}}"#;
+        assert!(in_band_error(data).is_none());
+    }
+
+    /// Non-JSON data is not an error line.
+    #[test]
+    fn non_json_returns_none() {
+        assert!(in_band_error("[DONE]").is_none());
+        assert!(in_band_error("not json").is_none());
+    }
+
+    /// H-1 (review pass 5): a normal streaming chunk whose content mentions
+    /// overflow-ish phrases is NOT misclassified — the message-field gate
+    /// rejects it before the substring fallback can fire.
+    #[test]
+    fn normal_chunk_mentioning_context_is_not_an_error() {
+        let data = r#"{"delta":{"content":"The context window is too long for this model."}}"#;
+        assert!(in_band_error(data).is_none());
+        let data2 = r#"{"choices":[{"delta":{"content":"token limit exceeded? no worries"}}]}"#;
+        assert!(in_band_error(data2).is_none());
+    }
+}
+
+mod in_band_error_message_tests {
+    use super::super::sse::in_band_error_message;
+
+    /// M-2 (review pass 6): a non-overflow in-band error still yields its
+    /// message (so callers can surface it instead of swallowing it).
+    #[test]
+    fn non_overflow_error_message_extracted() {
+        let data = r#"{"error":{"message":"bad api key"}}"#;
+        assert_eq!(
+            in_band_error_message(data).as_deref(),
+            Some("bad api key")
+        );
+        let top = r#"{"message":"server busy"}"#;
+        assert_eq!(in_band_error_message(top).as_deref(), Some("server busy"));
+    }
+
+    /// Normal chunks and non-JSON have no error message.
+    #[test]
+    fn normal_lines_have_no_message() {
+        assert!(in_band_error_message("[DONE]").is_none());
+        assert!(in_band_error_message(r#"{"choices":[{"delta":{"content":"hi"}}]}"#).is_none());
+        assert!(in_band_error_message("not json").is_none());
+    }
+}
+
+mod sse_data_line_tests {
+    use super::super::sse::sse_data_line;
+
+    /// L-14: the space after `data:` is optional per the SSE spec.
+    #[test]
+    fn space_after_data_is_optional() {
+        assert_eq!(sse_data_line("data:{\"a\":1}"), Some("{\"a\":1}"));
+        assert_eq!(sse_data_line("data: {\"a\":1}"), Some("{\"a\":1}"));
+    }
+
+    /// L-14: a trailing \r (\r\n line endings) is trimmed — the `[DONE]`
+    /// comparison must not miss the sentinel.
+    #[test]
+    fn trailing_cr_is_trimmed() {
+        assert_eq!(sse_data_line("data: [DONE]\r"), Some("[DONE]"));
+        assert_eq!(sse_data_line("data:[DONE]\r"), Some("[DONE]"));
+    }
+
+    /// Non-data lines are rejected.
+    #[test]
+    fn non_data_lines_rejected() {
+        assert_eq!(sse_data_line("event: ping"), None);
+        assert_eq!(sse_data_line(": comment"), None);
+        assert_eq!(sse_data_line(""), None);
+    }
+}

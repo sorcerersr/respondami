@@ -213,6 +213,39 @@ use super::{Message, ProviderError, ToolDef, ToolCallDelta, accumulate_tool_call
         assert_eq!(pending[2].id, "call_3");
     }
 
+    /// M-10: a provider-controlled huge index must not grow `pending` —
+    /// the delta is dropped and the vec stays bounded.
+    #[test]
+    fn accumulate_tool_call_rejects_huge_index() {
+        let mut pending = Vec::new();
+        accumulate_tool_call(&mut pending, &ToolCallDelta {
+            index: 100_000,
+            id: Some("call_evil".to_string()),
+            name: Some("tool".to_string()),
+            arguments: None,
+        });
+        assert!(pending.is_empty(), "huge index must be dropped, got {} slots", pending.len());
+
+        // A legitimate index just below the ceiling still works.
+        accumulate_tool_call(&mut pending, &ToolCallDelta {
+            index: 255,
+            id: Some("call_ok".to_string()),
+            name: Some("tool".to_string()),
+            arguments: None,
+        });
+        assert_eq!(pending.len(), 256);
+        assert_eq!(pending[255].id, "call_ok");
+
+        // The ceiling itself is rejected.
+        accumulate_tool_call(&mut pending, &ToolCallDelta {
+            index: 256,
+            id: Some("call_over".to_string()),
+            name: Some("tool".to_string()),
+            arguments: None,
+        });
+        assert_eq!(pending.len(), 256);
+    }
+
     // ---------------------------------------------------------------------------
     // LlamaCppSettings defaults
     // ---------------------------------------------------------------------------

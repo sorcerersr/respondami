@@ -52,9 +52,16 @@ impl KeyHandler for InitPopupHandler {
                     // the app (review finding M-20): surface it as a system
                     // message. The popup has already closed (state = Idle) by
                     // the time this runs.
-                    if let Err(e) = crate::turn::run_turn_with_input(app, prompt, None, app.active_skills.clone(), terminal).await {
-                        app.add_system_message(&format!("⚠ Failed to start turn: {e}"));
-                        app.chat.auto_scroll = true;
+                    // M-1 (review pass 8): propagate the quit signal — Ctrl+D
+                    // during an init-popup turn must exit the app, not just
+                    // abort the agent.
+                    match crate::turn::run_turn_with_input(app, prompt, None, app.active_skills.clone(), terminal).await
+                    {
+                        Ok(quit) => return Ok(quit),
+                        Err(e) => {
+                            app.add_system_message(&format!("⚠ Failed to start turn: {e}"));
+                            app.chat.auto_scroll = true;
+                        }
                     }
                     return Ok(false);
                 }

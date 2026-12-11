@@ -1120,7 +1120,7 @@ async fn execute_tool_call(ctx: &mut ToolCallCtx<'_>, tc: &ToolCall) -> ToolCall
     let main_tx = ctx.tx.clone();
 
     // Spawn a task to forward output chunks to the main channel
-    let output_forwarder = tokio::spawn(async move {
+    let mut output_forwarder = tokio::spawn(async move {
         while let Some(chunk) = output_rx.recv().await {
             if !chunk.is_empty() {
                 let _ = main_tx.send(AgentEvent::ToolOutput(chunk)).await;
@@ -1159,8 +1159,15 @@ async fn execute_tool_call(ctx: &mut ToolCallCtx<'_>, tc: &ToolCall) -> ToolCall
 
     // Drop the sender to signal the forwarder to stop
     drop(output_tx);
-    // Give forwarder a moment to flush, then abort if needed
-    let _ = tokio::time::timeout(std::time::Duration::from_millis(50), output_forwarder).await;
+    // Give forwarder a moment to flush, then abort if needed (L-1): without
+    // the abort, a forwarder blocked on backpressure keeps running and can
+    // land trailing ToolOutput chunks after ToolCallDone.
+    if tokio::time::timeout(std::time::Duration::from_millis(50), &mut output_forwarder)
+        .await
+        .is_err()
+    {
+        output_forwarder.abort();
+    }
 
     // When tool has an error, send the error message as the result content.
     // This gives the LLM feedback on why the tool failed (e.g. edit rejection reason).
@@ -2010,8 +2017,8 @@ fn log_context_before_retry(context: &[AgentMessage]) {
     let lines: Vec<String> = tail.into_iter().rev().map(format_message_preview).collect();
     tracing::info!(
         messages = total,
-        "Context before retry:\n{}",
-        lines.join("\n")
+        preview = %lines.join("\n"),
+        "Context before retry"
     );
 }
 
@@ -2158,8 +2165,25 @@ async fn handle_retry(
             error: error_msg.to_string(),
         })
         .await;
-    tokio::time::sleep(delay).await;
-    // Check cancellation during delay
+    // M-4: the sleep is abortable — Esc during a long backoff (e.g. a 60 s
+    // Retry-After) ends the turn immediately instead of after the delay.
+    // M-1 (review pass 5): `wait_for(|v| *v)` instead of `changed()` — a
+    // cancel that landed BEFORE the backoff started (Esc while the failing
+    // request was in flight) resolves immediately instead of being missed.
+    // A dropped sender (RecvError) is treated as "not cancelled".
+    let mut cancel_watch = cancel_rx.clone();
+    let cancelled_during_sleep = tokio::select! {
+        () = tokio::time::sleep(delay) => false,
+        res = cancel_watch.wait_for(|v| *v) => res.is_ok(),
+    };
+    if cancelled_during_sleep {
+        let _ = tx
+            .send(AgentEvent::Done(Err(AbortReason::UserCancelled)))
+            .await;
+        return false;
+    }
+    // Belt-and-braces: cancellation may have landed while the sleep was
+    // completing (select! picks the sleep arm on simultaneous readiness).
     if *cancel_rx.borrow() {
         let _ = tx
             .send(AgentEvent::Done(Err(AbortReason::UserCancelled)))

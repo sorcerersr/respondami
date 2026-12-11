@@ -48,16 +48,27 @@ impl fmt::Debug for PendingCompaction {
 ///
 /// `agent_handle` is the spawned agent task. On cancellation, we await this handle
 /// with a timeout to ensure the agent finishes cleanly before returning.
+///
+/// Returns `true` when the user force-quit mid-turn (Ctrl+D): the caller must
+/// tear down the terminal and exit. Ctrl+D aborts the agent task and breaks
+/// the event loop so the quit propagates through the existing chain
+/// (`launch_agent_turn` → `CompactionPollResult::TurnLaunched { quit }`).
 pub async fn process_agent_events<B: Backend>(
     app: &mut App,
     mut agent_handle: tokio::task::JoinHandle<()>,
     mut cancel_tx: tokio::sync::watch::Sender<bool>,
     mut rx: tokio::sync::mpsc::Receiver<AgentEvent>,
     terminal: &mut Terminal<B>,
-) where
+) -> bool where
     B::Error: std::error::Error + Send + Sync + 'static,
 {
     let mut done = false;
+    // M-2: set by the Ctrl+D arm — force quit mid-turn.
+    let mut force_quit = false;
+    // M-3: set when the Ok(None) arm has already awaited the agent handle to
+    // completion — the final join must not poll a completed handle again
+    // (tokio panics "JoinHandle polled after completion").
+    let mut handle_joined = false;
     let theme = Theme::gh_dark();
     // Pending auto-compaction task (spawn-and-poll pattern).
     // When Some, the event loop polls this task instead of blocking on .await.
@@ -246,7 +257,13 @@ pub async fn process_agent_events<B: Backend>(
                     app.subagent.clear();
                     app.subagent.last_card_index = None; // prevent a stale update on a later non-agent tool
                     app.maybe_auto_scroll();
-                    return;
+                    // M-3 (review pass 3): a force quit on this rare-ordering
+                    // exit must not leave the parent task detached — abort it
+                    // so tool side effects stop with the turn.
+                    if force_quit {
+                        agent_handle.abort();
+                    }
+                    return force_quit;
                 }
                 // The `Subagent{Done}` already finalized the card (status);
                 // set the result string via `last_card_index` and reconcile the
@@ -942,6 +959,36 @@ pub async fn process_agent_events<B: Backend>(
                     tokio::time::sleep(Duration::from_millis(20)).await;
                     continue;
                 }
+                // M-3: the channel closed without a Done event — the agent
+                // task ended abnormally (panic, or a dropped sender). Surface
+                // it instead of ending the turn silently. Single poll via
+                // `timeout(&mut handle)`: Ok(Ok(())) clean, Ok(Err) crashed,
+                // Err(Elapsed) wedged. The handle is never polled twice (tokio
+                // panics on a second poll of a completed handle), so the final
+                // join below is skipped via `handle_joined`.
+                match tokio::time::timeout(Duration::from_secs(5), &mut agent_handle).await {
+                    Err(_) => {
+                        app.add_system_message(
+                            "Agent crashed: the agent task did not finish within 5s",
+                        );
+                        tracing::error!("Agent task did not finish within 5s");
+                        // M-1 (review pass 6): a wedged task must not keep
+                        // running detached (tool side effects continuing after
+                        // the turn is declared crashed) — abort it.
+                        agent_handle.abort();
+                    }
+                    Ok(Ok(())) => {}
+                    Ok(Err(join_err)) => {
+                        let detail = if join_err.is_panic() {
+                            "the agent task panicked (see logs)".to_string()
+                        } else {
+                            format!("the agent task failed: {join_err}")
+                        };
+                        app.add_system_message(&format!("Agent crashed: {detail}"));
+                        tracing::error!("Agent task ended without Done: {join_err}");
+                    }
+                }
+                handle_joined = true;
                 app.maybe_auto_scroll();
                 done = true;
             }
@@ -1011,6 +1058,25 @@ pub async fn process_agent_events<B: Backend>(
                                 // Don't set done yet — wait for the agent to finish
                                 // The Done event will be sent when the agent finishes
                             }
+                            // M-2: honor the "Ctrl+D to force quit" promise —
+                            // abort the agent task and exit the event loop.
+                            _ if key.code == crossterm::event::KeyCode::Char('d')
+                                && key
+                                    .modifiers
+                                    .contains(crossterm::event::KeyModifiers::CONTROL) =>
+                            {
+                                agent_handle.abort();
+                                // M-2 (review pass 5): also stop an in-flight
+                                // auto-compaction task. Subagent child tasks are
+                                // detached inside the agent loop but bounded by
+                                // process exit (their channels close with the
+                                // TUI), so no handle is available or needed.
+                                if let Some(pending) = pending_compaction.take() {
+                                    pending.handle.abort();
+                                }
+                                force_quit = true;
+                                done = true;
+                            }
                             _ if match crate::key_handler::layers::streaming_ui::handle_ui_shortcuts(
                                 app, &key,
                             ) {
@@ -1052,10 +1118,19 @@ pub async fn process_agent_events<B: Backend>(
     // Agent task finished (naturally or via cooperative cancel).
     // Await the agent task with a timeout to ensure it's fully cleaned up.
     // This prevents task leaks and ensures all resources are freed.
-    let _ = tokio::time::timeout(Duration::from_secs(5), agent_handle).await;
+    // M-3: a join failure here (timeout, or a panic the Ok(None) arm did not
+    // see) is logged — never silently discarded. Skipped when the Ok(None)
+    // arm already awaited the handle (a completed handle must not be polled
+    // again — tokio panics on it).
+    if !handle_joined
+        && let Err(e) = tokio::time::timeout(Duration::from_secs(5), agent_handle).await
+    {
+        tracing::warn!("Agent task did not finish cleanly: {e}");
+    }
     // The SSE capture guard lives until the very end of the turn (the
     // provider writes captures during every request of the agent task).
     drop(sse_guard);
+    force_quit
 }
 
 /// Build a [`UsageSnapshot`] from the live session counters.

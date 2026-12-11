@@ -897,3 +897,51 @@ async fn subagent_loop_detected_renders_note() {
     // event processing without the async loop, but we can verify the counter logic).
     assert_eq!(n, 1);
 }
+
+/// M-3 (AC-2): when the agent task ends without sending a `Done` event (e.g.
+/// it panicked), the event loop must surface a visible "Agent crashed" system
+/// message instead of ending the turn silently.
+#[tokio::test]
+async fn panicked_agent_task_surfaces_crash_message() {
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<AgentEvent>(8);
+    // The task panics; its sender drops with it, so the consumer sees a
+    // closed channel (Ok(None)) and must inspect the join result.
+    let handle = tokio::spawn(async move {
+        let _tx = tx;
+        panic!("boom");
+    });
+    // Let the panic land before the loop starts polling the handle (a
+    // completed JoinHandle must not be polled again — tokio panics on it).
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(false);
+    let mut terminal = ratatui::Terminal::with_options(
+        ratatui::backend::TestBackend::new(80, 24),
+        ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 80, 24)),
+        },
+    )
+    .expect("test terminal");
+
+    let quit = crate::agent_events::process_agent_events(&mut app, handle, cancel_tx, rx, &mut terminal).await;
+
+    assert!(!quit, "a crashed agent must not report a force quit");
+    let messages: Vec<String> = app
+        .chat
+        .chat_messages
+        .iter()
+        .filter_map(|m| match m {
+            crate::tui::ChatMessage::System(s) => Some(s.content.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        messages.iter().any(|m| m.contains("Agent crashed")),
+        "expected an 'Agent crashed' system message, got: {messages:?}"
+    );
+}

@@ -438,3 +438,131 @@ fn make_text_choice(content: &str) -> ChatChoice {
         assert_eq!(models[0].vision, None);
         assert_eq!(models[0].context_length, Some(128000));
     }
+
+// ---------------------------------------------------------------------------
+// M-11 / M-12 / L-13 regression tests (2026-12-11 review hardening)
+// ---------------------------------------------------------------------------
+
+mod map_openai_error_tests {
+    use super::super::openai::map_openai_error;
+    use super::super::ProviderError;
+    use async_openai::error::{ApiError, ApiErrorResponse};
+
+    /// M-11: an API error keeps its real HTTP status and message — a 401 must
+    /// not be reported as "connection refused".
+    #[test]
+    fn api_error_maps_to_http_with_status() {
+        let e = async_openai::error::OpenAIError::ApiError(ApiErrorResponse {
+            status_code: reqwest::StatusCode::UNAUTHORIZED,
+            api_error: ApiError {
+                message: "Incorrect API key provided".to_string(),
+                r#type: Some("invalid_request_error".to_string()),
+                param: None,
+                code: Some("invalid_api_key".to_string()),
+                misalignment: None,
+            },
+        });
+        match map_openai_error(e) {
+            ProviderError::Http { status, body, .. } => {
+                assert_eq!(status, 401);
+                assert!(body.contains("Incorrect API key"), "body: {body}");
+            }
+            other => panic!("expected Http, got {other:?}"),
+        }
+    }
+
+    /// M-11: a 401 is not retryable (permanent config error).
+    #[test]
+    fn mapped_401_is_not_retryable() {
+        let e = async_openai::error::OpenAIError::ApiError(ApiErrorResponse {
+            status_code: reqwest::StatusCode::UNAUTHORIZED,
+            api_error: ApiError {
+                message: "bad key".to_string(),
+                r#type: None,
+                param: None,
+                code: None,
+                misalignment: None,
+            },
+        });
+        assert!(!map_openai_error(e).is_retryable());
+    }
+
+    /// M-11: transport failures still map to Network (retryable).
+    #[test]
+    fn transport_error_maps_to_network() {
+        // A reqwest::Error from a real (unreachable) request exercises the
+        // non-ApiError branch of the mapping.
+        let err = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(async {
+                reqwest::Client::new()
+                    .get("http://127.0.0.1:1/unreachable")
+                    .send()
+                    .await
+                    .unwrap_err()
+            });
+        let mapped = map_openai_error(async_openai::error::OpenAIError::Reqwest(err));
+        assert!(matches!(mapped, ProviderError::Network(_)));
+        assert!(mapped.is_retryable());
+    }
+}
+
+mod canonical_base_tests {
+    use super::super::openai::{canonical_base, models_endpoint_url};
+
+    /// M-12: a base without /v1 gains it; one with it is untouched.
+    #[test]
+    fn canonical_base_appends_v1_when_absent() {
+        assert_eq!(canonical_base("http://x"), "http://x/v1");
+        assert_eq!(canonical_base("http://x/"), "http://x/v1");
+        assert_eq!(canonical_base("http://x/v1"), "http://x/v1");
+        assert_eq!(canonical_base("http://x/v1/"), "http://x/v1");
+    }
+
+    /// H-1 (review pass 1) + M-1 (review pass 7): a base with any version
+    /// marker — digits (`/v4`) or alphanumeric suffixes (`/v1beta`,
+    /// `/v1alpha`) — is left untouched. Trade-off: a `v`-prefixed non-version
+    /// segment like `/vote` is also treated as versioned; such bases are
+    /// vanishingly rare, while beta/alpha endpoints are real.
+    #[test]
+    fn canonical_base_leaves_other_versions_alone() {
+        assert_eq!(
+            canonical_base("https://open.bigmodel.cn/api/paas/v4"),
+            "https://open.bigmodel.cn/api/paas/v4"
+        );
+        assert_eq!(canonical_base("https://x/api/v2/"), "https://x/api/v2");
+        assert_eq!(
+            canonical_base("https://generativelanguage.googleapis.com/v1beta"),
+            "https://generativelanguage.googleapis.com/v1beta"
+        );
+        assert_eq!(canonical_base("https://x/v1alpha/"), "https://x/v1alpha");
+    }
+
+    /// M-12: chat and models endpoints agree — both derive from `canonical_base`.
+    #[test]
+    fn models_url_derives_from_canonical_base() {
+        assert_eq!(models_endpoint_url("http://x"), "http://x/v1/models");
+        assert_eq!(models_endpoint_url("http://x/v1"), "http://x/v1/models");
+        assert_eq!(models_endpoint_url("http://x/v1/"), "http://x/v1/models");
+    }
+}
+
+mod parse_model_entries_tests {
+    use super::super::openai::parse_model_entries;
+
+    /// L-13: the shared scaffold extracts the data array.
+    #[test]
+    fn extracts_data_array() {
+        let body = r#"{"data":[{"id":"a"},{"id":"b"}]}"#;
+        let entries = parse_model_entries(body).unwrap();
+        assert_eq!(entries.len(), 2);
+    }
+
+    /// L-13: tolerant — non-JSON or missing data yields None.
+    #[test]
+    fn tolerant_on_bad_input() {
+        assert!(parse_model_entries("not json").is_none());
+        assert!(parse_model_entries(r#"{"nope":1}"#).is_none());
+        assert!(parse_model_entries(r#"{"data":"x"}"#).is_none());
+    }
+}

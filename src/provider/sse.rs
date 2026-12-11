@@ -207,6 +207,70 @@ fn record_parse_error(state: &mut ParseState, data: &str, label: &str) {
     }
 }
 
+/// Extract the payload of an SSE `data:` line, or `None` when the line is not
+/// a data line. L-14: the space after `data:` is optional per the SSE spec;
+/// a trailing `\r` (\r\n line endings) is trimmed before matching.
+#[must_use]
+pub(super) fn sse_data_line(line: &str) -> Option<&str> {
+    let line = line.trim_end_matches('\r');
+    let data = line.strip_prefix("data:")?;
+    Some(data.strip_prefix(' ').unwrap_or(data))
+}
+
+/// M-9: detect a context-overflow error carried in an SSE `data:` line.
+///
+/// Providers send error JSON instead of chat chunks in two shapes: the
+/// top-level `{"message":…}` and the OpenAI-standard nested
+/// `{"error":{"message":…}}`. Only context overflow is special-cased (it
+/// routes to compaction instead of burning the retry budget); other errors
+/// fall through to normal chunk parsing as before.
+#[must_use]
+pub(super) fn in_band_error(data: &str) -> Option<ProviderError> {
+    let error_obj = serde_json::from_str::<serde_json::Value>(data).ok()?;
+    // H-1 (review pass 5): gate on the presence of an error `message` field
+    // (top-level or nested) FIRST. Normal streaming chunks have neither, so
+    // the substring fallback in `is_context_overflow` can never misclassify a
+    // chunk whose content merely mentions "context window" or "too long".
+    let message = error_obj
+        .get("message")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            error_obj
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(|v| v.as_str())
+        });
+    let message = message?;
+    // M-1 (review pass 4): the FULL data line goes to `is_context_overflow` —
+    // its structured `error.type` check parses the body itself.
+    is_context_overflow(0, data).then(|| ProviderError::ContextOverflow {
+        detail: message.to_string(),
+    })
+}
+
+/// M-2 (review pass 6): extract the message of ANY in-band error shape
+/// (top-level `message` or nested `error.message`), overflow or not.
+///
+/// Without this, a non-overflow error line (e.g. `{"error":{"message":"bad
+/// api key"}}`) falls through to `SseChunk` parsing, succeeds with all
+/// fields defaulted, and surfaces as a misleading empty response. Callers
+/// turn the message into a real error; retry semantics are unchanged (the
+/// empty-response path was retryable too).
+#[must_use]
+pub(super) fn in_band_error_message(data: &str) -> Option<String> {
+    let error_obj = serde_json::from_str::<serde_json::Value>(data).ok()?;
+    error_obj
+        .get("message")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            error_obj
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(|v| v.as_str())
+        })
+        .map(ToString::to_string)
+}
+
 // ---------------------------------------------------------------------------
 // SSE stream parser
 // ---------------------------------------------------------------------------
@@ -285,12 +349,14 @@ pub(super) async fn parse_sse_stream(
             let line = buffer[..newline_pos].to_string();
             buffer = buffer[newline_pos + 1..].to_string();
 
+            // L-14: tolerate \r\n line endings and the spec-optional space
+            // after `data:` (see `sse_data_line`).
             let line = line.trim_start();
             if line.is_empty() {
                 continue;
             }
 
-            if let Some(data) = line.strip_prefix("data: ") {
+            if let Some(data) = sse_data_line(line) {
                 raw_buffer.push(data.to_string());
                 if data == "[DONE]" {
                     // Don't return — some servers (llama.cpp) send usage after [DONE].
@@ -298,15 +364,18 @@ pub(super) async fn parse_sse_stream(
                     continue;
                 }
 
-                // Check for context overflow error in SSE data line.
-                // Some providers send error JSON instead of chat chunks.
-                if let Ok(error_obj) = serde_json::from_str::<serde_json::Value>(data)
-                    && let Some(message) = error_obj.get("message").and_then(|v| v.as_str())
-                    && is_context_overflow(0, message)
-                {
-                    return Err(ProviderError::ContextOverflow {
-                        detail: message.to_string(),
-                    });
+                // M-9: check for a context-overflow error in the SSE data line.
+                // Some providers send error JSON instead of chat chunks — in the
+                // top-level `{"message":…}` shape or the OpenAI-standard nested
+                // `{"error":{"message":…}}` shape.
+                if let Some(err) = in_band_error(data) {
+                    return Err(err);
+                }
+                // M-2 (review pass 6): a non-overflow in-band error must not
+                // fall through to SseChunk parsing (it would succeed with all
+                // fields defaulted and surface as a misleading empty response).
+                if let Some(msg) = in_band_error_message(data) {
+                    return Err(ProviderError::Network(std::io::Error::other(msg)));
                 }
 
                 match serde_json::from_str::<SseChunk>(data) {
@@ -327,9 +396,18 @@ pub(super) async fn parse_sse_stream(
     // Some servers don't terminate the final SSE event with \n.
     // Process ALL data types (content, tool calls, reasoning, usage) — not just usage.
     let remaining = buffer.trim();
-    if let Some(data) = remaining.strip_prefix("data: ")
+    if let Some(data) = sse_data_line(remaining)
         && data != "[DONE]"
     {
+        // M-9: the remaining-buffer path gets the same in-band error check
+        // as the per-line path (it previously checked nothing).
+        if let Some(err) = in_band_error(data) {
+            return Err(err);
+        }
+        // M-2 (review pass 6): same non-overflow surfacing as the per-line path.
+        if let Some(msg) = in_band_error_message(data) {
+            return Err(ProviderError::Network(std::io::Error::other(msg)));
+        }
         match serde_json::from_str::<SseChunk>(data) {
             Ok(sse) => process_sse_chunk(sse, &tx, &mut state).await,
             Err(e) => record_parse_error(&mut state, data, &format!("{e} (remaining buffer)")),
