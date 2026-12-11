@@ -88,7 +88,17 @@ design first.
 
 - On completion (all sections approved), rename the draft to `docs/plans/YYYY-MM-DD-<topic>-design.md` and clear `docs/plans/.active_draft`.
 - Before renaming, the completion gate: check that every API claim in the design has a row in `## API Verification` with evidence and a status. If any claim is unverified, the gate fails — verify it, or run the flag-and-alternatives flow. The spec is not complete until the gate passes.
-- Present the user a summary of the design, stating that it includes its requirements, its verified API foundation, and its acceptance criteria, so the user sees the contract before the implementation handoff.
+
+**Completion Summary:**
+
+- Write a **Completion Summary** and use it in two places, as one artifact: as a `## Summary` section at the top of the design doc (after the title/source line, before Requirements — written *after* the completion gate passes and *before* the draft rename, so the rename carries it), and as the summary portion of the chat message presented at completion. The doc section and the chat summary must be identical.
+- The summary covers three parts, in order:
+  1. **Intent** — what problem the design solves / the goal.
+  2. **How it's achieved** — a prose summary of the approach (not a bullet list of sections).
+  3. **Notable decisions** — the key facts, decisions, or parts that stand out.
+- Style: self-contained and terse — ~100–200 words, 2–4 short paragraphs, plain language. No bare references to source docs (e.g. "addresses review finding H-2") without the substance they point to; the summary must stand on its own when the doc is re-read days later, without the session.
+- No separate approval round: the summary is derived from already-approved sections; the user reviews it in chat and can request changes.
+- End the chat presentation with a short closing sentence stating that the design includes its requirements, its verified API foundation, and its acceptance criteria — subordinate to the substance, not a replacement for it. The closing sentence is appended *after* the identical summary and is chat-only: it is not part of the `## Summary` section.
 
 **Implementation Boundary (CRITICAL):**
 
