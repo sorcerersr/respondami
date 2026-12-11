@@ -102,17 +102,18 @@ pub struct SessionStore {
 /// after the session header) so the header is always preserved.
 #[must_use]
 pub fn find_loop_cut_index(entries: &[SessionEntry], tool_name: &str, canonical_args: &str) -> usize {
-    // Floor: the last user message, if any.
+    // Floor: the last user message, if any. Subagent-tagged messages are
+    // display-only and must never anchor a main-thread cut (review M-2).
     let floor = entries
         .iter()
-        .rposition(|e| matches!(e, SessionEntry::Message { message: AgentMessage::User { .. }, .. }))
+        .rposition(|e| matches!(e, SessionEntry::Message { message: AgentMessage::User { .. }, subagent_id: None, .. }))
         .unwrap_or(1);
 
     // Scan forward from the floor for the first assistant message carrying the
     // repeated call. The entry at the cut is an assistant message by
     // construction, so the assistant→tool alternation stays intact.
     for (i, entry) in entries.iter().enumerate().skip(floor) {
-        if let SessionEntry::Message { message: AgentMessage::Assistant { content, .. }, .. } = entry
+        if let SessionEntry::Message { message: AgentMessage::Assistant { content, .. }, subagent_id: None, .. } = entry
             && content.iter().any(|block| {
                 matches!(
                     block,
@@ -149,6 +150,7 @@ pub fn find_text_loop_cut_index(entries: &[SessionEntry], normalized_text: &str)
     for (i, entry) in entries.iter().enumerate() {
         if let SessionEntry::Message {
             message: AgentMessage::Assistant { content, .. },
+            subagent_id: None,
             ..
         } = entry
             && visible_text_normalized(content) == normalized_text
@@ -161,7 +163,7 @@ pub fn find_text_loop_cut_index(entries: &[SessionEntry], normalized_text: &str)
                 .rposition(|e| {
                     matches!(
                         e,
-                        SessionEntry::Message { message: AgentMessage::User { .. }, .. }
+                        SessionEntry::Message { message: AgentMessage::User { .. }, subagent_id: None, .. }
                     )
                 })
                 .unwrap_or(i);
@@ -169,7 +171,7 @@ pub fn find_text_loop_cut_index(entries: &[SessionEntry], normalized_text: &str)
     }
     entries
         .iter()
-        .rposition(|e| matches!(e, SessionEntry::Message { message: AgentMessage::User { .. }, .. }))
+        .rposition(|e| matches!(e, SessionEntry::Message { message: AgentMessage::User { .. }, subagent_id: None, .. }))
         .unwrap_or(1)
 }
 
@@ -943,26 +945,6 @@ impl SessionStore {
         })
     }
 
-    /// Find the index of the last compaction entry (if any).
-    #[must_use]
-    pub fn last_compaction_index(&self) -> Option<usize> {
-        self.entries
-            .iter()
-            .rposition(|e| matches!(e, SessionEntry::Compaction { .. }))
-    }
-
-    /// Get the summary from the last compaction entry (if any).
-    #[must_use]
-    pub fn last_compaction_summary(&self) -> Option<String> {
-        self.entries.iter().rev().find_map(|e| {
-            if let SessionEntry::Compaction { summary, .. } = e {
-                Some(summary.clone())
-            } else {
-                None
-            }
-        })
-    }
-
     /// Save a compaction entry and rebuild in-memory state.
     /// Returns (`tokens_before`, `tokens_after`, `messages_removed`).
     ///
@@ -1023,9 +1005,12 @@ impl SessionStore {
         // Keep entries from cut_index onward.
         // Clear usage data from Assistant messages to prevent stale prompt_tokens
         // from causing double compaction (estimate_context_tokens prefers usage data).
+        // Subagent-tagged messages are excluded: their usage is real cost that
+        // `cumulative_usage` intentionally includes, and the double-compaction
+        // guard already filters them (review L-3).
         for entry in self.entries.iter().skip(cut_index) {
             let mut entry = entry.clone();
-            if let SessionEntry::Message { message: AgentMessage::Assistant { usage, .. }, .. } = &mut entry {
+            if let SessionEntry::Message { message: AgentMessage::Assistant { usage, .. }, subagent_id: None, .. } = &mut entry {
                 *usage = None;
             }
             new_entries.push(entry);

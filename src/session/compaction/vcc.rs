@@ -252,14 +252,8 @@ impl CompactionStrategy for VccCompaction {
             return Err(anyhow::anyhow!("No conversation content to summarize"));
         }
 
-        // Merge with a previous summary.
-        let previous_summary = entries.iter().rev().find_map(|e| {
-            if let SessionEntry::Compaction { summary, .. } = e {
-                Some(summary.clone())
-            } else {
-                None
-            }
-        });
+        // Merge with a previous summary (main-thread only — M-13).
+        let previous_summary = super::last_main_compaction_summary(&entries);
         let merged = match previous_summary {
             Some(prev) => merge::merge_previous(&prev, &fresh, BRIEF_MAX_LINES),
             None => fresh,

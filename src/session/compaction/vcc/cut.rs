@@ -37,7 +37,7 @@ pub enum CutResult {
 /// `first_kept_entry_id` restarts the window right after the compaction entry.
 #[must_use]
 pub fn find_live_start(entries: &[SessionEntry]) -> usize {
-    let Some(last_comp_idx) = entries.iter().rposition(|e| matches!(e, SessionEntry::Compaction { .. }))
+    let Some(last_comp_idx) = entries.iter().rposition(|e| matches!(e, SessionEntry::Compaction { subagent_id: None, .. }))
     else {
         // No prior compaction: start after the session header.
         return 1;
@@ -57,10 +57,11 @@ pub fn find_live_start(entries: &[SessionEntry]) -> usize {
     }
 }
 
-/// Indices (within the live window) of user turns.
+/// Indices (within the live window) of user turns. Subagent-tagged messages
+/// are display-only and never count as main user turns (review M-3).
 fn user_turn_indices(entries: &[SessionEntry], live_start: usize) -> Vec<usize> {
     (live_start..entries.len())
-        .filter(|&i| matches!(&entries[i], SessionEntry::Message { message: AgentMessage::User { .. }, .. }))
+        .filter(|&i| matches!(&entries[i], SessionEntry::Message { message: AgentMessage::User { .. }, subagent_id: None, .. }))
         .collect()
 }
 

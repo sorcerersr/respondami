@@ -172,6 +172,130 @@ async fn vcc_compute_merges_previous_compaction() {
     assert!(plan.summary.contains("old goal") || plan.summary.contains("new turn"));
 }
 
+/// Build the H-1 scenario: main turns → subagent block → subagent
+/// compaction (newest Compaction entry) → more main turns.
+fn session_with_subagent_compaction() -> Vec<SessionEntry> {
+    let mut entries = session_with_turns(3);
+    entries.push(SessionEntry::new_subagent_message(
+        "sub_1".to_string(),
+        None,
+        AgentMessage::user("subagent task".to_string()),
+    ));
+    entries.push(SessionEntry::new_subagent_message(
+        "sub_1".to_string(),
+        None,
+        AgentMessage::assistant("subagent reply".to_string(), String::new(), vec![], None),
+    ));
+    entries.push(SessionEntry::new_subagent_compaction(
+        "sub_1".to_string(),
+        None,
+        "SUBAGENT-SUMMARY".to_string(),
+        String::new(),
+        100,
+    ));
+    entries.push(SessionEntry::new_message(
+        None,
+        AgentMessage::user("user turn after subagent".to_string()),
+    ));
+    entries.push(SessionEntry::new_message(
+        None,
+        AgentMessage::assistant("reply after subagent".to_string(), String::new(), vec![], None),
+    ));
+    entries
+}
+
+#[tokio::test]
+async fn vcc_compute_with_subagent_compaction_keeps_main_history() {
+    // H-1 end-to-end: the subagent compaction must not hijack the live
+    // window. The plan's cut must leave the pre-subagent main entries in
+    // the compacted prefix (covered by the summary), and the kept tail
+    // must contain the post-subagent main entries — never a rewrite that
+    // drops main history the summary never covered.
+    let entries = session_with_subagent_compaction();
+    let config = crate::config::Config::default();
+    let plan = VccCompaction
+        .compute(
+            provider(),
+            config,
+            entries.clone(),
+            std::env::current_dir().unwrap(),
+            vec![],
+            None,
+        )
+        .await
+        .unwrap();
+
+    // Simulate `apply_compaction`'s rewrite: [header, compaction, entries[cut..]].
+    let kept_tail = &entries[plan.cut_index..];
+    // The post-subagent main turn survives in the kept tail.
+    assert!(
+        kept_tail.iter().any(|e| matches!(
+            e,
+            SessionEntry::Message { message: AgentMessage::User { content, .. }, subagent_id: None, .. }
+                if content == "user turn after subagent"
+        )),
+        "post-subagent main turn must survive in the kept tail"
+    );
+    // The pre-subagent main history is inside the compacted prefix, so it
+    // is summarized rather than silently dropped.
+    let prefix = &entries[..plan.cut_index];
+    assert!(
+        prefix.iter().any(|e| matches!(
+            e,
+            SessionEntry::Message { message: AgentMessage::User { content, .. }, subagent_id: None, .. }
+                if content == "user turn 0"
+        )),
+        "pre-subagent main history must be in the compacted prefix"
+    );
+    assert!(plan.cut_index >= 1);
+}
+
+#[tokio::test]
+async fn vcc_compute_ignores_subagent_previous_summary() {
+    // M-13 regression: a newer subagent compaction must not be treated as
+    // the main session's previous summary.
+    let mut entries = session_with_turns(3);
+    let kept_id = entries[1].id();
+    entries.push(SessionEntry::new_compaction(
+        None,
+        "MAIN-SUMMARY old goal".to_string(),
+        kept_id,
+        100,
+    ));
+    entries.push(SessionEntry::new_subagent_compaction(
+        "sub_1".to_string(),
+        None,
+        "SUBAGENT-SUMMARY unrelated subagent content".to_string(),
+        String::new(),
+        100,
+    ));
+    entries.push(SessionEntry::new_message(
+        None,
+        AgentMessage::user("new turn".to_string()),
+    ));
+    entries.push(SessionEntry::new_message(
+        None,
+        AgentMessage::assistant("new reply".to_string(), String::new(), vec![], None),
+    ));
+
+    let config = crate::config::Config::default();
+    let plan = VccCompaction
+        .compute(
+            provider(),
+            config,
+            entries,
+            std::env::current_dir().unwrap(),
+            vec![],
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !plan.summary.contains("SUBAGENT-SUMMARY"),
+        "subagent summary must not bleed into the main summary"
+    );
+}
+
 #[test]
 fn vcc_config_defaults() {
     let config = crate::config::Config::default();

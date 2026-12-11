@@ -801,3 +801,48 @@ async fn compute_compaction_orphaned_first_kept_id_recovers() {
         compaction_idx
     );
 }
+
+#[test]
+fn estimate_tokens_from_entries_ignores_subagent_usage() {
+    // M-15 regression: a subagent-tagged Assistant message must not supply
+    // `tokens_before` for the main session's compaction estimate — mirror
+    // of `SessionStore::estimate_context_tokens`'s `subagent_id: None` filter.
+    let mut entries = vec![SessionEntry::new_session(
+        "session_1".to_string(),
+        "2024-01-01T00:00:00Z".to_string(),
+        "/cwd".to_string(),
+        "model".to_string(),
+        32768,
+    )];
+    entries.push(SessionEntry::new_message(
+        None,
+        AgentMessage::assistant(
+            "main reply".to_string(),
+            String::new(),
+            vec![],
+            Some(crate::session::Usage {
+                prompt_tokens: 500,
+                completion_tokens: 10,
+                total_tokens: 510,
+            }),
+        ),
+    ));
+    // Newest Assistant message is subagent-tagged with a huge usage value.
+    entries.push(SessionEntry::new_subagent_message(
+        "sub_1".to_string(),
+        None,
+        AgentMessage::assistant(
+            "subagent reply".to_string(),
+            String::new(),
+            vec![],
+            Some(crate::session::Usage {
+                prompt_tokens: 99999,
+                completion_tokens: 10,
+                total_tokens: 100009,
+            }),
+        ),
+    ));
+
+    let tokens = LlmCompaction::estimate_tokens_from_entries(&entries, 0);
+    assert_eq!(tokens, 500, "subagent usage must not feed the main estimate");
+}

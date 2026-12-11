@@ -277,7 +277,7 @@ pub fn normalize_entries(entries: &[SessionEntry]) -> Vec<VccBlock> {
     let mut out = Vec::new();
     let mut pending_bash: HashMap<String, usize> = HashMap::new();
     for entry in entries {
-        if let SessionEntry::Message { message, .. } = entry {
+        if let SessionEntry::Message { message, subagent_id: None, .. } = entry {
             normalize_message(message, &mut out, &mut pending_bash);
         }
     }

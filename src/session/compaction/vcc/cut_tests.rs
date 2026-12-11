@@ -49,6 +49,41 @@ fn live_start_orphan_recovery_on_empty_kept_id() {
 }
 
 #[test]
+fn live_start_ignores_subagent_compaction() {
+    // H-1 regression: a subagent transcript compaction (tagged
+    // `subagent_id: Some(..)`) must never anchor the main live window.
+    // Without the filter, `find_live_start` latches onto the tagged entry
+    // and the window starts inside the subagent block.
+    let mut entries = session_with_turns(3);
+    // Subagent transcript block.
+    entries.push(SessionEntry::new_subagent_message(
+        "sub_1".to_string(),
+        None,
+        AgentMessage::user("subagent task".to_string()),
+    ));
+    entries.push(SessionEntry::new_subagent_message(
+        "sub_1".to_string(),
+        None,
+        AgentMessage::assistant("subagent reply".to_string(), String::new(), vec![], None),
+    ));
+    // Subagent compaction — the newest Compaction entry in the session.
+    entries.push(SessionEntry::new_subagent_compaction(
+        "sub_1".to_string(),
+        None,
+        "subagent summary".to_string(),
+        String::new(),
+        100,
+    ));
+    // More main-conversation entries after the subagent block.
+    entries.push(user_entry("user turn after subagent"));
+    entries.push(assistant_entry("assistant reply after subagent"));
+
+    // No main compaction exists → the window must start right after the
+    // header, covering all main history including the pre-subagent turns.
+    assert_eq!(find_live_start(&entries), 1);
+}
+
+#[test]
 fn build_own_cut_too_few() {
     let entries = vec![
         SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 4096),
