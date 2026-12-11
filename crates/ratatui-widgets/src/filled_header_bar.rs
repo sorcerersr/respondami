@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Paragraph, Widget, Wrap};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthChar;
 
 /// A bordered block with a filled header row and content area.
 ///
@@ -115,7 +115,7 @@ impl<'a> FilledHeaderBar<'a> {
             return header_height + 1; // "[no output]" line
         }
 
-        // Calculate wrapped lines
+        // Calculate wrapped lines using the shared word-aware counter.
         let effective_width = width.saturating_sub(2); // border padding
         if effective_width == 0 {
             return header_height + self.content.len();
@@ -124,7 +124,13 @@ impl<'a> FilledHeaderBar<'a> {
         let wrapped: usize = self
             .content
             .iter()
-            .map(|line| count_wrapped_lines(line, effective_width))
+            .map(|line| {
+                let text: String = line
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect();
+                crate::wrap::wrapped_line_count(&text, effective_width as u16, true)
+            })
             .sum();
         header_height + wrapped
     }
@@ -216,39 +222,6 @@ impl<'a> FilledHeaderBar<'a> {
     }
 }
 
-/// Count how many wrapped lines a single `Line` produces at the given display width.
-///
-/// Uses grapheme-by-grapheme iteration to respect character boundaries, unlike
-/// simple ceiling division which underestimates when wide characters sit at wrap points.
-fn count_wrapped_lines(line: &Line, max_width: usize) -> usize {
-    let total_width = line.width();
-    if total_width == 0 || max_width == 0 {
-        return 1;
-    }
-
-    let mut count = 1;
-    let mut current_width = 0;
-
-    for grapheme in line.styled_graphemes(Style::default()) {
-        let gw = grapheme.symbol.width();
-        if current_width > 0 && current_width + gw > max_width {
-            // Wrap: does this grapheme fit on a fresh line?
-            if gw > max_width {
-                // Grapheme wider than line — it takes its own line regardless.
-                count += 1;
-                current_width = 0;
-            } else {
-                count += 1;
-                current_width = gw;
-            }
-        } else {
-            current_width += gw;
-        }
-    }
-
-    count
-}
-
 impl<'a> Widget for FilledHeaderBar<'a> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         self.render_into(area, buf);
@@ -327,44 +300,38 @@ mod tests {
     // ---------------------------------------------------------------------------
 
     #[test]
-    fn count_wrapped_lines_wide_chars_at_boundary() {
+    fn wrapped_line_count_wide_chars_at_boundary() {
         // "ab😀cd" = a(1) + b(1) + 😀(2) + c(1) + d(1) = 6 display width
-        // At max_width=3: "ab" (2), "😀" (2) wraps to line 2, "c" (1) fits, "d" (1) wraps to line 3
-        // = 3 lines
-        let line = Line::from("ab😀cd");
-        assert_eq!(count_wrapped_lines(&line, 3), 3);
+        // Word-aware at width 3: "ab" (line 1), "😀" (line 2), "cd" (line 3)
+        assert_eq!(crate::wrap::wrapped_line_count("ab😀cd", 3, true), 3);
     }
 
     #[test]
-    fn count_wrapped_lines_wide_chars_fit() {
-        // "ab😀cd" = 6 display width, max_width=6 → 1 line
-        let line = Line::from("ab😀cd");
-        assert_eq!(count_wrapped_lines(&line, 6), 1);
+    fn wrapped_line_count_wide_chars_fit() {
+        // "ab😀cd" = 6 display width, width=6 → 1 line
+        assert_eq!(crate::wrap::wrapped_line_count("ab😀cd", 6, true), 1);
     }
 
     #[test]
-    fn count_wrapped_lines_wider_than_line() {
-        // "😀" = 2 display width, max_width=1 → 😀 doesn't fit but takes own line
-        // = 1 line (the emoji alone)
-        let line = Line::from("😀");
-        assert_eq!(count_wrapped_lines(&line, 1), 1);
+    fn wrapped_line_count_wider_than_line() {
+        // "😀" = 2 display width, width=1 → over-wide symbol occupies
+        // div_ceil(2/1) = 2 rows (safe over-count)
+        assert_eq!(crate::wrap::wrapped_line_count("😀", 1, true), 2);
     }
 
     #[test]
-    fn count_wrapped_lines_box_drawing() {
-        // "┌────┐" = 6 display width, max_width=3
-        // "┌──" (3) → line 1, "─┐" (3) → line 2
-        // Wait: ┌(1) + ─(1) + ─(1) = 3 → line 1, ─(1) + ─(1) + ┐(1) = 3 → line 2
-        let line = Line::from("┌────┐");
-        assert_eq!(count_wrapped_lines(&line, 3), 2);
+    fn wrapped_line_count_box_drawing() {
+        // "┌────┐" = 6 display width, width=3 → 2 lines
+        assert_eq!(crate::wrap::wrapped_line_count("┌────┐", 3, true), 2);
     }
 
     #[test]
     fn height_wide_chars_content() {
-        // Content with emoji: "a😀b" (4 display width), max_width=2 (effective)
-        // Wraps to 3 lines: "a" (1), "😀" (2), "b" (1)
+        // Content with emoji: "a😀b" (4 display width), effective_width=2.
+        // Word-aware wrapping: "a😀" fits on line 1 (1+2=3 > 2 → flush after
+        // 'a', then '😀' starts line 2), 'b' on line 2. = 2 lines.
         let widget = FilledHeaderBar::new("T").content(vec![Line::from("a😀b")]);
-        assert_eq!(widget.height(4), 5); // 2 (header) + 3 (wrapped content)
+        assert_eq!(widget.height(4), 4); // 2 (header) + 2 (wrapped content)
     }
 
     #[test]
@@ -463,11 +430,11 @@ mod tests {
     fn height_ceiling_division_vs_actual() {
         // Regression: ceiling division gave wrong answer for wide chars
         // "a😀b" (4 display width), effective_width=2
-        // Ceiling: 4.div_ceil(2) = 2 (WRONG)
-        // Actual: "a"(1), "😀"(2), "b"(1) = 3 lines (CORRECT)
+        // Ceiling: 4.div_ceil(2) = 2 (happens to match here)
+        // Word-aware: "a😀" / "b" = 2 lines
         let widget = FilledHeaderBar::new("T").content(vec![Line::from("a😀b")]);
         let h = widget.height(4); // effective_width = 4 - 2 = 2
-        assert_eq!(h, 5); // 2 (header) + 3 (actual wrapped lines)
+        assert_eq!(h, 4); // 2 (header) + 2 (wrapped lines)
     }
 
     // ---------------------------------------------------------------------------

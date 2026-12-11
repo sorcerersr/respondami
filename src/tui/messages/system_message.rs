@@ -8,7 +8,6 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Paragraph, Widget, Wrap};
-use unicode_width::UnicodeWidthStr;
 
 use ratatui_md::HeightAware;
 use crate::tui::theme::Theme;
@@ -24,9 +23,10 @@ impl HeightAware for SystemMessage {
         if width == 0 {
             return 2;
         }
-        // Count rows needed: each line() is one row, long lines wrap.
+        // Count rows needed: each line() is one row, long lines wrap with
+        // ratatui's word-aware Wrap { trim: true } (M-27).
         let rows: usize = self.content.lines().map(|line| {
-            line.width().div_ceil(width).max(1)
+            ratatui_widgets::wrap::wrapped_line_count(line, width as u16, true)
         }).sum();
         rows.max(1) + 1
     }

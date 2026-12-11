@@ -82,13 +82,14 @@ pub enum ChatMessage {
 
 impl ChatMessage {
     /// Compute height. `display` controls `ThinkingMessage` height, `hook_display` controls `HookMessage` height.
+    /// `est` is the calibrated estimator the render path uses (`ThinkingMessage` header parity).
     #[must_use]
-    pub fn height(&self, width: usize, display: ThinkingDisplay, max_lines: usize, hook_display: HookDisplay, theme: &Theme) -> usize {
+    pub fn height(&self, width: usize, display: ThinkingDisplay, max_lines: usize, hook_display: HookDisplay, theme: &Theme, est: &TokenEstimator) -> usize {
         match self {
             ChatMessage::User(msg) => msg.height(width, theme),
             ChatMessage::Assistant(msg) => msg.height(width, theme),
             ChatMessage::ToolCall(msg) => msg.height(width, theme),
-            ChatMessage::Thinking(msg) => msg.height_with(width, display, max_lines, theme),
+            ChatMessage::Thinking(msg) => msg.height_with(width, display, max_lines, theme, est),
             ChatMessage::Compaction(msg) => msg.height(width, theme),
             ChatMessage::System(msg) => msg.height(width, theme),
             ChatMessage::Hook(msg) => msg.height(width, hook_display, theme),
@@ -148,7 +149,7 @@ impl ChatRenderer {
         let msg_heights = {
             let heights = &mut app.chat.heights;
             heights.total(messages.len(), key, |i| {
-                messages[i].height(width, display, max_lines, hook_display, theme)
+                messages[i].height(width, display, max_lines, hook_display, theme, &est)
             })
         };
         // Separators between messages (N messages → N-1 separators)
@@ -189,7 +190,7 @@ impl ChatRenderer {
             }
 
             let msg_h = heights.get_or_compute(i, key, || {
-                message.height(width, display, max_lines, hook_display, theme)
+                message.height(width, display, max_lines, hook_display, theme, &est)
             });
             let msg_end = row + msg_h;
 
@@ -263,8 +264,8 @@ impl ChatRenderer {
 
     /// Build total height for scroll calculations.
     #[must_use]
-    pub fn total_height(messages: &[ChatMessage], width: usize, display: ThinkingDisplay, max_lines: usize, hook_display: HookDisplay, theme: &Theme) -> usize {
-        let msg_heights: usize = messages.iter().map(|m| m.height(width, display, max_lines, hook_display, theme)).sum();
+    pub fn total_height(messages: &[ChatMessage], width: usize, display: ThinkingDisplay, max_lines: usize, hook_display: HookDisplay, theme: &Theme, est: &TokenEstimator) -> usize {
+        let msg_heights: usize = messages.iter().map(|m| m.height(width, display, max_lines, hook_display, theme, est)).sum();
         let separator_height = messages.len().saturating_sub(1) * SEPARATOR_HEIGHT;
         msg_heights + separator_height
     }
@@ -278,13 +279,14 @@ impl ChatRenderer {
         let width = area.width as usize;
         let key = CacheKey::new(width, display, max_lines, hook_display);
         let scroll_offset = app.chat.scroll_offset;
+        let est = app.session.session_store.cached_estimator();
 
         // Compute max offset for clamping (cached walk). Must match `render`'s
         // total, which includes the N-1 separator rows, so the clamp agrees with
         // the auto-scroll write-back of `scroll_offset`.
         let viewport_height = area.height as usize;
         let total_height = heights.total(messages.len(), key, |i| {
-            messages[i].height(width, display, max_lines, hook_display, theme)
+            messages[i].height(width, display, max_lines, hook_display, theme, &est)
         }) + messages.len().saturating_sub(1) * SEPARATOR_HEIGHT;
         let max_offset = total_height.saturating_sub(viewport_height);
         let clamped_offset = scroll_offset.min(max_offset);
@@ -299,7 +301,7 @@ impl ChatRenderer {
                 row += SEPARATOR_HEIGHT;
             }
             let msg_h = heights.get_or_compute(i, key, || {
-                message.height(width, display, max_lines, hook_display, theme)
+                message.height(width, display, max_lines, hook_display, theme, &est)
             });
             let msg_end = row + msg_h;
 

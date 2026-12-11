@@ -42,7 +42,7 @@ use super::ThinkingMessage;
         let msg = ThinkingMessage {
             reasoning: "some reasoning text\nmore text".to_string(),
         };
-        assert_eq!(msg.height_with(80, ThinkingDisplay::Hidden, 5, &theme()), 2);
+        assert_eq!(msg.height_with(80, ThinkingDisplay::Hidden, 5, &theme(), &TokenEstimator::default()), 2);
     }
 
     #[test]
@@ -50,7 +50,7 @@ use super::ThinkingMessage;
         let msg = ThinkingMessage {
             reasoning: "some reasoning text\nmore text".to_string(),
         };
-        assert_eq!(msg.height_with(80, ThinkingDisplay::Collapsed, 5, &theme()), 2);
+        assert_eq!(msg.height_with(80, ThinkingDisplay::Collapsed, 5, &theme(), &TokenEstimator::default()), 2);
     }
 
     #[test]
@@ -58,7 +58,7 @@ use super::ThinkingMessage;
         let msg = ThinkingMessage {
             reasoning: String::new(),
         };
-        assert_eq!(msg.height_with(80, ThinkingDisplay::Expanded, 5, &theme()), 2);
+        assert_eq!(msg.height_with(80, ThinkingDisplay::Expanded, 5, &theme(), &TokenEstimator::default()), 2);
     }
 
     #[test]
@@ -67,7 +67,7 @@ use super::ThinkingMessage;
             reasoning: "line1\nline2\nline3".to_string(),
         };
         // 4 base + 3 visible = 7
-        assert_eq!(msg.height_with(80, ThinkingDisplay::Expanded, 5, &theme()), 7);
+        assert_eq!(msg.height_with(80, ThinkingDisplay::Expanded, 5, &theme(), &TokenEstimator::default()), 7);
     }
 
     #[test]
@@ -75,7 +75,7 @@ use super::ThinkingMessage;
         let lines: String = (1..=5).map(|i| format!("line{i}")).collect::<Vec<_>>().join("\n");
         let msg = ThinkingMessage { reasoning: lines };
         // 4 base + 5 visible = 9
-        assert_eq!(msg.height_with(80, ThinkingDisplay::Expanded, 5, &theme()), 9);
+        assert_eq!(msg.height_with(80, ThinkingDisplay::Expanded, 5, &theme(), &TokenEstimator::default()), 9);
     }
 
     #[test]
@@ -83,7 +83,7 @@ use super::ThinkingMessage;
         let lines: String = (1..=20).map(|i| format!("line{i}")).collect::<Vec<_>>().join("\n");
         let msg = ThinkingMessage { reasoning: lines };
         // 4 base + 5 visible (capped) = 9
-        assert_eq!(msg.height_with(80, ThinkingDisplay::Expanded, 5, &theme()), 9);
+        assert_eq!(msg.height_with(80, ThinkingDisplay::Expanded, 5, &theme(), &TokenEstimator::default()), 9);
     }
 
     #[test]
@@ -91,7 +91,7 @@ use super::ThinkingMessage;
         let lines: String = (1..=10).map(|i| format!("line{i}")).collect::<Vec<_>>().join("\n");
         let msg = ThinkingMessage { reasoning: lines };
         // max_lines=3 → 4 base + 3 visible = 7
-        assert_eq!(msg.height_with(80, ThinkingDisplay::Expanded, 3, &theme()), 7);
+        assert_eq!(msg.height_with(80, ThinkingDisplay::Expanded, 3, &theme(), &TokenEstimator::default()), 7);
     }
 
     #[test]
@@ -99,5 +99,55 @@ use super::ThinkingMessage;
         let msg = ThinkingMessage {
             reasoning: "some text".to_string(),
         };
-        assert_eq!(msg.height_with(0, ThinkingDisplay::Expanded, 5, &theme()), 2);
+        assert_eq!(msg.height_with(0, ThinkingDisplay::Expanded, 5, &theme(), &TokenEstimator::default()), 2);
+    }
+
+    #[test]
+    fn height_expanded_long_body_line_wraps() {
+        // M-26 regression: a 100-char body line wraps at width 80. The body
+        // is indented by 2 spaces, and the leading-whitespace run plus the
+        // over-long word renders an empty first row (WordWrapper pushes it),
+        // then 80 chars, then 20 — 3 body rows. The old raw count
+        // (4 + visible) under-counted it as 5.
+        let msg = ThinkingMessage {
+            reasoning: "a".repeat(100),
+        };
+        // header (1) + separator (1) + wrapped body (3) + separator (1) + blank (1)
+        assert_eq!(msg.height_with(80, ThinkingDisplay::Expanded, 5, &theme(), &TokenEstimator::default()), 7);
+    }
+
+    #[test]
+    fn height_expanded_narrow_width_wraps_separator() {
+        // M-26 regression: the 50-cell separator wraps to 2 rows at width 30.
+        let msg = ThinkingMessage {
+            reasoning: "line1\nline2".to_string(),
+        };
+        // header (1) + separator (2) + body (2) + separator (2) + blank (1)
+        assert_eq!(msg.height_with(30, ThinkingDisplay::Expanded, 5, &theme(), &TokenEstimator::default()), 8);
+    }
+
+    #[test]
+    fn expanded_render_parity_at_width_40() {
+        // M-26 / AC-3: a reasoning line longer than 38 columns wraps; the
+        // computed height must cover every rendered row, including the empty
+        // leading row WordWrapper emits for the indented body line.
+        let msg = ThinkingMessage {
+            reasoning: "a".repeat(50),
+        };
+        let height = msg.height_with(40, ThinkingDisplay::Expanded, 5, &theme(), &TokenEstimator::default());
+        // header (1) + separator (2) + body (3: empty + 40 + 10) + separator
+        // (2) + blank (1)
+        assert_eq!(height, 9);
+
+        let area = Rect::new(0, 0, 40, height as u16);
+        let mut buf = Buffer::empty(area);
+        let est = TokenEstimator::heuristic();
+        msg.render_into(area, ThinkingDisplay::Expanded, 5, &mut buf, &theme(), &est);
+
+        // Body tail: row 5 holds the wrapped remainder — 10 'a' cells.
+        let body_cells = (0..40u16).filter(|x| buf[(*x, 5)].symbol() == "a").count();
+        assert_eq!(body_cells, 10, "wrapped body tail must render");
+        // Trailing separator: row 7 holds its 10-cell remainder.
+        let sep_cells = (0..40u16).filter(|x| buf[(*x, 7)].symbol() == "─").count();
+        assert_eq!(sep_cells, 10, "trailing separator remainder must render");
     }

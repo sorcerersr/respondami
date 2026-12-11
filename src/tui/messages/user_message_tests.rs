@@ -35,3 +35,11 @@ fn m1_height_cjk_uses_display_width() {
     // Exactly fitting display width stays 1 row + 3 spacing = 4.
     assert_eq!(msg.height(20, &make_theme()), 4);
 }
+
+#[test]
+fn height_repeated_words_wrap_word_aware() {
+    // M-27 / AC-4 repro: "aa " × 10 (30 chars) at width 10 wraps to 4 rows
+    // (3 × "aa aa aa" + 1 × "aa"); ceiling division would give 3 and clip.
+    let msg = UserMessage { content: "aa ".repeat(10) };
+    assert_eq!(msg.height(10, &make_theme()), 7); // 4 content rows + 3 spacing
+}

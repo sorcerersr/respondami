@@ -11,4 +11,5 @@ categories = ["command-line-utilities"]
 
 [dependencies]
 ratatui = "0.30.0"
+unicode-segmentation = "1"
 unicode-width = "0.2"

@@ -21,6 +21,9 @@ pub struct ThinkingMessage {
 
 impl ThinkingMessage {
     /// Compute height given display mode and max lines.
+    ///
+    /// `est` is the same calibrated estimator the render path uses, so the
+    /// header's token count matches the rendered header exactly.
     #[must_use]
     pub fn height_with(
         &self,
@@ -28,6 +31,7 @@ impl ThinkingMessage {
         display: ThinkingDisplay,
         max_lines: usize,
         _theme: &Theme,
+        est: &TokenEstimator,
     ) -> usize {
         if width == 0 {
             return 2;
@@ -40,7 +44,35 @@ impl ThinkingMessage {
                 }
                 let total_lines = self.reasoning.lines().count();
                 let visible = total_lines.min(max_lines);
-                4 + visible
+                let is_truncated = total_lines > max_lines;
+                // Token count from the same calibrated estimator the render
+                // path uses — the header wraps identically in height and render.
+                let token_count = est.estimate_tokens(&self.reasoning);
+                let icon = ThinkingDisplay::Expanded.icon();
+                let header_text = if is_truncated {
+                    format!(
+                        "▸ Thinking ({token_count} tokens) {icon} (showing last {max_lines} of {total_lines} lines)"
+                    )
+                } else {
+                    format!("▸ Thinking ({token_count} tokens) {icon}")
+                };
+                const SEPARATOR: &str =
+                    "──────────────────────────────────────────────────";
+                let mut height =
+                    ratatui_widgets::wrap::wrapped_line_count(&header_text, width as u16, true);
+                height += ratatui_widgets::wrap::wrapped_line_count(SEPARATOR, width as u16, true);
+                let body_lines: Vec<&str> = self.reasoning.lines().collect();
+                let start = total_lines.saturating_sub(visible);
+                for line in &body_lines[start..] {
+                    height += ratatui_widgets::wrap::wrapped_line_count(
+                        &format!("  {line}"),
+                        width as u16,
+                        true,
+                    );
+                }
+                height += ratatui_widgets::wrap::wrapped_line_count(SEPARATOR, width as u16, true);
+                height += 1; // trailing blank line
+                height
             }
         }
     }

@@ -96,9 +96,10 @@ impl HeightCache {
     /// Resync the cache length to the message list length.
     ///
     /// Truncates if the list shrank (clear/truncate) and extends with stale
-    /// `None` entries if it grew (push). This makes structural changes free to
-    /// handle: no explicit invalidation call is needed at push/clear/truncate
-    /// sites.
+    /// `None` entries if it grew (push). This covers structural changes only:
+    /// a content replacement at an equal length (e.g. clearing the chat and
+    /// pushing new messages) is invisible to the length resync, so such sites
+    /// must also call [`invalidate_all`](Self::invalidate_all).
     pub fn resync_len(&mut self, len: usize) {
         if self.entries.len() > len {
             self.entries.truncate(len);
@@ -139,7 +140,10 @@ impl HeightCache {
             self.entries.clear();
             self.key = key;
         }
-        self.entries.resize(len, None);
+        // Resync (not plain resize): a shrunken message list must drop the
+        // surplus entries, or the walk below would sum stale heights and
+        // call `compute` for indices that no longer exist.
+        self.resync_len(len);
         let mut sum = 0usize;
         for (i, entry) in self.entries.iter_mut().enumerate() {
             if let Some(h) = entry {

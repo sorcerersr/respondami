@@ -36,35 +36,10 @@ pub fn wrapped_line_count(text: &str, width: usize) -> usize {
 /// Matches ratatui's Wrap { trim: true }: words are packed at boundaries,
 /// and words longer than width are broken across lines.
 fn word_wrap_height(text: &str, width: usize) -> usize {
-    if text.is_empty() {
+    if width == 0 {
         return 1;
     }
-    let mut lines = 0;
-    let mut current_len = 0;
-
-    for word in text.split_whitespace() {
-        let word_len = word.width();
-
-        // Words longer than width are broken (trim: true)
-        if word_len > width {
-            lines += word_len.div_ceil(width);
-            current_len = 0;
-            continue;
-        }
-
-        if current_len == 0 {
-            // First word opens a new line
-            lines += 1;
-            current_len = word_len;
-        } else if current_len + 1 + word_len <= width {
-            current_len += 1 + word_len;
-        } else {
-            lines += 1;
-            current_len = word_len;
-        }
-    }
-
-    lines.max(1)
+    ratatui_widgets::wrap::wrapped_line_count(text, width as u16, true)
 }
 
 /// Height of a list item including children.
@@ -161,9 +136,33 @@ pub fn content_block_height(block: &ContentBlock, width: usize, _theme: &dyn MdT
     match block {
         ContentBlock::Paragraph { text } => wrapped_height(text, width) + 1,
         ContentBlock::Heading { text, .. } => wrapped_height(text, width) + 1,
-        ContentBlock::CodeBlock { content, .. } => {
-            // top border + title + content lines + bottom border + blank
-            4 + content.lines().count()
+        ContentBlock::CodeBlock { lang, content } => {
+            // top border + wrapped title + wrapped content lines + bottom border + blank.
+            // Code renders with Wrap { trim: false } inside a TOP|BOTTOM border
+            // block. Those borders remove only the top/bottom rows — there are
+            // no left/right verticals — so the inner width equals the full area
+            // width and each source line wraps independently. The title is the
+            // first rendered line (" {lang} "), so a long fence language wraps
+            // too and must be counted, not charged as a constant row.
+            let inner_width = width;
+            let title = if lang.is_empty() { "Code" } else { lang.as_str() };
+            let title_rows = if inner_width == 0 {
+                1
+            } else {
+                ratatui_widgets::wrap::wrapped_line_count(&format!(" {title} "), inner_width as u16, false)
+            };
+            let wrapped: usize = content
+                .lines()
+                .map(|line| {
+                    if inner_width == 0 {
+                        1
+                    } else {
+                        ratatui_widgets::wrap::wrapped_line_count(line, inner_width as u16, false)
+                    }
+                })
+                .sum();
+            // Empty content still renders the title row, so count at least 1.
+            3 + title_rows + wrapped.max(1)
         }
         ContentBlock::Table { headers, rows } => {
             if headers.is_empty() && rows.is_empty() {
@@ -450,8 +449,30 @@ mod tests {
     #[test]
     fn height_code_block_empty_content() {
         let block = ContentBlock::CodeBlock { lang: "".into(), content: "".into() };
-        // "".lines().count() = 0 → 4 + 0 = 4
-        assert_eq!(content_block_height(&block, 80, &TestTheme), 4);
+        // Empty content still renders the title row → 4 + 1 = 5
+        assert_eq!(content_block_height(&block, 80, &TestTheme), 5);
+    }
+
+    #[test]
+    fn height_code_block_long_line_wraps() {
+        // H-8 regression: a code line longer than the area width must count
+        // its wrapped rows, not 1. The TOP|BOTTOM border block keeps the full
+        // width as inner width; the 40-char line wraps to 2 rows (20 + 20).
+        let block = ContentBlock::CodeBlock {
+            lang: "".into(),
+            content: "x".repeat(40),
+        };
+        assert_eq!(content_block_height(&block, 20, &TestTheme), 4 + 2);
+    }
+
+    #[test]
+    fn word_wrap_preserves_internal_whitespace_runs() {
+        // M-32 regression: split_whitespace collapsed internal runs, so
+        // "a  b" counted as 2 chars instead of 4. At width 3 the double
+        // space forces a wrap: "a " + " b" = 2 lines.
+        assert_eq!(super::word_wrap_height("a  b", 3), 2);
+        // Single-space version fits on one line.
+        assert_eq!(super::word_wrap_height("a b", 3), 1);
     }
 
     #[test]

@@ -140,11 +140,23 @@ impl CommandPaletteOverlay {
         self
     }
 
-    /// Calculate the height of the widget.
-    pub fn height(&self) -> usize {
+    /// Calculate the height of the widget for a given terminal width.
+    ///
+    /// The input row and each command row wrap with `Wrap { trim: true }`
+    /// inside the bordered area (inner width = `width - 2`), so every row is
+    /// counted with the shared word-aware wrap counter (M-39).
+    #[must_use]
+    pub fn height(&self, width: u16) -> usize {
+        let inner = width.saturating_sub(2);
+        // Input row: prefix + query + cursor bar.
+        let input_text = format!("{}{}|", self.prefix, self.query);
+        let mut total = crate::wrap::wrapped_line_count(&input_text, inner, true);
         let visible = self.commands.len().min(self.max_visible);
-        // 1 (top border) + 1 (input) + N (commands) + 1 (bottom border)
-        3 + visible
+        for (name, desc) in self.commands.iter().take(visible) {
+            let display = format!("{name:<20}{desc}");
+            total += crate::wrap::wrapped_line_count(&display, inner, true);
+        }
+        total + 2 // top border + bottom border
     }
 
     /// Render the widget into the buffer.
@@ -251,14 +263,23 @@ mod tests {
     #[test]
     fn height_minimum() {
         let palette = CommandPaletteOverlay::new();
-        assert_eq!(palette.height(), 3); // 3 + 0 commands
+        assert_eq!(palette.height(80), 3); // input + 2 borders
     }
 
     #[test]
     fn height_with_commands() {
         let palette = CommandPaletteOverlay::new()
             .commands(vec![("cmd1".into(), "desc1".into()), ("cmd2".into(), "desc2".into())]);
-        assert_eq!(palette.height(), 5); // 3 + 2 commands
+        assert_eq!(palette.height(80), 5); // input + 2 commands + 2 borders
+    }
+
+    #[test]
+    fn height_counts_wrapped_commands() {
+        // M-39 regression: a 25-cell command row wraps to 3 rows at inner
+        // width 10 (leading padding trimmed by Wrap { trim: true }).
+        let palette = CommandPaletteOverlay::new()
+            .commands(vec![("".to_string(), "a".repeat(25))]);
+        assert_eq!(palette.height(12), 6); // input (1) + 3 wrapped rows + 2 borders
     }
 
     #[test]

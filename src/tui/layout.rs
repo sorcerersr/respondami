@@ -1237,35 +1237,8 @@ impl LayoutRenderer {
         let matches = fuzzy_match_palette_commands(&query, Self::PALETTE_MAX_VISIBLE);
         let visible_count = matches.len().min(Self::PALETTE_MAX_VISIBLE);
 
-        // Palette dimensions
-        // Content rows: 1 (input) + N (commands) = N + 1
-        // Block borders: 1 (top) + 1 (bottom) = 2
-        // Total: N + 3
-        let palette_height = (visible_count + 3) as u16;
         let palette_width = (f64::from(chat_area.width) * 0.6) as u16;
         let palette_width = palette_width.clamp(40, 100).min(chat_area.width);
-
-        // Clamp height to available space
-        let space_above = input_row.y.saturating_sub(chat_area.y);
-        let palette_height = palette_height.min(space_above);
-        if palette_height < 4 {
-            return; // Need at least 4: top border + input + 1 command + bottom border
-        }
-
-        // Horizontal centering
-        let palette_x = chat_area.x + (chat_area.width - palette_width) / 2;
-        let palette_y = input_row.y - palette_height;
-        let palette_y = palette_y.max(chat_area.y);
-
-        let palette_area = Rect {
-            x: palette_x,
-            y: palette_y,
-            width: palette_width,
-            height: palette_height,
-        };
-
-        // Add sweep animation on first render
-        Self::maybe_add_popup_fade_effect(app, PopupType::CommandPalette, palette_area, theme);
 
         // Build command list
         let commands: Vec<(String, String)> = matches
@@ -1296,6 +1269,32 @@ impl LayoutRenderer {
             .accent_color(theme.accent)
             .title(" Commands ")
             .max_visible(Self::PALETTE_MAX_VISIBLE);
+
+        // Palette dimensions: the overlay counts wrapped input/command rows
+        // at the actual width, so long descriptions never clip.
+        let palette_height = overlay.height(palette_width) as u16;
+
+        // Clamp height to available space
+        let space_above = input_row.y.saturating_sub(chat_area.y);
+        let palette_height = palette_height.min(space_above);
+        if palette_height < 4 {
+            return; // Need at least 4: top border + input + 1 command + bottom border
+        }
+
+        // Horizontal centering
+        let palette_x = chat_area.x + (chat_area.width - palette_width) / 2;
+        let palette_y = input_row.y - palette_height;
+        let palette_y = palette_y.max(chat_area.y);
+
+        let palette_area = Rect {
+            x: palette_x,
+            y: palette_y,
+            width: palette_width,
+            height: palette_height,
+        };
+
+        // Add sweep animation on first render
+        Self::maybe_add_popup_fade_effect(app, PopupType::CommandPalette, palette_area, theme);
 
         frame.render_widget(Clear, palette_area);
         frame.render_widget(overlay, palette_area);

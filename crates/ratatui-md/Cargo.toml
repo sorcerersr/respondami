@@ -11,5 +11,6 @@ categories = ["command-line-utilities"]
 
 [dependencies]
 ratatui = "0.30.0"
+ratatui-widgets = { path = "../ratatui-widgets", version = "0.3.0" }
 pulldown-cmark = "0.13"
 unicode-width = "0.2"

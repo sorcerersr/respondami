@@ -651,6 +651,7 @@ impl App {
     /// Clear chat display (preserves session).
     pub fn clear_chat(&mut self) {
         self.chat.chat_messages.clear();
+        self.chat.heights.invalidate_all();
     }
 
     /// Discover entries for @-autocomplete.

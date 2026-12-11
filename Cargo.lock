@@ -2309,6 +2309,7 @@ version = "0.3.0"
 dependencies = [
  "pulldown-cmark",
  "ratatui",
+ "ratatui-widgets 0.3.0",
  "unicode-width",
 ]
 
@@ -2338,6 +2339,7 @@ name = "ratatui-widgets"
 version = "0.3.0"
 dependencies = [
  "ratatui",
+ "unicode-segmentation",
  "unicode-width",
 ]
 

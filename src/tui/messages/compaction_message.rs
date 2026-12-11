@@ -8,7 +8,6 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Paragraph, Widget, Wrap};
-use unicode_width::UnicodeWidthStr;
 
 use ratatui_md::HeightAware;
 use crate::tui::theme::Theme;
@@ -26,7 +25,8 @@ impl HeightAware for CompactionMessage {
             return 2;
         }
         let text = format!("▸ Compacted {} messages (saved {} tokens)", self.message_count, self.tokens_saved);
-        text.width().div_ceil(width).max(1) + 1
+        // Word-aware wrap count matches the Paragraph render (M-27).
+        ratatui_widgets::wrap::wrapped_line_count(&text, width as u16, true) + 1
     }
 }
 

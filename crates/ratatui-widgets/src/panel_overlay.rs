@@ -115,10 +115,23 @@ impl<'a> PanelOverlay<'a> {
         self
     }
 
-    /// Calculate the height of the widget.
-    pub fn height(&self) -> usize {
-        let content_height = self.content.len().max(1);
-        content_height + 2 // top border + bottom border
+    /// Calculate the height of the widget for a given terminal width.
+    ///
+    /// Content lines wrap with `Wrap { trim: true }` inside the bordered
+    /// area (inner width = `width - 2`), so each line is counted with the
+    /// shared word-aware wrap counter (M-39).
+    #[must_use]
+    pub fn height(&self, width: u16) -> usize {
+        let inner = width.saturating_sub(2);
+        let content_height: usize = self
+            .content
+            .iter()
+            .map(|line| {
+                let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+                crate::wrap::wrapped_line_count(&text, inner, true)
+            })
+            .sum();
+        content_height.max(1) + 2 // top border + bottom border
     }
 
     /// Render the widget into the buffer.
@@ -197,14 +210,22 @@ mod tests {
     fn height_minimum() {
         let overlay = PanelOverlay::new(" Test ");
         // With no content, height is max(1, 0) + 2 = 3
-        assert_eq!(overlay.height(), 3);
+        assert_eq!(overlay.height(80), 3);
     }
 
     #[test]
     fn height_with_content() {
         let overlay = PanelOverlay::new(" Test ")
             .content(vec![Line::from("line 1"), Line::from("line 2")]);
-        assert_eq!(overlay.height(), 4); // 2 content + 2 borders
+        assert_eq!(overlay.height(80), 4); // 2 content + 2 borders
+    }
+
+    #[test]
+    fn height_counts_wrapped_content() {
+        // M-39 regression: a 20-cell line wraps to 2 rows at inner width 10.
+        let overlay = PanelOverlay::new(" Test ")
+            .content(vec![Line::from("aaaaaaaaaaaaaaaaaaaa")]);
+        assert_eq!(overlay.height(12), 4); // 2 wrapped rows + 2 borders
     }
 
     #[test]

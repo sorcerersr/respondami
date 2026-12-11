@@ -40,6 +40,9 @@ pub async fn execute_palette_command<B: Backend>(
             } else {
                 app.session.session_store = SessionStore::new(&app.config.cwd);
                 app.chat.chat_messages.clear();
+                // Content replaced at a possibly-equal length: the length
+                // resync cannot detect it, so invalidate every cached height.
+                app.chat.heights.invalidate_all();
                 app.active_skills.clear();
                 // No skills active — the registry is directory hooks only.
                 app.config.hook_registry = crate::hooks::rebuild_hook_registry(

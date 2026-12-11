@@ -772,3 +772,30 @@ async fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
             "assistant content unchanged after empty token"
         );
     }
+
+    #[tokio::test]
+    async fn clear_chat_invalidates_height_cache() {
+        // H-6 regression: clearing the chat must drop cached heights, or a
+        // same-length content replacement would render stale heights.
+        let mut app = App::new(
+            crate::config::Config::default(),
+            std::path::PathBuf::from("."),
+        ).await;
+        app.add_user_message("hello");
+        let key = crate::tui::height_cache::CacheKey::new(
+            80,
+            crate::tui::thinking_display::ThinkingDisplay::Expanded,
+            5,
+            crate::tui::hook_display::HookDisplay::default(),
+        );
+        app.chat.heights.get_or_compute(0, key, || 7);
+        assert_eq!(app.chat.heights.entries.len(), 1, "cache populated");
+
+        app.clear_chat();
+
+        assert!(app.chat.chat_messages.is_empty());
+        assert!(
+            app.chat.heights.entries.is_empty(),
+            "height cache must be empty after clear_chat"
+        );
+    }

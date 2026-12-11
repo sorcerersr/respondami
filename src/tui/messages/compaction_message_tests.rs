@@ -31,7 +31,8 @@ fn height_zero_width() {
 #[test]
 fn m1_height_uses_display_width() {
     // The compaction text is ASCII, but the height must still be measured by
-    // display width (M-1): 43 cells at width 10 → 5 rows + 1 blank = 6.
+    // display width (M-1). Word-aware wrapping (M-27) yields more rows than
+    // ceiling division: at width 10 the 43-cell text wraps to 7 rows + 1 blank.
     let msg = CompactionMessage { tokens_saved: 1000, message_count: 50 };
-    assert_eq!(msg.height(10, &make_theme()), 6);
+    assert_eq!(msg.height(10, &make_theme()), 8);
 }

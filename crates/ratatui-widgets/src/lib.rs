@@ -15,6 +15,10 @@ mod filled_header_bar;
 mod panel_overlay;
 mod command_palette_overlay;
 mod autocomplete_popup;
+pub mod wrap;
+
+#[doc(inline)]
+pub use wrap::wrapped_line_count;
 
 #[doc(inline)]
 pub use filled_header_bar::FilledHeaderBar;
