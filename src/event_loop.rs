@@ -137,6 +137,14 @@ pub async fn handle_compaction_result(
             ) {
                 Ok((tb, ta, mr)) => {
                     app.add_compaction_message(tb.saturating_sub(ta), mr);
+                    // The compaction rewrite invalidates the provider's prefix
+                    // cache, so the post-compaction prompt is genuinely new
+                    // input: add its base (`ta`) to the cumulative before the
+                    // boundary snapshot, so resume restores the corrected
+                    // number. Subsequent Usage deltas telescope from the `ta`
+                    // baseline set below, making this segment contribute its
+                    // actual max prompt.
+                    app.session.cumulative_usage.input_tokens += ta;
                     // Snapshot the live counters at the compaction boundary so
                     // resume restores them exactly even if the tail is later
                     // cut (the snapshot sits at the file's tail and survives

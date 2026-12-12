@@ -385,6 +385,80 @@ async fn accumulate_after_full_reset_records_first_usage_without_stale_inflation
     assert_eq!(app.session.cumulative_usage.output_tokens, 400);
 }
 
+// `accumulate_usage_into` helper tests (shared parent/subagent accumulator)
+
+#[test]
+fn accumulate_usage_into_max_within_request_dedups() {
+    let mut tracker = RequestTokenUsage::default();
+    let mut cumulative = RequestTokenUsage::default();
+    let u1 = Usage {
+        prompt_tokens: 1_000,
+        completion_tokens: 100,
+        total_tokens: 1_100,
+    };
+    App::accumulate_usage_into(&mut tracker, &mut cumulative, &u1);
+    // Repeated SSE usage event for the same request: input takes the max
+    // (dedup); output sums every completion event (completions are never
+    // cached, so each is genuinely new).
+    let u1b = Usage {
+        prompt_tokens: 1_000,
+        completion_tokens: 120,
+        total_tokens: 1_120,
+    };
+    App::accumulate_usage_into(&mut tracker, &mut cumulative, &u1b);
+    assert_eq!(cumulative.input_tokens, 1_000);
+    assert_eq!(cumulative.output_tokens, 220);
+    assert_eq!(tracker.input_tokens, 1_000);
+    assert_eq!(tracker.output_tokens, 220);
+}
+
+#[test]
+fn accumulate_usage_into_adds_inter_request_delta() {
+    let mut tracker = RequestTokenUsage::default();
+    let mut cumulative = RequestTokenUsage::default();
+    let u1 = Usage {
+        prompt_tokens: 1_000,
+        completion_tokens: 100,
+        total_tokens: 1_100,
+    };
+    App::accumulate_usage_into(&mut tracker, &mut cumulative, &u1);
+    let u2 = Usage {
+        prompt_tokens: 2_500,
+        completion_tokens: 300,
+        total_tokens: 2_800,
+    };
+    App::accumulate_usage_into(&mut tracker, &mut cumulative, &u2);
+    // Input telescopes to the max: 1000 + 1500 = 2500. Output sums every
+    // completion: 100 + 300 = 400.
+    assert_eq!(cumulative.input_tokens, 2_500);
+    assert_eq!(cumulative.output_tokens, 400);
+}
+
+#[test]
+fn accumulate_usage_into_prompt_drop_yields_zero_delta() {
+    let mut tracker = RequestTokenUsage::default();
+    let mut cumulative = RequestTokenUsage::default();
+    let u1 = Usage {
+        prompt_tokens: 100_000,
+        completion_tokens: 500,
+        total_tokens: 100_500,
+    };
+    App::accumulate_usage_into(&mut tracker, &mut cumulative, &u1);
+    // Post-compaction drop without a segment boundary: saturating delta,
+    // the cumulative never decreases.
+    let u2 = Usage {
+        prompt_tokens: 20_000,
+        completion_tokens: 10,
+        total_tokens: 20_010,
+    };
+    App::accumulate_usage_into(&mut tracker, &mut cumulative, &u2);
+    assert_eq!(cumulative.input_tokens, 100_000);
+    // Output still sums (the drop only affects the input side).
+    assert_eq!(cumulative.output_tokens, 510);
+    // The tracker keeps the max, so the display baseline never regresses.
+    assert_eq!(tracker.input_tokens, 100_000);
+}
+
 // Live model state tests (Phase 3: ConfigState vision/loaded/discovered +
 // live_config injection + switch_model divergence)
 

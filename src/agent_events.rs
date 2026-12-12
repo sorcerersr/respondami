@@ -585,6 +585,16 @@ where
                         if let Some(card) = app.subagent_card_mut() {
                             card.prompt_tokens = usage.prompt_tokens;
                         }
+                        // Subagent tokens join the status-bar cumulative via
+                        // the same max+delta pattern as the parent. The
+                        // per-subagent tracker resets on `set_active` (and on
+                        // the child's `CompactionApplied`), so each subagent
+                        // contributes its own segment max.
+                        App::accumulate_usage_into(
+                            &mut app.subagent.current_request,
+                            &mut app.session.cumulative_usage,
+                            &usage,
+                        );
                         app.invalidate_subagent_card();
                     }
                     AgentEvent::StepLimitReached => {
@@ -598,6 +608,13 @@ where
                         cut_index,
                         tokens_before,
                     } => {
+                        // The child's context was rewritten: the post-compaction
+                        // prompt is a new segment. Reset the usage tracker so
+                        // the next `Usage` event's full prompt counts as new
+                        // input (the cumulative never decreases — segments only
+                        // sum).
+                        app.subagent.current_request =
+                            crate::session::RequestTokenUsage::default();
                         handle_subagent_compaction_applied(
                             app,
                             &id,

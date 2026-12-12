@@ -611,27 +611,47 @@ impl App {
     ///
     /// Mirrors zed's `accumulate_token_usage` pattern.
     pub fn accumulate_token_usage(&mut self, usage: &Usage) {
+        Self::accumulate_usage_into(
+            &mut self.session.current_request_usage,
+            &mut self.session.cumulative_usage,
+            usage,
+        );
+    }
+
+    /// Max+delta accumulation against an arbitrary tracker pair.
+    ///
+    /// `tracker` holds the current request's running max (within-request
+    /// dedup); `cumulative` receives the deltas. Shared by the parent path
+    /// (`accumulate_token_usage`) and the subagent path
+    /// (`SubagentState::current_request`), so both streams count identically.
+    ///
+    /// Input uses max+delta: each request re-sends the conversation prefix,
+    /// and the provider's prompt cache serves the repeated part, so only the
+    /// growth between requests is genuinely new. Output sums every completion:
+    /// completions are generated fresh per request and never cached, so each
+    /// request's completion tokens are all new (the max+delta pattern would
+    /// silently drop earlier requests' completions on multi-request turns).
+    ///
+    /// The output side assumes exactly one `Usage` event per request — the
+    /// agent loop emits usage once per response (`src/agent/mod.rs`) and the
+    /// SSE layer overwrites rather than re-emits (`src/agent/streaming.rs`).
+    /// A future emitter that re-emits mid-request would double-count output.
+    /// Returns the delta that was added.
+    pub(crate) fn accumulate_usage_into(
+        tracker: &mut RequestTokenUsage,
+        cumulative: &mut RequestTokenUsage,
+        usage: &Usage,
+    ) -> RequestTokenUsage {
         let current = RequestTokenUsage {
-            input_tokens: self
-                .session
-                .current_request_usage
-                .input_tokens
-                .max(usage.prompt_tokens),
-            output_tokens: self
-                .session
-                .current_request_usage
-                .output_tokens
-                .max(usage.completion_tokens),
+            input_tokens: tracker.input_tokens.max(usage.prompt_tokens),
+            output_tokens: tracker.output_tokens + usage.completion_tokens,
             estimated: false,
         };
-
-        // Add only the delta to cumulative
-        let delta = current.delta(&self.session.current_request_usage);
-        self.session.cumulative_usage.input_tokens += delta.input_tokens;
-        self.session.cumulative_usage.output_tokens += delta.output_tokens;
-
-        // Clear the estimated flag — we now have real usage data.
-        self.session.current_request_usage = current;
+        let delta = current.delta(tracker);
+        cumulative.input_tokens += delta.input_tokens;
+        cumulative.output_tokens += delta.output_tokens;
+        *tracker = current;
+        delta
     }
 
     /// Reset current request usage at the start of a new turn.

@@ -65,6 +65,8 @@ mod layout_tests;
 #[cfg(test)]
 mod status_bar_tests;
 #[cfg(test)]
+mod subagent_state_tests;
+#[cfg(test)]
 mod thinking_display_tests;
 #[cfg(test)]
 mod token_stats_tests;

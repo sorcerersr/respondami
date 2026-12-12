@@ -876,26 +876,48 @@ impl SessionStore {
 
     /// Cumulative token usage matching the live status-bar counter.
     ///
-    /// Returns `(max prompt_tokens, sum completion_tokens)`. The input side
-    /// is the max, not the sum: the live counter (`App::accumulate_token_usage`)
-    /// uses a max+delta pattern that converges to the largest prompt observed,
-    /// implicitly assuming the provider's prompt cache serves the entire prior
-    /// prefix. Restoring the raw sum on resume would show a many-times-larger
-    /// value than the pre-close counter. Subagent entries are included: their
-    /// tokens are real cost even though they live in a separate context.
+    /// Returns `(input, output)`. The input side is the parent's max prompt
+    /// plus the sum of each subagent's max prompt: the live counter
+    /// (`App::accumulate_usage_into`) telescopes each stream's deltas to that
+    /// stream's max, and subagents stream separately, so the totals add per
+    /// stream. Output is the sum of all completion tokens (parent +
+    /// subagents). Subagent entries are included: their tokens are real cost
+    /// even though they live in a separate context.
+    ///
+    /// Known limitation: after a parent compaction the pre-compaction messages
+    /// (and their usage) are gone from the file, so this recompute cannot
+    /// reconstruct earlier segments. The same segment-vs-max divergence applies
+    /// to a compacted subagent's stream (its messages survive the rewrite, but
+    /// the recompute cannot reconstruct the segment boundary), and reasoning-only
+    /// completions are emitted live but never persisted, so they are missing
+    /// here. A compaction always appends a usage snapshot, and resume prefers
+    /// it — this path is only reached when no snapshot exists.
     #[must_use]
     pub fn cumulative_usage(&self) -> (u32, u32) {
-        let mut input: u32 = 0;
+        let mut parent_max_prompt: u32 = 0;
+        let mut subagent_maxes: std::collections::BTreeMap<&str, u32> =
+            std::collections::BTreeMap::new();
         let mut output: u32 = 0;
         for entry in &self.entries {
-            if let SessionEntry::Message { message, .. } = entry
-                && let AgentMessage::Assistant { usage, .. } = message
+            if let SessionEntry::Message {
+                message: AgentMessage::Assistant { usage, .. },
+                subagent_id,
+                ..
+            } = entry
                 && let Some(u) = usage.as_ref()
             {
-                input = input.max(u.prompt_tokens);
+                match subagent_id {
+                    None => parent_max_prompt = parent_max_prompt.max(u.prompt_tokens),
+                    Some(id) => {
+                        let slot = subagent_maxes.entry(id.as_str()).or_insert(0);
+                        *slot = (*slot).max(u.prompt_tokens);
+                    }
+                }
                 output += u.completion_tokens;
             }
         }
+        let input = parent_max_prompt
+            .saturating_add(subagent_maxes.values().sum::<u32>());
         (input, output)
     }
 

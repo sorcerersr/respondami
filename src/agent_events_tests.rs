@@ -951,6 +951,177 @@ async fn subagent_done_sets_streaming_state() {
 }
 
 // ---------------------------------------------------------------------------
+// Subagent token accounting (status-bar cumulative totals)
+// ---------------------------------------------------------------------------
+
+fn usage(prompt: u32, completion: u32) -> crate::session::Usage {
+    crate::session::Usage {
+        prompt_tokens: prompt,
+        completion_tokens: completion,
+        total_tokens: prompt + completion,
+    }
+}
+
+/// AC-1: a child `Subagent{Usage}` event adds its tokens to the status-bar
+/// cumulative (input via max+delta, output via completion deltas).
+#[tokio::test]
+async fn subagent_usage_accumulates_into_cumulative() {
+    let (mut app, _dir) = app_with_subagent_card().await;
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::Usage(usage(5_000, 400))),
+        },
+    )
+    .await;
+    assert_eq!(app.session.cumulative_usage.input_tokens, 5_000);
+    assert_eq!(app.session.cumulative_usage.output_tokens, 400);
+    // The card still shows the child's prompt tokens.
+    let crate::tui::ChatMessage::ToolCall(msg) = &app.chat.chat_messages[0] else {
+        panic!("expected a tool call message")
+    };
+    let crate::tui::messages::ToolCallVariant::Subagent(sub) = &msg.variant else {
+        panic!("expected a subagent card")
+    };
+    assert_eq!(sub.prompt_tokens, 5_000);
+}
+
+/// AC-2: repeated `Usage` within one child request takes the max (dedup),
+/// and growth between requests adds only the delta.
+#[tokio::test]
+async fn subagent_usage_dedups_within_request_and_deltas_between() {
+    let (mut app, _dir) = app_with_subagent_card().await;
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::Usage(usage(5_000, 400))),
+        },
+    )
+    .await;
+    // Same request, repeated SSE usage event: input takes the max (dedup);
+    // output sums every completion event.
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::Usage(usage(5_000, 450))),
+        },
+    )
+    .await;
+    assert_eq!(app.session.cumulative_usage.input_tokens, 5_000);
+    assert_eq!(app.session.cumulative_usage.output_tokens, 850);
+    // Next request: prompt grows (delta added), completion sums.
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::Usage(usage(8_000, 600))),
+        },
+    )
+    .await;
+    assert_eq!(app.session.cumulative_usage.input_tokens, 8_000);
+    assert_eq!(app.session.cumulative_usage.output_tokens, 1_450);
+}
+
+/// No double counting: the child's `SaveAssistantMessage{usage}` is
+/// persistence-only — it must not add to the cumulative (the `Usage` event is
+/// the single accounting point).
+#[tokio::test]
+async fn subagent_save_assistant_message_does_not_accumulate() {
+    let (mut app, _dir) = app_with_subagent_card().await;
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::SaveAssistantMessage {
+                content: Vec::new(),
+                usage: Some(usage(5_000, 400)),
+            }),
+        },
+    )
+    .await;
+    assert_eq!(app.session.cumulative_usage.input_tokens, 0);
+    assert_eq!(app.session.cumulative_usage.output_tokens, 0);
+}
+
+/// AC-6a: the child's `CompactionApplied` resets the usage tracker, so the
+/// next `Usage` event's full post-compaction prompt counts as a new segment
+/// (positive delta — e.g. +20k).
+#[tokio::test]
+async fn subagent_compaction_applied_resets_tracker_next_usage_full_delta() {
+    let (mut app, _dir) = app_with_subagent_card().await;
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::Usage(usage(100_000, 900))),
+        },
+    )
+    .await;
+    assert_eq!(app.session.cumulative_usage.input_tokens, 100_000);
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::CompactionApplied {
+                summary: "summary".to_string(),
+                cut_index: 0,
+                tokens_before: 100_000,
+            }),
+        },
+    )
+    .await;
+    // The compaction itself adds nothing; the tracker is reset.
+    assert_eq!(app.session.cumulative_usage.input_tokens, 100_000);
+    assert_eq!(app.subagent.current_request.input_tokens, 0);
+    // The next Usage adds the full post-compaction prompt as a new segment.
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::Usage(usage(20_000, 100))),
+        },
+    )
+    .await;
+    assert_eq!(app.session.cumulative_usage.input_tokens, 120_000);
+    // Output sums every completion: 900 + 100 = 1000.
+    assert_eq!(app.session.cumulative_usage.output_tokens, 1_000);
+}
+
+/// AC-2: two sequential subagents each contribute their own max prompt — the
+/// second subagent's `set_active` resets the tracker, so no cross-contamination.
+#[tokio::test]
+async fn sequential_subagents_each_contribute_own_max() {
+    let (mut app, _dir) = app_with_subagent_card().await;
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::Usage(usage(5_000, 400))),
+        },
+    )
+    .await;
+    // Second subagent starts: `set_active` resets the tracker.
+    let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(false);
+    app.subagent
+        .set_active("call-2".to_string(), "review".to_string(), 0, cancel_tx);
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-2".to_string(),
+            inner: Box::new(AgentEvent::Usage(usage(3_000, 200))),
+        },
+    )
+    .await;
+    // 5000 (first subagent's max) + 3000 (second's max) = 8000.
+    // Output sums every completion: 400 + 200 = 600.
+    assert_eq!(app.session.cumulative_usage.input_tokens, 8_000);
+    assert_eq!(app.session.cumulative_usage.output_tokens, 600);
+}
+
+// ---------------------------------------------------------------------------
 // H-4: Stop-hook restart cap
 // ---------------------------------------------------------------------------
 

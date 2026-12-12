@@ -351,6 +351,64 @@ async fn handle_compaction_result_panic_keeps_request_usage() {
     assert_eq!(app.session.current_request_usage.output_tokens, 300);
 }
 
+// ---- compaction cumulative-accounting tests (AC-5 / AC-7) ----
+
+/// AC-7: the post-compaction base (`ta`) is genuinely new input (the prefix
+/// cache is invalidated), so it joins the cumulative before the boundary
+/// snapshot — and the snapshot carries the corrected number so resume
+/// restores it (AC-5).
+#[tokio::test]
+async fn handle_compaction_result_adds_post_compaction_base_to_cumulative_and_snapshot() {
+    let mut app = make_poll_app().await;
+    // Keep the test session out of the real `.respondami/sessions/`.
+    let dir = tempfile::TempDir::new().unwrap();
+    app.session.session_store = SessionStore::new(dir.path());
+    app.session
+        .session_store
+        .create_session("model".to_string(), 32768, ".".to_string())
+        .unwrap();
+    // A real assistant message so the compaction rewrite has a non-zero
+    // post-compaction estimate.
+    app.session
+        .session_store
+        .append_message(
+            None,
+            crate::session::AgentMessage::assistant(
+                "kept response".to_string(),
+                String::new(),
+                Vec::new(),
+                Some(crate::session::Usage {
+                    prompt_tokens: 12_000,
+                    completion_tokens: 50,
+                    total_tokens: 12_050,
+                }),
+            ),
+        )
+        .unwrap();
+    // Pre-compaction cumulative: 100k observed.
+    app.session.cumulative_usage.input_tokens = 100_000;
+    let handle = tokio::spawn(async move { Ok::<_, anyhow::Error>(noop_plan()) });
+
+    let result = handle_compaction_result(&mut app, handle, false).await;
+
+    let CompactionResult::Success { tokens_after, .. } = result else {
+        panic!("expected success");
+    };
+    // AC-7: the cumulative gains the post-compaction base.
+    assert_eq!(
+        app.session.cumulative_usage.input_tokens,
+        100_000 + tokens_after
+    );
+    // AC-5: the boundary snapshot captures the corrected cumulative, so a
+    // resume restores the same number the status bar showed.
+    let snapshot = app
+        .session
+        .session_store
+        .latest_usage_snapshot()
+        .expect("compaction boundary must append a usage snapshot");
+    assert_eq!(snapshot.cumulative_input, 100_000 + tokens_after);
+}
+
 #[tokio::test]
 async fn poll_launches_pending_turn_when_compaction_finishes() {
     let mut config = crate::config::Config::default();

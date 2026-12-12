@@ -9,6 +9,8 @@
 
 use tokio::sync::watch;
 
+use crate::session::RequestTokenUsage;
+
 /// The active subagent (the `agent` tool's child run).
 #[derive(Debug)]
 pub struct ActiveSubagent {
@@ -33,6 +35,14 @@ pub struct SubagentState {
     /// the card with its result string; the child's `Subagent{Done}` arrives
     /// first and clears `active`.
     pub last_card_index: Option<usize>,
+    /// Per-subagent current-request usage (max within a request).
+    ///
+    /// Fed by the child's `Usage` events through the same max+delta pattern
+    /// as the parent (`App::accumulate_usage_into`), so subagent tokens join
+    /// `cumulative_usage`. Reset on every `set_active` — v1 has no parallel
+    /// subagents, so a single tracker suffices — and on the child's
+    /// `CompactionApplied` (the post-compaction prompt is a new segment).
+    pub current_request: RequestTokenUsage,
 }
 
 impl SubagentState {
@@ -42,6 +52,7 @@ impl SubagentState {
         Self {
             active: None,
             last_card_index: None,
+            current_request: RequestTokenUsage::default(),
         }
     }
 
@@ -61,6 +72,9 @@ impl SubagentState {
             cancel_tx,
         });
         self.last_card_index = Some(card_index);
+        // A fresh subagent starts a fresh request cycle — never inherit the
+        // previous subagent's tracker.
+        self.current_request = RequestTokenUsage::default();
     }
 
     /// Clear the active subagent (the run finished). Keeps `last_card_index`
