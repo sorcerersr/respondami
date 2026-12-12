@@ -260,18 +260,27 @@ async fn get_activity_other_states_unchanged() {
     assert!(!animated);
 }
 
-// AC-2: status bar mode segment (first span text + fg differ per mode)
+// AC-2: status bar mode segment (leading space in normal mode, none in compact;
+// first content span text + fg differ per mode)
 #[tokio::test]
 async fn status_bar_mode_segment() {
     let theme = super::theme::Theme::gh_dark();
     let sdd_spans = build_mode_spans(super::mode::WorkMode::Sdd, &theme, false);
     let normal_spans = build_mode_spans(super::mode::WorkMode::Normal, &theme, false);
-    assert_eq!(sdd_spans[0].content, "sdd");
-    assert_eq!(normal_spans[0].content, "normal");
+    assert_eq!(
+        sdd_spans[0].content,
+        " ",
+        "normal mode starts with a leading space"
+    );
+    assert_eq!(sdd_spans[1].content, "sdd");
+    assert_eq!(normal_spans[1].content, "normal");
     // The fg color differs between the two modes.
-    let sdd_fg = sdd_spans[0].style.fg;
-    let normal_fg = normal_spans[0].style.fg;
+    let sdd_fg = sdd_spans[1].style.fg;
+    let normal_fg = normal_spans[1].style.fg;
     assert_ne!(sdd_fg, normal_fg, "mode colors must differ");
+    // Compact mode: no leading space, label is the first span.
+    let compact_spans = build_mode_spans(super::mode::WorkMode::Sdd, &theme, true);
+    assert_eq!(compact_spans[0].content, "sdd");
 }
 
 // AC-3: status bar phase segment (active skill → label)
@@ -517,9 +526,11 @@ async fn choose_status_line_shrinks_longer_first() {
     let long_branch = "b".repeat(15);
     let v = fixed_values(&long_cwd, Some(GitBranch::Ok(long_branch.clone())));
     let normal = Line::from(build_status_spans(&app, &v, &theme, false));
-    // The compact line trims 19 spaces; a 25-column deficit forces a
-    // 6-column truncation, taken from the longer name (cwd).
-    let width = normal.width() - 25;
+    // The compact line trims 19 inter-segment spaces; the normal line now
+    // also carries the mode segment's leading space (+1 column), so a
+    // 26-column deficit forces the same 6-column truncation as before, taken
+    // from the longer name (cwd).
+    let width = normal.width() - 26;
     let line = choose_status_line(&app, &v, &theme, width);
     let text = line_text(&line);
     assert!(line.width() <= width, "compact line must fit");
@@ -562,7 +573,7 @@ async fn choose_status_line_cwd_floor() {
     assert!(normal.width() > 5);
 }
 
-// AC-5: normal mode byte-identical to the pre-change format (R-5)
+// AC-5: normal mode spaced layout (mode segment keeps its leading space)
 #[tokio::test]
 async fn normal_spans_regression_format() {
     let app = sdd_refine_app().await;
@@ -572,7 +583,7 @@ async fn normal_spans_regression_format() {
     let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(
         text,
-        "sdd │ design │ ◐ Streaming ◐ │ ⌂ cwd │ ⎇ branch │ model │ 12% / 131.1k │ ↑108.1k ↓22.3k"
+        " sdd │ design │ ◐ Streaming ◐ │ ⌂ cwd │ ⎇ branch │ model │ 12% / 131.1k │ ↑108.1k ↓22.3k"
     );
 
     // Error branch variant.

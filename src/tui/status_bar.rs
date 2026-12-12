@@ -244,23 +244,28 @@ pub fn build_model_spans(app: &App, theme: &Theme, compact: bool) -> Vec<Span<'s
 ///
 /// The leftmost item: the work-mode label, color-coded per mode so the two are
 /// instantly distinguishable. `sdd` is purple (the workflow is "on"); `normal`
-/// is muted (free-form). Trailing ` │` separator (`│` in compact mode).
+/// is muted (free-form). A single leading space in normal mode keeps the label
+/// off the window border (same convention as the phase segment); compact mode
+/// drops it. Trailing ` │` separator (`│` in compact mode).
 #[must_use]
 pub fn build_mode_spans(mode: WorkMode, theme: &Theme, compact: bool) -> Vec<Span<'static>> {
     let color = match mode {
         WorkMode::Sdd => theme.purple,
         WorkMode::Normal => theme.text_muted,
     };
-    vec![
-        Span::styled(
-            mode.label(),
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            if compact { "│" } else { " │" },
-            Style::default().fg(theme.accent),
-        ),
-    ]
+    let mut spans = Vec::new();
+    if !compact {
+        spans.push(Span::raw(" "));
+    }
+    spans.push(Span::styled(
+        mode.label(),
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    ));
+    spans.push(Span::styled(
+        if compact { "│" } else { " │" },
+        Style::default().fg(theme.accent),
+    ));
+    spans
 }
 
 /// The status-bar phase label for the active workflow skill, if any.
@@ -424,8 +429,8 @@ pub(crate) struct StatusBarValues {
 /// Assemble the status-line spans in segment order: mode, phase, activity, cwd,
 /// branch, model, context, cumulative tokens.
 ///
-/// `compact` removes all inter-segment whitespace; `false` reproduces the
-/// historical layout byte-for-byte.
+/// `compact` removes all inter-segment whitespace (including the mode
+/// segment's leading space); `false` renders the spaced layout.
 pub(crate) fn build_status_spans(
     app: &App,
     v: &StatusBarValues,
