@@ -517,6 +517,8 @@ pub fn parse_tool_call_arguments(raw: &str) -> Option<serde_json::Value> {
             // L-10: boundary-safe preview (String::get(..30) returns None on a
             // non-char-boundary and would fall back to the FULL argument
             // string); the field holds an arguments preview, not an id.
+            // 30 chars (review L-16): short debug preview — long enough to
+            // identify the tool call, short enough to keep logs readable.
             args_preview = %raw.chars().take(30).collect::<String>(),
             original_len = raw.len(),
             repaired_len = repaired.len(),
@@ -527,6 +529,8 @@ pub fn parse_tool_call_arguments(raw: &str) -> Option<serde_json::Value> {
 
     // All strategies failed — log for diagnostics
     tracing::warn!(
+        // 120 chars (review L-16): longer preview than the debug path — a
+        // parse failure is rarer and needs more context to diagnose.
         raw_preview = %raw.chars().take(120).collect::<String>(),
         raw_len = raw.len(),
         "Tool call arguments parse failed — dropping tool call"

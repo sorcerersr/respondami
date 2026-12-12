@@ -105,6 +105,9 @@ pub fn resolve_rtk_state() -> RtkState {
 /// Returns `Some(rewritten)` if RTK produced a different command,
 /// `None` if unchanged, denied, or an error occurred.
 pub async fn rewrite_command(rtk_path: &Path, rtk_db_dir: &Path, command: &str) -> Option<String> {
+    // 3s cap on the RTK rewrite (review L-16): a local subprocess doing a
+    // quick text rewrite; on timeout the original command runs unchanged,
+    // so the cap trades rewrite quality for never blocking the turn.
     const TIMEOUT_MS: u64 = 3000;
 
     // Guard: empty or whitespace-only command

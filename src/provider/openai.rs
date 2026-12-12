@@ -19,7 +19,7 @@ use async_openai::types::chat::{
 };
 
 use super::{
-    ChatChunk, ChatRequest, CompletionResponse, DiscoveredModel, OpenAISettings, Message,
+    ChatChunk, ChatRequest, CompletionResponse, DiscoveredModel, Message, OpenAISettings,
     ProviderError, ProviderTrait, is_context_overflow,
 };
 use crate::session::Usage;
@@ -251,6 +251,9 @@ impl OpenAIProvider {
         if !self.api_key.is_empty() {
             req_builder = req_builder.header("Authorization", format!("Bearer {}", self.api_key));
         }
+        // 5s cap on the models-list fetch: it is a quick metadata call, and
+        // a slow/unreachable server should not stall startup longer than this
+        // (review L-16).
         let response = req_builder
             .timeout(std::time::Duration::from_secs(5))
             .send()
@@ -519,7 +522,10 @@ fn ctx_size_from_args(entry: &serde_json::Value) -> Option<u64> {
             && let Some(next) = args.get(i + 1)
         {
             // The value may be a JSON number or a numeric string.
-            if let Some(n) = next.as_u64().or_else(|| next.as_str().and_then(|s| s.parse().ok())) {
+            if let Some(n) = next
+                .as_u64()
+                .or_else(|| next.as_str().and_then(|s| s.parse().ok()))
+            {
                 return Some(n);
             }
         }

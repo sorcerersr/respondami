@@ -65,7 +65,8 @@ pub(super) struct SseDelta {
     #[serde(default)]
     pub(super) reasoning_text: Option<String>,
     #[serde(default)]
-    pub(super) tool_calls: Option<Vec<async_openai::types::chat::ChatCompletionMessageToolCallChunk>>,
+    pub(super) tool_calls:
+        Option<Vec<async_openai::types::chat::ChatCompletionMessageToolCallChunk>>,
 }
 
 #[derive(serde::Deserialize, Debug)]
@@ -126,7 +127,8 @@ pub(crate) async fn process_sse_chunk(
             // duplication if the server populates multiple fields
             // (some misconfigured servers send the same content in
             // reasoning_content, reasoning, and reasoning_text).
-            let reasoning_text = delta.reasoning_content
+            let reasoning_text = delta
+                .reasoning_content
                 .as_ref()
                 .filter(|s| !s.is_empty())
                 .or(delta.reasoning.as_ref().filter(|s| !s.is_empty()))
@@ -164,14 +166,8 @@ pub(crate) async fn process_sse_chunk(
                     let tool_delta = ToolCallDelta {
                         index: tc.index,
                         id: tc.id.clone(),
-                        name: tc
-                            .function
-                            .as_ref()
-                            .and_then(|f| f.name.clone()),
-                        arguments: tc
-                            .function
-                            .as_ref()
-                            .and_then(|f| f.arguments.clone()),
+                        name: tc.function.as_ref().and_then(|f| f.name.clone()),
+                        arguments: tc.function.as_ref().and_then(|f| f.arguments.clone()),
                     };
                     let _ = tx.send(ChatChunk::ToolCall(tool_delta)).await;
                     state.chunks_received += 1;
@@ -182,11 +178,13 @@ pub(crate) async fn process_sse_chunk(
 
     // Usage
     if let Some(usage) = sse.usage {
-        let _ = tx.send(ChatChunk::Usage(Usage {
-            prompt_tokens: usage.prompt_tokens,
-            completion_tokens: usage.completion_tokens,
-            total_tokens: usage.total_tokens,
-        })).await;
+        let _ = tx
+            .send(ChatChunk::Usage(Usage {
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                total_tokens: usage.total_tokens,
+            }))
+            .await;
     }
 }
 
@@ -299,6 +297,9 @@ pub(super) async fn parse_sse_stream(
     // `from_utf8_lossy` per chunk would replace the split character with U+FFFD.
     let mut pending: Vec<u8> = Vec::new();
     let mut state = ParseState::new();
+    // 20 raw lines kept for diagnostics: enough context to diagnose a
+    // malformed stream tail (failures cluster at the end) without unbounded
+    // memory.
     let mut raw_buffer = RawLineBuffer::new(20);
 
     // Write response header before any SSE bytes
@@ -440,7 +441,8 @@ pub(super) async fn parse_sse_stream(
         } else {
             let detail = match &state.first_parse_error {
                 Some(err) => format!("SSE parse failed: {err}"),
-                None => "SSE stream ended with no content/tool-call chunks and no finish_reason".to_string(),
+                None => "SSE stream ended with no content/tool-call chunks and no finish_reason"
+                    .to_string(),
             };
             ProviderError::IncompleteStream { detail }
         };
@@ -505,9 +507,9 @@ fn is_incomplete_sequence(bytes: &[u8]) -> bool {
         return false;
     };
     let expected = match first {
-        0xC0..=0xDF => 2, // 2-byte start: 110xxxxx
-        0xE0..=0xEF => 3, // 3-byte start: 1110xxxx
-        0xF0..=0xF7 => 4, // 4-byte start: 11110xxx
+        0xC0..=0xDF => 2,  // 2-byte start: 110xxxxx
+        0xE0..=0xEF => 3,  // 3-byte start: 1110xxxx
+        0xF0..=0xF7 => 4,  // 4-byte start: 11110xxx
         _ => return false, // ASCII, orphan continuation byte, invalid start (F8-FF)
     };
     bytes[1..].iter().all(|b| b & 0b1100_0000 == 0b1000_0000) && bytes.len() < expected

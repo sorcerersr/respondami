@@ -5,10 +5,11 @@
 //! happens exactly once, even if called multiple times.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use tracing::subscriber::set_global_default;
+use tracing_appender::rolling::{Rotation, RollingFileAppender};
 use tracing_subscriber::EnvFilter;
 
 /// Respondami data directory name (relative to CWD).
@@ -17,6 +18,9 @@ const RESPONDAMI_DIR: &str = ".respondami";
 const LOGS_DIR: &str = "logs";
 /// Log file name (without extension).
 pub(crate) const LOG_FILE: &str = "respondami.log";
+/// Number of rotated daily log files to keep (review M-16). Bounds disk
+/// growth for long-lived installs; older files are pruned on rotation.
+const MAX_LOG_FILES: usize = 7;
 
 /// Global guard for the non-blocking rolling appender.
 /// Kept alive so the rolling appender is never dropped while writes are in flight.
@@ -44,7 +48,8 @@ pub(crate) fn set_sse_debug_for_test(config: crate::sse_debug::SseDebugConfig) {
 ///
 /// Creates `.respondami/logs/` in the current working directory and writes
 /// structured log output to `respondami.log`. The appender rotates at
-/// midnight, keeping 7 daily files (e.g. `respondami.log.2026-06-26`).
+/// midnight, keeping at most `MAX_LOG_FILES` daily files (e.g.
+/// `respondami.log.2026-06-26`).
 ///
 /// Log level is controlled via the `RUST_LOG` environment variable,
 /// with a minimum floor of `info` (cannot be lowered below info).
@@ -52,6 +57,13 @@ pub(crate) fn set_sse_debug_for_test(config: crate::sse_debug::SseDebugConfig) {
 /// If the log directory cannot be created, falls back silently — the app
 /// still runs without file logging.
 pub fn init() {
+    // Initialize SSE debug capture (env var: RESPONDAMI_SSE_DEBUG) FIRST:
+    // no logging failure mode (missing dir, appender build) may disable it
+    // (review M-1/pass-24, M-1/pass-25).
+    if let Some(config) = crate::sse_debug::init() {
+        let _ = SSE_DEBUG.set(config);
+    }
+
     let log_dir = log_dir_path();
 
     // Ensure directory exists
@@ -60,9 +72,24 @@ pub fn init() {
         return;
     }
 
-    // Daily rolling appender: rotates at midnight, keeps 7 daily files.
+    // Daily rolling appender: rotates at midnight, keeps MAX_LOG_FILES daily
+    // files (review M-16 — pruning only runs when max_log_files is set).
     // Example: respondami.log.2026-06-26, respondami.log.2026-06-25, ...
-    let rolling_appender = tracing_appender::rolling::daily(&log_dir, LOG_FILE);
+    let rolling_appender = match RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix(LOG_FILE)
+        .max_log_files(MAX_LOG_FILES)
+        .build(&log_dir)
+        .map_err(|e| eprintln!("Warning: cannot build rolling appender: {e}"))
+    {
+        Ok(appender) => appender,
+        Err(()) => return,
+    };
+
+    // The appender prunes only on rotation events (midnight); a CLI that
+    // restarts daily may never rotate, so prune stale files at startup too
+    // (review M-1/pass-26).
+    prune_old_logs(&log_dir);
 
     // Non-blocking writer to avoid blocking the main event loop.
     // `NonBlocking::new` returns a tuple of (writer, guard).
@@ -88,11 +115,6 @@ pub fn init() {
     // Store the guard globally so the rolling appender is never dropped.
     // If init() is called multiple times, the guard is already set and this is a no-op.
     let _ = LOG_GUARD.set(_guard);
-
-    // Initialize SSE debug capture (env var: RESPONDAMI_SSE_DEBUG)
-    if let Some(config) = crate::sse_debug::init() {
-        let _ = SSE_DEBUG.set(config);
-    }
 }
 
 /// Format the panic payload, location, and a forced backtrace into a single
@@ -151,8 +173,43 @@ pub fn install_panic_hook() {
 /// Resolve the log directory: `<CWD>/.respondami/logs/`.
 pub(crate) fn log_dir_path() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    cwd.join(RESPONDAMI_DIR)
-        .join(LOGS_DIR)
+    cwd.join(RESPONDAMI_DIR).join(LOGS_DIR)
+}
+
+/// Delete rotated log files beyond [`MAX_LOG_FILES`], newest first (review
+/// M-1/pass-26). The rolling appender prunes only when a rotation event
+/// fires; this keeps the cap honest across restarts. Files are matched by
+/// the `respondami.log.` prefix; the un-suffixed active log is never touched.
+pub(crate) fn prune_old_logs(log_dir: &Path) {
+    let Ok(entries) = fs::read_dir(log_dir) else {
+        return;
+    };
+    let prefix = format!("{LOG_FILE}.");
+    let mut rotated: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            // Require a date-shaped suffix (review L-1/pass-27): hand-placed
+            // files like `respondami.log.bak` must not count toward the cap
+            // or be deleted.
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.strip_prefix(&prefix).is_some_and(|suffix| {
+                    suffix.len() == 10
+                        && suffix.as_bytes()[4] == b'-'
+                        && suffix.as_bytes()[7] == b'-'
+                        && suffix
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || b == b'-')
+                })
+            })
+        })
+        .collect();
+    // Date suffixes sort lexicographically = chronologically.
+    rotated.sort();
+    let excess = rotated.len().saturating_sub(MAX_LOG_FILES);
+    for path in rotated.iter().take(excess) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 /// Resolve the primary log file path: `<CWD>/.respondami/logs/respondami.log`.
@@ -161,5 +218,3 @@ pub(crate) fn log_dir_path() -> PathBuf {
 pub fn log_file_path() -> PathBuf {
     log_dir_path().join(LOG_FILE)
 }
-
-
