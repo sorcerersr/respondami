@@ -157,8 +157,7 @@ impl std::fmt::Debug for TurnCapture {
 /// Shared reference to a turn capture. `Arc` allows cloning across spawned tasks.
 pub type TurnCaptureRef = Arc<TurnCapture>;
 
-/// Global holder for the current turn's capture.
-/// the request body. Cleared at the end of the turn.
+/// Global holder for the current turn's capture. Cleared at the end of the turn.
 static CURRENT_TURN: Mutex<Option<TurnCaptureRef>> = Mutex::new(None);
 
 /// Set the current turn capture. Returns a guard that clears on drop.

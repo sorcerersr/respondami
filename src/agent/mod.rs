@@ -7,8 +7,8 @@
 
 mod loop_detector;
 mod prompts;
-pub mod subagents;
 mod streaming;
+pub mod subagents;
 pub mod token_estimation;
 
 #[cfg(test)]
@@ -16,17 +16,17 @@ mod loop_detector_tests;
 #[cfg(test)]
 mod mod_tests;
 #[cfg(test)]
-mod subagents_tests;
-#[cfg(test)]
 mod streaming_tests;
+#[cfg(test)]
+mod subagents_tests;
 #[cfg(test)]
 mod token_estimation_tests;
 
 #[doc(inline)]
 pub use loop_detector::{
-    LoopDetector, LoopKind, LoopReport, TextLoopDetector, canonical_args, find_context_loop_cut_index,
-    loop_recovery_prompt, normalize_text, text_loop_recovery_prompt, DEFAULT_THRESHOLD,
-    DEFAULT_TEXT_THRESHOLD, DEFAULT_TEXT_WINDOW, DEFAULT_WINDOW,
+    DEFAULT_TEXT_THRESHOLD, DEFAULT_TEXT_WINDOW, DEFAULT_THRESHOLD, DEFAULT_WINDOW, LoopDetector,
+    LoopKind, LoopReport, TextLoopDetector, canonical_args, find_context_loop_cut_index,
+    loop_recovery_prompt, normalize_text, text_loop_recovery_prompt,
 };
 #[doc(inline)]
 pub use prompts::get_system_prompt;
@@ -46,11 +46,11 @@ use crate::agent::token_estimation::TokenEstimator;
 use crate::config::Config;
 use crate::history_guard::{HistoryGuard, MessageDigest, message_digest};
 use crate::hooks::HookRegistry;
+use crate::provider::Provider;
 use crate::session::{
     AgentMessage, CompactionEngine, ContentBlock, RequestTokenUsage, SessionEntry, SessionStore,
     ToolCall,
 };
-use crate::provider::Provider;
 use crate::skills::Skill;
 use crate::tools::rtk::rewrite_command;
 use crate::tools::{CancelGuard, ToolRegistry};
@@ -63,7 +63,7 @@ use tokio::sync::mpsc;
 use tokio::sync::watch;
 
 use self::subagents::{
-    BUILT_IN_SUBAGENTS, SUBAGENT_MAX_STEPS, find_subagent, spawn_subagent, SubagentOutcome,
+    BUILT_IN_SUBAGENTS, SUBAGENT_MAX_STEPS, SubagentOutcome, find_subagent, spawn_subagent,
 };
 
 /// Build the system prompt with AGENTS.md appended (if available) and skills XML block.
@@ -302,7 +302,10 @@ async fn run_agent_loop(
     // from config; when `enabled` is false it is never consulted (record is a
     // no-op guard below). The recovery decision lives in the TUI, not here.
     let mut loop_detector = config.loop_detection.enabled.then(|| {
-        LoopDetector::new(config.loop_detection.window, config.loop_detection.threshold)
+        LoopDetector::new(
+            config.loop_detection.window,
+            config.loop_detection.threshold,
+        )
     });
 
     // Retry tracking for transient provider errors
@@ -320,7 +323,9 @@ async fn run_agent_loop(
     loop {
         // Step budget (subagents only; `None` = main agent, unlimited).
         // On exhaustion: end with the partial answer so far plus a note.
-        if let Some(limit) = max_steps && steps >= limit {
+        if let Some(limit) = max_steps
+            && steps >= limit
+        {
             let _ = tx.send(AgentEvent::StepLimitReached).await;
             let _ = tx
                 .send(AgentEvent::SaveAssistantMessage {
@@ -488,8 +493,9 @@ async fn run_agent_loop(
                         // length, which over-counts multi-byte scripts (CJK) ~3x
                         // and would spuriously drop legitimate thinking. Use the
                         // calibrated ratio directly — no text copy needed.
-                        let thinking_tokens =
-                            (thinking_text.chars().count() as f64 / est.chars_per_token()).ceil() as u32;
+                        let thinking_tokens = (thinking_text.chars().count() as f64
+                            / est.chars_per_token())
+                        .ceil() as u32;
                         if thinking_tokens > config.retry.max_thinking_tokens {
                             tracing::warn!(
                                 thinking_tokens = thinking_tokens,
@@ -710,7 +716,7 @@ async fn run_agent_loop(
         let has_tool_calls = response.has_tool_calls();
 
         if let Some(usage) = &response.usage {
-            // Accumulate using max+delta pattern
+            // Accumulate using max() (deduplicates SSE usage events within a request)
             let current = RequestTokenUsage {
                 input_tokens: current_request_usage.input_tokens.max(usage.prompt_tokens),
                 output_tokens: current_request_usage
@@ -1393,15 +1399,10 @@ async fn execute_agent_tool_inner(
         }
         Some(_) if task.trim().is_empty() => "Error: task is required".to_string(),
         Some(_) => {
-            return spawn_and_await_subagent(ctx, tc, agent_name, task, child_provider).await
+            return spawn_and_await_subagent(ctx, tc, agent_name, task, child_provider).await;
         }
     };
-    push_persisted_context_pair(
-        ctx.current_context,
-        ctx.context_digests,
-        tc,
-        &error_result,
-    );
+    push_persisted_context_pair(ctx.current_context, ctx.context_digests, tc, &error_result);
     let _ = ctx
         .tx
         .send(AgentEvent::SaveAssistantMessage {
@@ -1466,12 +1467,9 @@ async fn spawn_and_await_subagent(
         })
         .await;
 
-    let outcome = handle
-        .outcome
-        .await
-        .unwrap_or(SubagentOutcome::Failed {
-            error: "Subagent failed: subagent result was dropped".to_string(),
-        });
+    let outcome = handle.outcome.await.unwrap_or(SubagentOutcome::Failed {
+        error: "Subagent failed: subagent result was dropped".to_string(),
+    });
     // The outcome resolves when the forwarder finishes; the joiner task is
     // then complete (or about to be) — await for clean teardown.
     let _ = handle.task.await;
@@ -1492,11 +1490,7 @@ async fn spawn_and_await_subagent(
             };
             (result, false, false)
         }
-        SubagentOutcome::Cancelled => (
-            "Subagent cancelled by user.".to_string(),
-            false,
-            true,
-        ),
+        SubagentOutcome::Cancelled => ("Subagent cancelled by user.".to_string(), false, true),
         SubagentOutcome::Failed { error } => (error, true, false),
     };
 
@@ -1739,8 +1733,7 @@ async fn compact_in_place(
     let mut prior_summary = false;
     for msg in current_context.iter().skip(1) {
         if let AgentMessage::User { content } = msg
-            && let Some(prev_summary) = content
-                .strip_prefix("[Previous conversation summary]\n")
+            && let Some(prev_summary) = content.strip_prefix("[Previous conversation summary]\n")
         {
             // Prior in-place compaction: emit a Compaction entry so VCC
             // merges the old summary into the new one (not verbatim).
@@ -2096,7 +2089,16 @@ async fn retry_or_exhausted(
     if *retry_count == 0 {
         log_context_before_retry(context);
     }
-    handle_retry(tx, cancel_rx, retry_count, max_retries, base_delay_ms, error_msg, None).await
+    handle_retry(
+        tx,
+        cancel_rx,
+        retry_count,
+        max_retries,
+        base_delay_ms,
+        error_msg,
+        None,
+    )
+    .await
 }
 
 /// Handle a retry attempt with exponential backoff.
@@ -2131,13 +2133,15 @@ async fn handle_retry(
             })
             .await;
         let _ = tx
-            .send(AgentEvent::Done(Err(AbortReason::RetriesExhausted(format!(
-                "Provider error after {} retries: {}",
-                // Retries actually performed: the counter is incremented before
-                // the exhaustion check, so it is one higher than the real count.
-                *retry_count - 1,
-                error_msg
-            )))))
+            .send(AgentEvent::Done(Err(AbortReason::RetriesExhausted(
+                format!(
+                    "Provider error after {} retries: {}",
+                    // Retries actually performed: the counter is incremented before
+                    // the exhaustion check, so it is one higher than the real count.
+                    *retry_count - 1,
+                    error_msg
+                ),
+            ))))
             .await;
         return false;
     }

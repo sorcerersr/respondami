@@ -54,7 +54,7 @@ Each app state composes layers: `InputLayer` → `NavigationLayer` → `StateTra
 cargo build                                    # debug build
 cargo run                                      # run the app
 cargo build --release                          # optimized build (LTO, strip)
-cargo test --workspace                         # all tests (1833 total)
+cargo test --workspace                         # all tests (1890 total)
 cargo clippy --all-targets --all-features      # must be clean (0 warnings)
 ```
 
@@ -83,7 +83,7 @@ cargo test --workspace                       # all tests pass
 
 ### Test Count
 
-`cargo test --workspace` should report **1833 tests** (1592 root + 53 ratatui-widgets + 188 ratatui-md). If the count drops, a test file was likely removed or renamed.
+`cargo test --workspace` should report **1890 tests** (1641 root + 53 ratatui-widgets + 196 ratatui-md). If the count drops, a test file was likely removed or renamed.
 
 ## Known Pitfalls
 
@@ -101,7 +101,7 @@ cargo test --workspace                       # all tests pass
 - Skill hooks fire **only while the skill is active**. They are registered on activation (agent-loop `activate_skill` into the local registry; TUI `SkillActivation` into `app.config.hook_registry`; `/skillname` via `App::activate_skill`) and re-derived from the skill files on session resume via `rebuild_hook_registry`. `register_skill_hooks` is idempotent (remove-then-add), so re-activation never double-fires and the TUI registry — the source every agent launch clones — always carries the active skills' hooks across compaction. `undo_turn_setup` re-syncs the registry to the restored skill set on rollback. `/new` clears them (directory hooks only); `reload_hooks` preserves them for the active set.
 - `ToolMatcher` (loader.rs) filters `PreToolUse`/`PostToolUse` skill hooks by tool name (case-insensitive regex). `None`/`*`/empty → `All`; a regex that fails to compile → `Never` (logged). A non-matching tool skips the hook entirely (no shell spawn, no TUI entry). Directory hooks are always `All`.
 - `execute_hook` sets `SKILL_NAME`/`SKILL_DIR` env vars for skill hooks only.
-- Model-context injection (G2): `UserPromptSubmit` and `PreToolUse` stdout are tail-appended to the user message / tool result the model sees (TUI stays clean; the augmented form is what's saved to the session and pushed to live context, so the byte-identical invariant holds). `PreCompact` stdout is captured into `App.pending_precompact_context` and appended to the compaction summary in `handle_compaction_result` (taken once, cleared on every outcome). `PostToolUse` stdout is injected as a separate, salient `user` message after the tool result (framed `[Hook instruction — <name>]`, persisted via `SaveHookInstruction`) — a blocked hook (exit 2) uses its stderr as the body, and a failed hook (other exit) injects nothing and logs a `warn!`. `format_hook_context` builds the `[hook: <name>]` blocks and skips empty stdout.
+- Hook stdout is **not** injected into model context (side-effects-only model). The only exceptions: `PreCompact` stdout is captured into `App.pending_precompact_context` and appended to the compaction summary in `handle_compaction_result` (taken once, cleared on every outcome); a blocked hook (exit 2) uses its stderr as the body for the block reason. `format_hook_context` builds the `[hook: <name>]` blocks for TUI display and skips empty stdout.
 - The pre-prompt `PreCompact` path (turn.rs) runs before deferring; a blocked hook calls `undo_turn_setup` (shared with `rollback_pending_turn`) and does not launch the agent.
 
 ### Image / Vision Support
@@ -310,7 +310,7 @@ cargo test --workspace                       # all tests pass
 | `src/hooks/loader.rs`          | Hook discovery, `ToolMatcher`, `Hook`/`HookRegistry` types     |
 | `src/hooks/executor.rs`        | Hook execution with context                     |
 | `src/context/mod.rs`           | Context module declarations                     |
-| `src/context/token_tracker.rs` | TokenRateTracker with EMA + provider correction |
+| `src/context/token_tracker.rs` | TokenRateTracker with provider correction |
 | `src/logging.rs`               | File-based logging setup                        |
 | `src/mouse.rs`                 | Mouse scroll enable/disable, scroll line count  |
 | `src/sse_debug.rs`             | SSE debugging utilities                         |
@@ -340,7 +340,7 @@ cargo test --workspace                       # all tests pass
 | `src/agents_md_tests.rs`                      | AGENTS.md loading and parsing                           |
 | `src/commands_tests.rs`                       | Command palette commands                                |
 | `src/config_tests.rs`                         | Config loading and validation, `strip_images_after_view` default/parse  |
-| `src/context/token_tracker_tests.rs`          | Token rate tracking, EMA, provider correction           |
+| `src/context/token_tracker_tests.rs`          | Token rate tracking, provider correction           |
 | `src/event_loop_tests.rs`                     | Draw frame, compaction result handling, `handle_compaction_result` usage reset, post-compaction image strip, `poll_compaction_task` (not finished / idle / pending-turn launch) |
 | `src/history_guard_tests.rs`                  | Message digests, append-only prefix guard, ephemeral skip, image byte-stability (tool), strip one-time drift |
 | `src/image_tests.rs`                          | MIME sniff (incl. BMP), process_image (png/jpeg/gif/webp/bmp), process_image_bytes parity, animated-GIF reject, resize, token estimate |

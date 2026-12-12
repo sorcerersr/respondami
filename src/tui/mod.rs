@@ -5,6 +5,7 @@
 //!
 //! Rust guideline compliant 2026-02-21
 
+pub mod activity_indicator;
 pub mod agent_event;
 pub mod agent_state;
 pub mod app;
@@ -23,32 +24,31 @@ pub mod mode;
 pub mod session_state;
 pub mod status_bar;
 pub mod subagent_state;
-pub mod thinking_display;
 pub mod theme;
-pub mod ui_state;
-pub mod activity_indicator;
+pub mod thinking_display;
 pub mod token_stats;
+pub mod ui_state;
 
 #[doc(inline)]
-pub use agent_event::{AgentEvent, AbortReason, CompactionReason, PartialToolCall};
+pub use activity_indicator::ActivityIndicator;
+#[doc(inline)]
+pub use agent_event::{AbortReason, AgentEvent, CompactionReason, PartialToolCall};
 #[doc(inline)]
 pub use app::App;
 #[doc(inline)]
+pub use editor::FileDiscovery;
+#[doc(inline)]
 pub use hook_display::HookDisplay;
-#[doc(inline)]
-pub use mode::{AppState, AutocompleteMode, WorkMode};
-#[doc(inline)]
-pub use thinking_display::ThinkingDisplay;
-#[doc(inline)]
-pub use messages::ChatMessage;
-#[doc(inline)]
-pub use editor::{FileDiscovery, parse_file_references};
 #[doc(inline)]
 pub use layout::LayoutRenderer;
 #[doc(inline)]
+pub use messages::ChatMessage;
+#[doc(inline)]
+pub use mode::{AppState, AutocompleteMode, WorkMode};
+#[doc(inline)]
 pub use theme::Theme;
 #[doc(inline)]
-pub use activity_indicator::ActivityIndicator;
+pub use thinking_display::ThinkingDisplay;
 
 #[cfg(test)]
 mod activity_indicator_tests;

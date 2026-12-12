@@ -128,9 +128,15 @@ impl<'de> Deserialize<'de> for ProviderConfig {
         // and is migrated to `openai`. A `type: llamacpp` config with no model
         // block is the new autodetecting provider. A no-type config is the
         // oldest legacy shape and also migrates to `openai`.
-        let has_model_block = ["models", "active_model", "model", "context_window", "vision"]
-            .iter()
-            .any(|k| obj.get(*k).is_some());
+        let has_model_block = [
+            "models",
+            "active_model",
+            "model",
+            "context_window",
+            "vision",
+        ]
+        .iter()
+        .any(|k| obj.get(*k).is_some());
 
         let provider_is_llamacpp = match obj.get("type").and_then(|v| v.as_str()) {
             Some("llamacpp") => !has_model_block,
@@ -674,7 +680,21 @@ impl Config {
             || raw.get("rtk").is_none()
             || raw.get("loop_detection").is_none()
             || raw.get("mode").is_none()
-            || raw.get("provider").and_then(|p| p.get("models")).is_none()
+            // Review L-31: scope the models check to non-llamacpp providers.
+            // Llamacpp configs intentionally omit `models`; requiring it would
+            // trigger a rewrite on every startup.
+            || {
+                let is_llamacpp = raw
+                    .get("provider")
+                    .and_then(|p| p.get("type"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("llamacpp");
+                !is_llamacpp
+                    && raw
+                        .get("provider")
+                        .and_then(|p| p.get("models"))
+                        .is_none()
+            }
             || raw
                 .get("provider")
                 .and_then(|p| p.get("strip_images_after_view"))
@@ -730,8 +750,25 @@ impl Config {
             fs::create_dir_all(parent).context("Failed to create config dir")?;
         }
         let content = serde_json::to_string_pretty(self).context("Failed to serialize config")?;
-        fs::write(&path, content)
-            .with_context(|| format!("Failed to write config {}", path.display()))?;
+        // Review L-32: atomic write — write to a temp file, sync, then rename
+        // over the target. A crash mid-write leaves the old config intact.
+        let tmp_path = path.with_extension("json.tmp");
+        use std::io::Write;
+        let mut file = fs::File::create(&tmp_path)
+            .with_context(|| format!("Failed to create temp config {}", tmp_path.display()))?;
+        file.write_all(content.as_bytes())
+            .with_context(|| format!("Failed to write temp config {}", tmp_path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("Failed to sync temp config {}", tmp_path.display()))?;
+        if let Err(e) = fs::rename(&tmp_path, &path) {
+            // Best-effort cleanup of the temp file on rename failure.
+            let _ = fs::remove_file(&tmp_path);
+            return Err(anyhow::Error::new(e).context(format!("Failed to rename temp config to {}", path.display())));
+        }
+        // Sync the directory to make the rename durable.
+        if let Some(parent) = path.parent() {
+            let _ = fs::File::open(parent).and_then(|f| f.sync_all());
+        }
         Ok(())
     }
 

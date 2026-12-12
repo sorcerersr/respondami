@@ -26,7 +26,8 @@ pub async fn execute_palette_command<B: Backend>(
     app: &mut App,
     cmd_id: &str,
     terminal: &mut Terminal<B>,
-) -> anyhow::Result<bool> where
+) -> anyhow::Result<bool>
+where
     B::Error: std::error::Error + Send + Sync + 'static,
 {
     match cmd_id {
@@ -88,7 +89,21 @@ pub async fn execute_palette_command<B: Backend>(
             // union); the fetch also refreshes the live model's loaded/vision/ctx.
             let provider = crate::agent::build_provider(&app.config.config)
                 .map_err(|e| anyhow::anyhow!("Failed to build provider: {e}"))?;
-            let discovered = provider.list_models().await.unwrap_or_default();
+            let discovered = match provider.list_models().await {
+                Ok(models) => models,
+                Err(e) => {
+                    // Review L-30: surface the error instead of silently
+                    // replacing it with an empty list.
+                    tracing::warn!("Failed to fetch models from provider: {e}");
+                    app.add_system_message(&format!(
+                        "Failed to fetch models from provider: {e}"
+                    ));
+                    // Skip the "No models available" message — the fetch error
+                    // is already surfaced above.
+                    app.chat.auto_scroll = true;
+                    return Ok(true);
+                }
+            };
 
             let is_llamacpp = matches!(
                 app.config.config.provider.settings,

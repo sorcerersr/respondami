@@ -5,31 +5,29 @@
 //!
 //! Rust guideline compliant 2026-02-21
 
-mod cursor;
-mod renderer;
-mod discovery;
 mod commands;
+mod cursor;
+mod discovery;
+mod renderer;
 pub(crate) mod wrap;
 
 #[doc(inline)]
-pub use cursor::{
-    cursor_line_col, cursor_left, cursor_right,
-    cursor_up, cursor_down, cursor_home, cursor_end,
-    cursor_backspace, cursor_delete,
-    cursor_up_visual, cursor_down_visual, display_width_to_byte_offset,
+pub use commands::{
+    PaletteCommand, fuzzy_match_case_insensitive, fuzzy_match_palette_commands,
+    get_palette_commands,
 };
 #[doc(inline)]
-pub use renderer::{EditorRenderer, FILE_POPUP_PAGE_SIZE};
+pub use cursor::{
+    cursor_backspace, cursor_delete, cursor_down, cursor_down_visual, cursor_end, cursor_home,
+    cursor_left, cursor_line_col, cursor_right, cursor_up, cursor_up_visual,
+    display_width_to_byte_offset,
+};
 #[doc(inline)]
 pub use discovery::{FileDiscovery, FileMatch};
 #[doc(inline)]
-pub use commands::{
-    parse_file_references,
-    PaletteCommand, get_palette_commands, fuzzy_match_palette_commands,
-    fuzzy_match_case_insensitive,
-};
+pub use renderer::{EditorRenderer, FILE_POPUP_PAGE_SIZE};
 #[doc(inline)]
-pub use wrap::{wrap_line, build_visual_lines, cursor_visual_pos};
+pub use wrap::{build_visual_lines, cursor_visual_pos, wrap_line};
 
 #[cfg(test)]
 mod commands_tests;

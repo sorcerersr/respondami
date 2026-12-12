@@ -17,8 +17,6 @@ pub struct TokenRateTracker {
     last_timestamp: Option<Instant>,
     /// Cumulative chars since turn start (for delta calculation).
     cumulative_chars: usize,
-    /// Cumulative estimated tokens at last rate update.
-    last_token_estimate: u32,
     /// Turn token count (corrected by provider usage when available).
     turn_tokens: u32,
     /// Inter-token time accumulated for the current turn.
@@ -29,8 +27,6 @@ pub struct TokenRateTracker {
     first_interval_done: bool,
     /// Whether actively streaming tokens.
     is_streaming: bool,
-    session_tokens: u32,
-    session_seconds: f64,
     /// Actual completion tokens from the last provider Usage event.
     provider_completion_tokens: u32,
     /// Whether we have received provider usage data for the current turn.
@@ -52,27 +48,23 @@ impl TokenRateTracker {
         Self {
             last_timestamp: None,
             cumulative_chars: 0,
-            last_token_estimate: 0,
             turn_tokens: 0,
             turn_stream_seconds: 0.0,
             first_interval_done: false,
             is_streaming: false,
-            session_tokens: 0,
-            session_seconds: 0.0,
             provider_completion_tokens: 0,
             has_provider_usage: false,
             chars_per_token: 4.0,
         }
     }
 
-    /// Restore session totals from saved entries.
+    /// Create a tracker for a restored session.
+    ///
+    /// Session totals are tracked by `SessionStore::total_token_rate()`, not
+    /// here — this simply returns a fresh tracker.
     #[must_use]
-    pub fn restore(session_tokens: u32, session_seconds: f64) -> Self {
-        Self {
-            session_tokens,
-            session_seconds,
-            ..Self::new()
-        }
+    pub fn restore(_session_tokens: u32, _session_seconds: f64) -> Self {
+        Self::new()
     }
 
     /// Called when streaming starts. Resets turn counters.
@@ -90,7 +82,6 @@ impl TokenRateTracker {
     fn start_with_ratio(&mut self, chars_per_token: f64) {
         self.last_timestamp = None;
         self.cumulative_chars = 0;
-        self.last_token_estimate = 0;
         self.turn_tokens = 0;
         self.turn_stream_seconds = 0.0;
         self.first_interval_done = false;
@@ -118,7 +109,8 @@ impl TokenRateTracker {
 
         // Estimate cumulative tokens from total chars using the calibrated
         // ratio (falls back to the 4.0 heuristic when no estimator was set).
-        let token_estimate = ((self.cumulative_chars as f64 / self.chars_per_token).round() as u32).max(1);
+        let token_estimate =
+            ((self.cumulative_chars as f64 / self.chars_per_token).round() as u32).max(1);
 
         if let Some(last) = self.last_timestamp {
             if self.first_interval_done {
@@ -130,9 +122,8 @@ impl TokenRateTracker {
                 self.first_interval_done = true;
             }
         }
-        // Always update timestamp and estimate.
+        // Always update timestamp.
         self.last_timestamp = Some(now);
-        self.last_token_estimate = token_estimate;
         // Keep turn_tokens in sync (will be corrected by provider usage later).
         if token_estimate > self.turn_tokens {
             self.turn_tokens = token_estimate;
@@ -168,16 +159,10 @@ impl TokenRateTracker {
         // Use inter-token streaming time for the session average
         let seconds = self.turn_stream_seconds.max(0.01);
 
-        // Always accumulate session totals — even 0-token turns (tool calls only)
-        // contribute streaming time.
-        self.session_tokens += tokens;
-        self.session_seconds += seconds;
-
         // Reset turn-level counters.
         self.turn_tokens = 0;
         self.turn_stream_seconds = 0.0;
         self.cumulative_chars = 0;
-        self.last_token_estimate = 0;
         self.provider_completion_tokens = 0;
         self.has_provider_usage = false;
 

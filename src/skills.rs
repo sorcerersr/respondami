@@ -182,19 +182,28 @@ pub(crate) struct SkillHookCommand {
 /// returned so callers (e.g. `parse_hooks_field`) can re-parse it without a
 /// second scan of the file content.
 pub(crate) fn parse_frontmatter(content: &str) -> Option<(SkillFrontmatter, String)> {
+    parse_frontmatter_result(content).ok().flatten()
+}
+
+/// Parse the frontmatter block, distinguishing a YAML parse error from a
+/// missing frontmatter block. Returns `Err(yaml_error_string)` when the
+/// frontmatter block exists but cannot be parsed.
+pub(crate) fn parse_frontmatter_result(
+    content: &str,
+) -> Result<Option<(SkillFrontmatter, String)>, String> {
     let trimmed = content.trim_start();
     if !trimmed.starts_with("---") {
-        return None;
+        return Ok(None);
     }
     let after_first = &trimmed[3..];
-    let end = after_first.find("---")?;
+    let end = after_first.find("---").ok_or("unterminated frontmatter block")?;
     let yaml_block = after_first[..end].trim();
     if yaml_block.is_empty() {
-        return Some((SkillFrontmatter::default(), String::new()));
+        return Ok(Some((SkillFrontmatter::default(), String::new())));
     }
     noyalib::from_str(yaml_block)
-        .ok()
-        .map(|fm| (fm, yaml_block.to_string()))
+        .map(|fm| Some((fm, yaml_block.to_string())))
+        .map_err(|e| e.to_string())
 }
 
 /// Read a `SKILL.md` file and return its body (frontmatter stripped).
@@ -287,7 +296,8 @@ pub(crate) fn parse_hooks_field(yaml_block: &str) -> (Vec<SkillHook>, Vec<String
             for entry in &group.hooks {
                 match entry.hook_type.as_deref() {
                     Some("command") => {
-                        let Some(command) = entry.command.clone().filter(|c| !c.trim().is_empty()) else {
+                        let Some(command) = entry.command.clone().filter(|c| !c.trim().is_empty())
+                        else {
                             warnings.push(format!("hook for {event_name}: missing command"));
                             continue;
                         };
@@ -366,14 +376,30 @@ pub(crate) fn validate_name(name: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 /// Parse a single `SKILL.md` file.
-pub(crate) fn parse_skill(file_path: &Path, source: SkillSource) -> Result<(Skill, Vec<SkillDiagnostic>), std::io::Error> {
+pub(crate) fn parse_skill(
+    file_path: &Path,
+    source: SkillSource,
+) -> Result<(Skill, Vec<SkillDiagnostic>), std::io::Error> {
     let content = fs::read_to_string(file_path)?;
     let base_dir = file_path.parent().unwrap_or(file_path).to_path_buf();
 
     let mut diagnostics = Vec::new();
-    let absolute_path = file_path.canonicalize().unwrap_or_else(|_| file_path.to_path_buf());
+    let absolute_path = file_path
+        .canonicalize()
+        .unwrap_or_else(|_| file_path.to_path_buf());
 
-    let frontmatter = parse_frontmatter(&content);
+    let frontmatter = match parse_frontmatter_result(&content) {
+        Ok(fm) => fm,
+        Err(yaml_err) => {
+            // Review L-28: distinguish a YAML parse error from missing frontmatter.
+            diagnostics.push(SkillDiagnostic {
+                level: DiagnosticLevel::Warning,
+                message: format!("malformed frontmatter: {yaml_err}"),
+                path: absolute_path.clone(),
+            });
+            None
+        }
+    };
 
     // Parse the hooks field in a separate pass so a malformed `hooks:` block
     // never discards the rest of the frontmatter. The raw YAML block comes
@@ -391,8 +417,10 @@ pub(crate) fn parse_skill(file_path: &Path, source: SkillSource) -> Result<(Skil
     }
 
     // Determine name: frontmatter > directory name
-    let dir_name = base_dir
-        .file_name().map_or_else(|| "unknown".to_string(), |n| n.to_string_lossy().to_string());
+    let dir_name = base_dir.file_name().map_or_else(
+        || "unknown".to_string(),
+        |n| n.to_string_lossy().to_string(),
+    );
 
     let name = match &frontmatter {
         Some((fm, _)) => fm.name.clone().unwrap_or_else(|| dir_name.clone()),
@@ -416,9 +444,7 @@ pub(crate) fn parse_skill(file_path: &Path, source: SkillSource) -> Result<(Skil
     {
         diagnostics.push(SkillDiagnostic {
             level: DiagnosticLevel::Warning,
-            message: format!(
-                "name \"{fm_name}\" does not match directory name \"{dir_name}\""
-            ),
+            message: format!("name \"{fm_name}\" does not match directory name \"{dir_name}\""),
             path: absolute_path.clone(),
         });
     }
@@ -453,7 +479,10 @@ pub(crate) fn parse_skill(file_path: &Path, source: SkillSource) -> Result<(Skil
     if description.len() > 1024 {
         diagnostics.push(SkillDiagnostic {
             level: DiagnosticLevel::Warning,
-            message: format!("description exceeds 1024 characters ({} chars)", description.len()),
+            message: format!(
+                "description exceeds 1024 characters ({} chars)",
+                description.len()
+            ),
             path: absolute_path.clone(),
         });
     }
@@ -493,7 +522,10 @@ pub(crate) fn parse_skill(file_path: &Path, source: SkillSource) -> Result<(Skil
 ///
 /// Looks at immediate subdirectories of `dir` for a `SKILL.md` file in each.
 /// A flat `SKILL.md` directly in `dir` is not supported.
-pub(crate) fn load_skills_from_dir(dir: &Path, source: SkillSource) -> Vec<(Skill, Vec<SkillDiagnostic>)> {
+pub(crate) fn load_skills_from_dir(
+    dir: &Path,
+    source: SkillSource,
+) -> Vec<(Skill, Vec<SkillDiagnostic>)> {
     let mut results = Vec::new();
 
     let entries = match fs::read_dir(dir) {
@@ -528,8 +560,10 @@ pub(crate) fn load_skills_from_dir(dir: &Path, source: SkillSource) -> Vec<(Skil
                     Err(e) => {
                         results.push((
                             Skill {
-                                name: path
-                                    .file_name().map_or_else(|| "unknown".to_string(), |n| n.to_string_lossy().to_string()),
+                                name: path.file_name().map_or_else(
+                                    || "unknown".to_string(),
+                                    |n| n.to_string_lossy().to_string(),
+                                ),
                                 description: String::new(),
                                 license: None,
                                 metadata: HashMap::new(),
@@ -566,11 +600,16 @@ pub(crate) fn load_skills_from_dir(dir: &Path, source: SkillSource) -> Vec<(Skil
 pub fn embedded_skills() -> Vec<Skill> {
     const RAW: &[(&str, &str)] = &[
         ("refine", include_str!("embedded_skills/refine/SKILL.md")),
-        ("implement", include_str!("embedded_skills/implement/SKILL.md")),
+        (
+            "implement",
+            include_str!("embedded_skills/implement/SKILL.md"),
+        ),
         ("review", include_str!("embedded_skills/review/SKILL.md")),
         ("commit", include_str!("embedded_skills/commit/SKILL.md")),
     ];
-    RAW.iter().map(|(name, content)| parse_embedded_skill(name, content)).collect()
+    RAW.iter()
+        .map(|(name, content)| parse_embedded_skill(name, content))
+        .collect()
 }
 
 /// Parse an embedded skill from a compile-time string.
@@ -685,7 +724,11 @@ pub fn load_skills(config_dir: &Path, cwd: &Path) -> (Vec<Skill>, Vec<SkillDiagn
 /// Resolve a skill name collision by re-applying the source suffix until the
 /// name is free (R-12). The suffix is applied recursively: `foo` →
 /// `foo-project` → `foo-project-project`, and so on.
-fn resolve_collision(name: &str, source: SkillSource, taken: &std::collections::HashSet<String>) -> String {
+fn resolve_collision(
+    name: &str,
+    source: SkillSource,
+    taken: &std::collections::HashSet<String>,
+) -> String {
     if !taken.contains(name) {
         return name.to_string();
     }
@@ -727,7 +770,7 @@ pub fn format_skills_for_prompt(skills: &[Skill]) -> String {
             "\n  <skill>\n    <name>{}</name>\n    <description>{}</description>\n    <location>{}</location>\n  </skill>",
             xml_escape(&skill.name),
             xml_escape(&skill.description),
-            skill.file_path.display(),
+            xml_escape(&skill.file_path.display().to_string()),
         ));
     }
 
@@ -743,5 +786,3 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
 }
-
-

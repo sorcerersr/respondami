@@ -106,7 +106,7 @@ impl ChatMessage {
     }
 
     /// Render this message into the given area using the buffer.
-    /// Messages render in full (no clipping — `ScrollView` handles viewport).
+    /// Renders into `area`, which the caller sizes to `height()`; rows beyond `area.height` are clipped — `height()` must never under-count.
     #[expect(
         clippy::too_many_arguments,
         reason = "render signature unified across all message types"

@@ -1,8 +1,7 @@
-//! Editor commands — fuzzy matching, file references, and command palette.
+//! Editor commands — fuzzy matching and command palette.
 //!
 //! Provides `fuzzy_match_case_insensitive()` for autocomplete and palette filtering,
-//! `parse_file_references()` for @-file injection, and `get_palette_commands()` for
-//! the Ctrl+G command menu.
+//! and `get_palette_commands()` for the Ctrl+G command menu.
 
 /// Simple case-insensitive fuzzy match. Returns `Some(score)` if matched.
 /// An empty needle matches everything with score `0` (no panic).
@@ -30,23 +29,6 @@ pub fn fuzzy_match_case_insensitive(needle: &str, haystack: &str) -> Option<usiz
     (needle_pos == needle_lower.chars().count()).then_some(score)
 }
 
-/// Parse @-file references from the input buffer.
-#[must_use]
-pub fn parse_file_references(input: &str) -> Vec<String> {
-    let mut refs = Vec::new();
-    for part in input.split('@').skip(1) {
-        if part.contains('@') {
-            continue;
-        }
-        let path = part.split_whitespace().next().unwrap_or("");
-        if !path.is_empty() && !path.starts_with('/') {
-            refs.push(path.to_string());
-        }
-    }
-    refs.truncate(8);
-    refs
-}
-
 // ---------------------------------------------------------------------------
 // Command Palette
 // ---------------------------------------------------------------------------
@@ -64,26 +46,81 @@ pub struct PaletteCommand {
 #[must_use]
 pub fn get_palette_commands() -> Vec<PaletteCommand> {
     vec![
-        PaletteCommand { id: "new", name: "new", description: "Start a new session" },
-        PaletteCommand { id: "resume", name: "resume", description: "Load an existing session" },
-        PaletteCommand { id: "quit", name: "quit", description: "Exit the application" },
-        PaletteCommand { id: "compact", name: "compact", description: "Manually compact session context" },
-        PaletteCommand { id: "help", name: "help", description: "Show available commands" },
-        PaletteCommand { id: "model", name: "model", description: "Show current model and context window" },
-        PaletteCommand { id: "clear", name: "clear", description: "Clear chat display" },
-        PaletteCommand { id: "init", name: "init", description: "Generate/update AGENTS.md" },
-        PaletteCommand { id: "toggle_thinking", name: "toggle thinking", description: "Toggle thinking display" },
-        PaletteCommand { id: "toggle_tool_output", name: "toggle tool output", description: "Toggle tool output expand" },
-        PaletteCommand { id: "toggle_hook_mode", name: "toggle hook display", description: "Toggle hook display mode" },
-        PaletteCommand { id: "reload_hooks", name: "reload hooks", description: "Reload hooks from disk" },
-        PaletteCommand { id: "token_stats", name: "token stats", description: "Show project token statistics" },
+        PaletteCommand {
+            id: "new",
+            name: "new",
+            description: "Start a new session",
+        },
+        PaletteCommand {
+            id: "resume",
+            name: "resume",
+            description: "Load an existing session",
+        },
+        PaletteCommand {
+            id: "quit",
+            name: "quit",
+            description: "Exit the application",
+        },
+        PaletteCommand {
+            id: "compact",
+            name: "compact",
+            description: "Manually compact session context",
+        },
+        PaletteCommand {
+            id: "help",
+            name: "help",
+            description: "Show available commands",
+        },
+        PaletteCommand {
+            id: "model",
+            name: "model",
+            description: "Show current model and context window",
+        },
+        PaletteCommand {
+            id: "clear",
+            name: "clear",
+            description: "Clear chat display",
+        },
+        PaletteCommand {
+            id: "init",
+            name: "init",
+            description: "Generate/update AGENTS.md",
+        },
+        PaletteCommand {
+            id: "toggle_thinking",
+            name: "toggle thinking",
+            description: "Toggle thinking display",
+        },
+        PaletteCommand {
+            id: "toggle_tool_output",
+            name: "toggle tool output",
+            description: "Toggle tool output expand",
+        },
+        PaletteCommand {
+            id: "toggle_hook_mode",
+            name: "toggle hook display",
+            description: "Toggle hook display mode",
+        },
+        PaletteCommand {
+            id: "reload_hooks",
+            name: "reload hooks",
+            description: "Reload hooks from disk",
+        },
+        PaletteCommand {
+            id: "token_stats",
+            name: "token stats",
+            description: "Show project token statistics",
+        },
     ]
 }
 
 /// Fuzzy-filter palette commands against a query.
 /// Returns matches sorted by score (highest first).
 #[must_use]
-pub fn fuzzy_match_palette_commands(query: &str, max_results: usize) -> Vec<(usize, PaletteCommand)> {
+pub fn fuzzy_match_palette_commands(
+    query: &str,
+    max_results: usize,
+) -> Vec<(usize, PaletteCommand)> {
     if query.is_empty() {
         return get_palette_commands()
             .into_iter()

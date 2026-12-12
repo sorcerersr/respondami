@@ -51,8 +51,9 @@ pub(crate) fn set_sse_debug_for_test(config: crate::sse_debug::SseDebugConfig) {
 /// midnight, keeping at most `MAX_LOG_FILES` daily files (e.g.
 /// `respondami.log.2026-06-26`).
 ///
-/// Log level is controlled via the `RUST_LOG` environment variable,
-/// with a minimum floor of `info` (cannot be lowered below info).
+/// Log level is controlled via the `RUST_LOG` environment variable.
+/// When unset, the default is `info`. All levels (`debug`, `trace`, `off`)
+/// are honored when the variable is set.
 ///
 /// If the log directory cannot be created, falls back silently — the app
 /// still runs without file logging.

@@ -54,7 +54,8 @@ pub fn draw_frame<B: Backend>(
     app: &mut App,
     terminal: &mut Terminal<B>,
     theme: &Theme,
-) -> anyhow::Result<()> where
+) -> anyhow::Result<()>
+where
     B::Error: std::error::Error + Send + Sync + 'static,
 {
     terminal.draw(|frame| {
@@ -140,7 +141,9 @@ pub async fn handle_compaction_result(
                     // resume restores them exactly even if the tail is later
                     // cut (the snapshot sits at the file's tail and survives
                     // the next compaction's rewrite).
-                    app.session.session_store.append_usage_snapshot(crate::agent_events::usage_snapshot(&app.session));
+                    app.session
+                        .session_store
+                        .append_usage_snapshot(crate::agent_events::usage_snapshot(&app.session));
                     // Fire the PostCompact hooks (side-effect-only). The trigger
                     // is carried on the App by the compaction launcher. A blocked
                     // PostCompact (exit 2) cannot undo the compaction, so it is
@@ -181,9 +184,12 @@ pub async fn handle_compaction_result(
                             .iter()
                             .filter_map(|e| {
                                 if let crate::session::SessionEntry::Message {
-                                    message: crate::session::AgentMessage::Tool {
-                                        tool_call_id, images, ..
-                                    },
+                                    message:
+                                        crate::session::AgentMessage::Tool {
+                                            tool_call_id,
+                                            images,
+                                            ..
+                                        },
                                     ..
                                 } = e
                                     && !images.is_empty()
@@ -205,7 +211,7 @@ pub async fn handle_compaction_result(
                     // rewrite immediately (avoids the 0% flicker and the
                     // stuck pre-compaction value — `accumulate_token_usage`
                     // never decreases). The next real Usage event corrects it
-                    // via the max+delta pattern.
+                    // via the max() pattern.
                     app.session.current_request_usage = crate::session::RequestTokenUsage {
                         input_tokens: ta,
                         output_tokens: 0,
@@ -300,7 +306,8 @@ pub enum CompactionPollResult {
 pub async fn poll_compaction_task<B: Backend>(
     app: &mut App,
     terminal: &mut Terminal<B>,
-) -> CompactionPollResult where
+) -> CompactionPollResult
+where
     B::Error: std::error::Error + Send + Sync + 'static,
 {
     if !app
@@ -335,7 +342,7 @@ pub async fn poll_compaction_task<B: Backend>(
     CompactionPollResult::Idle
 }
 
-/// Transition the app to idle state and reset the compaction task.
+/// Transition the app to idle state.
 ///
 /// Common cleanup when compaction finishes with an error (or is cancelled).
 pub fn transition_to_idle(app: &mut App) {
