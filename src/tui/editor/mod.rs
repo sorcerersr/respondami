@@ -36,4 +36,6 @@ mod cursor_tests;
 #[cfg(test)]
 mod discovery_tests;
 #[cfg(test)]
+mod renderer_tests;
+#[cfg(test)]
 mod wrap_tests;

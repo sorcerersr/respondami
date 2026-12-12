@@ -57,24 +57,24 @@ impl EditorRenderer {
         // Build visual lines from input (accounts for soft-wrapping)
         let visual_lines = build_visual_lines(input, wrap_width);
         let total_visual = visual_lines.len().max(1); // At least 1 visual line (empty input)
-        let visible_text = total_visual.clamp(1, text_height);
 
         // Compute cursor's visual position
         let (cursor_vis_line, cursor_vis_col) = cursor_visual_pos(input, cursor_pos, wrap_width);
 
-        // Compute visible window: center on cursor visual line, clamped to bounds
-        let start_line = if total_visual > visible_text {
-            let half = visible_text / 2;
-            let mut start = cursor_vis_line.saturating_sub(half);
-            // Clamp so cursor is always visible
-            if start + visible_text > total_visual {
-                start = total_visual - visible_text;
-            }
-            start
-        } else {
-            0
-        };
-        let end_line = (start_line + visible_text).min(total_visual);
+        // Bottom-anchored visible window: show the tail of the input when it
+        // exceeds the area height, everything from row 0 when it fits. The
+        // window never exceeds the AREA height, so typed text can never
+        // scroll out of view while typing (the cursor sits at end-of-input,
+        // which is always inside the tail window).
+        // When the cursor navigates above the tail window (Home/Up in long
+        // input), the window follows it up so the cursor never renders
+        // off-screen.
+        let visible_rows = text_height.min(total_visual);
+        let mut start_line = total_visual.saturating_sub(visible_rows);
+        if cursor_vis_line < start_line {
+            start_line = cursor_vis_line;
+        }
+        let end_line = start_line + visible_rows;
 
         let mut rendered_lines = Vec::new();
 
@@ -88,6 +88,11 @@ impl EditorRenderer {
             .add_modifier(ratatui::style::Modifier::BOLD);
 
         // Text lines with cursor bar
+        let text_style = if input.is_empty() {
+            placeholder_style
+        } else {
+            normal_style
+        };
         for (i, &(line_idx, seg_start, seg_end)) in visual_lines
             .iter()
             .enumerate()
@@ -112,46 +117,34 @@ impl EditorRenderer {
 
                 let mut spans = Vec::new();
                 if rest.is_empty() {
-                    // Cursor at end of segment — block on a space in the next cell.
-                    // (Exactly-full segments carry an empty continuation segment
-                    // from wrap_line(), so this path stays within the area for
-                    // all normal characters; a zero-width tail is handled by
-                    // cursor_visual_pos's continuation preference.)
+                    // Cursor at end of segment — render the text before it,
+                    // then the block on a space in the next cell.
+                    // (Exactly-full segments carry an empty continuation
+                    // segment from wrap_line(), so this path stays within the
+                    // area for all normal characters; a zero-width tail is
+                    // handled by cursor_visual_pos's continuation preference.)
+                    if !before.is_empty() {
+                        spans.push(Span::styled(before, text_style));
+                    }
                     spans.push(Span::styled(" ".to_string(), block_style));
                 } else {
                     if !before.is_empty() {
-                        spans.push(Span::styled(
-                            before,
-                            if input.is_empty() {
-                                placeholder_style
-                            } else {
-                                normal_style
-                            },
-                        ));
+                        spans.push(Span::styled(before, text_style));
                     }
                     // Block cursor: highlight the character under the cursor
                     let ch = rest.chars().next().unwrap();
                     spans.push(Span::styled(ch.to_string(), block_style));
                     let ch_byte_len = ch.len_utf8();
                     if ch_byte_len < rest.len() {
-                        spans.push(Span::styled(
-                            rest[ch_byte_len..].to_string(),
-                            if input.is_empty() {
-                                placeholder_style
-                            } else {
-                                normal_style
-                            },
-                        ));
+                        spans.push(Span::styled(rest[ch_byte_len..].to_string(), text_style));
                     }
                 }
                 rendered_lines.push(Line::from(spans));
             } else {
-                let style = if input.is_empty() {
-                    placeholder_style
-                } else {
-                    normal_style
-                };
-                rendered_lines.push(Line::from(Span::styled(display_text.to_string(), style)));
+                rendered_lines.push(Line::from(Span::styled(
+                    display_text.to_string(),
+                    text_style,
+                )));
             }
         }
 
