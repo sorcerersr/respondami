@@ -6,6 +6,10 @@
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+// Reuse the cursor module's line/col arithmetic (review L-40) — the two
+// copies must agree or wrap and cursor logic silently desync.
+use super::cursor::cursor_line_col;
+
 /// Wrap a single logical line into visual segments that fit `max_width` display columns.
 ///
 /// Returns a `Vec` of `(byte_start, byte_end)` ranges within the original line string.
@@ -123,21 +127,4 @@ pub(crate) fn last_char_boundary(text: &str, pos: usize) -> usize {
         .take_while(|&(idx, ch)| idx + ch.len_utf8() <= pos)
         .last()
         .map_or(0, |(idx, ch)| idx + ch.len_utf8())
-}
-
-/// Convert a byte-offset cursor position to (`line_index`, `column_byte_offset`).
-/// Lines are split on '\n'. The column is the byte offset within that line.
-/// If cursor is on a '\n' byte, it renders at the end of the current line.
-fn cursor_line_col(input: &str, pos: usize) -> (usize, usize) {
-    let clamped = pos.min(input.len());
-    let mut line_start = 0;
-    let mut line = 0;
-    for (nl_idx, _) in input.match_indices('\n') {
-        if clamped <= nl_idx {
-            return (line, clamped - line_start);
-        }
-        line_start = nl_idx + 1;
-        line += 1;
-    }
-    (line, clamped - line_start)
 }

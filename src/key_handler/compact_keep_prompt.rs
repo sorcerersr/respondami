@@ -7,13 +7,14 @@
 
 use async_trait::async_trait;
 use crossterm::event::{KeyCode, KeyEvent};
-use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 
 use crate::commands::execute_compact;
 use crate::tui::{App, AppState};
 
 use super::KeyHandler;
+use super::plain_char;
 
 /// Handler for the keep-N compaction prompt state.
 #[derive(Debug)]
@@ -42,7 +43,7 @@ impl KeyHandler for CompactKeepPromptHandler {
                     app.chat.auto_scroll = true;
                 }
             }
-            KeyCode::Char(c) if c.is_ascii_digit() => {
+            KeyCode::Char(c) if c.is_ascii_digit() && plain_char(key) == Some(c) => {
                 app.modal.compact_keep_input.push(c);
             }
             _ => {}

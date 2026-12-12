@@ -7,21 +7,21 @@
 
 use super::app::App;
 use super::height_cache::CacheKey;
-use crate::agent::token_estimation::TokenEstimator;
-use ratatui_md::HeightAware;
 use super::hook_display::HookDisplay;
-use super::thinking_display::ThinkingDisplay;
 use super::theme::Theme;
-use welcome_screen::WelcomeScreen;
-use tool_call::ANIMATION_DURATION;
-use std::time::Instant;
+use super::thinking_display::ThinkingDisplay;
+use crate::agent::token_estimation::TokenEstimator;
+use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Text;
 use ratatui::widgets::{Block, Paragraph, Widget};
-use ratatui::Frame;
-use tachyonfx::{EffectTimer, fx, Interpolation};
+use ratatui_md::HeightAware;
+use std::time::Instant;
+use tachyonfx::{EffectTimer, Interpolation, fx};
+use tool_call::ANIMATION_DURATION;
+use welcome_screen::WelcomeScreen;
 
 // Submodules
 mod assistant_message;
@@ -84,7 +84,15 @@ impl ChatMessage {
     /// Compute height. `display` controls `ThinkingMessage` height, `hook_display` controls `HookMessage` height.
     /// `est` is the calibrated estimator the render path uses (`ThinkingMessage` header parity).
     #[must_use]
-    pub fn height(&self, width: usize, display: ThinkingDisplay, max_lines: usize, hook_display: HookDisplay, theme: &Theme, est: &TokenEstimator) -> usize {
+    pub fn height(
+        &self,
+        width: usize,
+        display: ThinkingDisplay,
+        max_lines: usize,
+        hook_display: HookDisplay,
+        theme: &Theme,
+        est: &TokenEstimator,
+    ) -> usize {
         match self {
             ChatMessage::User(msg) => msg.height(width, theme),
             ChatMessage::Assistant(msg) => msg.height(width, theme),
@@ -99,13 +107,28 @@ impl ChatMessage {
 
     /// Render this message into the given area using the buffer.
     /// Messages render in full (no clipping — `ScrollView` handles viewport).
-    #[expect(clippy::too_many_arguments, reason = "render signature unified across all message types")]
-    pub fn render_into(&self, area: Rect, display: ThinkingDisplay, max_lines: usize, hook_display: HookDisplay, buf: &mut ratatui::buffer::Buffer, theme: &Theme, rtk_active: bool, est: &TokenEstimator) {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "render signature unified across all message types"
+    )]
+    pub fn render_into(
+        &self,
+        area: Rect,
+        display: ThinkingDisplay,
+        max_lines: usize,
+        hook_display: HookDisplay,
+        buf: &mut ratatui::buffer::Buffer,
+        theme: &Theme,
+        rtk_active: bool,
+        est: &TokenEstimator,
+    ) {
         match self {
             ChatMessage::User(msg) => msg.render_into(area, buf, theme),
             ChatMessage::Assistant(msg) => msg.render_into(area, buf, theme),
             ChatMessage::ToolCall(msg) => msg.render_into(area, buf, theme, rtk_active, est),
-            ChatMessage::Thinking(msg) => msg.render_into(area, display, max_lines, buf, theme, est),
+            ChatMessage::Thinking(msg) => {
+                msg.render_into(area, display, max_lines, buf, theme, est);
+            }
             ChatMessage::Compaction(msg) => msg.render_into(area, buf, theme),
             ChatMessage::System(msg) => msg.render_into(area, buf, theme),
             ChatMessage::Hook(msg) => msg.render_into(area, hook_display, buf, theme),
@@ -239,7 +262,16 @@ impl ChatRenderer {
                 Block::new()
                     .style(Style::default().bg(theme.bg))
                     .render(temp_area, &mut buf);
-                message.render_into(temp_area, display, max_lines, hook_display, &mut buf, theme, rtk_active, &est);
+                message.render_into(
+                    temp_area,
+                    display,
+                    max_lines,
+                    hook_display,
+                    &mut buf,
+                    theme,
+                    rtk_active,
+                    &est,
+                );
 
                 // Copy visible rows to frame
                 let target_y = (msg_visible_start - scroll_offset) as u16;
@@ -264,8 +296,19 @@ impl ChatRenderer {
 
     /// Build total height for scroll calculations.
     #[must_use]
-    pub fn total_height(messages: &[ChatMessage], width: usize, display: ThinkingDisplay, max_lines: usize, hook_display: HookDisplay, theme: &Theme, est: &TokenEstimator) -> usize {
-        let msg_heights: usize = messages.iter().map(|m| m.height(width, display, max_lines, hook_display, theme, est)).sum();
+    pub fn total_height(
+        messages: &[ChatMessage],
+        width: usize,
+        display: ThinkingDisplay,
+        max_lines: usize,
+        hook_display: HookDisplay,
+        theme: &Theme,
+        est: &TokenEstimator,
+    ) -> usize {
+        let msg_heights: usize = messages
+            .iter()
+            .map(|m| m.height(width, display, max_lines, hook_display, theme, est))
+            .sum();
         let separator_height = messages.len().saturating_sub(1) * SEPARATOR_HEIGHT;
         msg_heights + separator_height
     }
@@ -307,7 +350,12 @@ impl ChatRenderer {
 
             // Add stretch effect once for Pending tool calls entering animation window
             if let ChatMessage::ToolCall(ToolCallMessage {
-                variant: ToolCallVariant::Pending { animation_start, effect_added, .. },
+                variant:
+                    ToolCallVariant::Pending {
+                        animation_start,
+                        effect_added,
+                        ..
+                    },
             }) = message
                 && !*effect_added
                 && animation_start

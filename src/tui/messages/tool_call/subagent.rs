@@ -21,7 +21,7 @@ use unicode_width::UnicodeWidthStr;
 
 use ratatui_widgets::FilledHeaderBar;
 
-use super::{TruncCut, tail_truncate, truncate_to, trunc_cut_for};
+use super::{TruncCut, tail_truncate, trunc_cut_for, truncate_to};
 use crate::agent::token_estimation::TokenEstimator;
 use crate::tui::theme::Theme;
 
@@ -173,7 +173,12 @@ pub enum TranscriptEntry {
 /// - `write` → `Successfully wrote 412 bytes to …` becomes `412 bytes`
 /// - `edit` → `Successfully replaced 2 block(s) in …` becomes `2 edits`
 #[must_use]
-pub(crate) fn outcome_token(tool_name: &str, result: &str, has_error: bool, cancelled: bool) -> String {
+pub(crate) fn outcome_token(
+    tool_name: &str,
+    result: &str,
+    has_error: bool,
+    cancelled: bool,
+) -> String {
     if cancelled {
         return "cancelled".to_string();
     }
@@ -214,7 +219,10 @@ fn read_lines_token(result: &str) -> Option<String> {
 /// `Successfully wrote N bytes to …` → `N bytes`.
 fn write_bytes_token(result: &str) -> Option<String> {
     let first = result.lines().next()?;
-    let bytes = first.strip_prefix("Successfully wrote ")?.split_whitespace().next()?;
+    let bytes = first
+        .strip_prefix("Successfully wrote ")?
+        .split_whitespace()
+        .next()?;
     Some(format!("{bytes} bytes"))
 }
 
@@ -312,21 +320,27 @@ impl SubagentToolCall {
     /// through that instead would also let a stray empty `Reasoning` delta open a
     /// row of its own, rendering a phantom "0 tokens" row.
     pub fn start_reasoning_block(&mut self) {
-        self.transcript.push(TranscriptEntry::Reasoning { text: String::new() });
+        self.transcript.push(TranscriptEntry::Reasoning {
+            text: String::new(),
+        });
     }
 
     /// Append a reasoning chunk, merging into the trailing reasoning row.
     pub fn push_reasoning(&mut self, chunk: &str) {
         match self.transcript.last_mut() {
             Some(TranscriptEntry::Reasoning { text }) => text.push_str(chunk),
-            _ => self.transcript.push(TranscriptEntry::Reasoning { text: chunk.to_string() }),
+            _ => self.transcript.push(TranscriptEntry::Reasoning {
+                text: chunk.to_string(),
+            }),
         }
     }
 
     /// Push a nested tool-call row from the call's streaming args.
     pub fn push_tool(&mut self, id: &str, name: &str, args: &serde_json::Value) {
         self.transcript
-            .push(TranscriptEntry::Tool(NestedToolCall::from_args(id, name, args)));
+            .push(TranscriptEntry::Tool(NestedToolCall::from_args(
+                id, name, args,
+            )));
     }
 
     /// Record a finished tool call: clear `pending` and set its outcome token.
@@ -345,15 +359,15 @@ impl SubagentToolCall {
         has_error: bool,
         cancelled: bool,
     ) {
-        let pending = |e: &TranscriptEntry| {
-            matches!(e, TranscriptEntry::Tool(c) if c.pending)
-        };
+        let pending = |e: &TranscriptEntry| matches!(e, TranscriptEntry::Tool(c) if c.pending);
         let by_id = (!tool_call_id.is_empty()).then(|| {
             self.transcript.iter().rposition(|e| {
                 pending(e) && matches!(e, TranscriptEntry::Tool(c) if c.id == tool_call_id)
             })
         });
-        let Some(idx) = by_id.flatten().or_else(|| self.transcript.iter().rposition(pending))
+        let Some(idx) = by_id
+            .flatten()
+            .or_else(|| self.transcript.iter().rposition(pending))
         else {
             return;
         };
@@ -415,7 +429,12 @@ impl SubagentToolCall {
     /// to `width - 2` (the border padding) so nothing wraps and the card keeps
     /// its fixed geometry.
     #[must_use]
-    pub fn content_lines(&self, theme: &Theme, est: &TokenEstimator, width: usize) -> Vec<Line<'static>> {
+    pub fn content_lines(
+        &self,
+        theme: &Theme,
+        est: &TokenEstimator,
+        width: usize,
+    ) -> Vec<Line<'static>> {
         let body_width = width.saturating_sub(2);
 
         let mut lines: Vec<Line<'static>> = self
@@ -444,7 +463,9 @@ impl SubagentToolCall {
                         theme.tool_content_style(),
                     )));
                 }
-                TranscriptEntry::Reasoning { text } => lines.push(reasoning_row(text, theme, est, body_width)),
+                TranscriptEntry::Reasoning { text } => {
+                    lines.push(reasoning_row(text, theme, est, body_width));
+                }
             }
         }
 
@@ -594,13 +615,21 @@ fn tool_row(call: &NestedToolCall, theme: &Theme, body_width: usize) -> Line<'st
 }
 
 /// Build one reasoning row: the token count, no reasoning text.
-fn reasoning_row(text: &str, theme: &Theme, est: &TokenEstimator, body_width: usize) -> Line<'static> {
+fn reasoning_row(
+    text: &str,
+    theme: &Theme,
+    est: &TokenEstimator,
+    body_width: usize,
+) -> Line<'static> {
     let head = "▸ thinking";
     let count = format!("{} tokens", format_tokens(est.estimate_tokens(text)));
     // Same clamp as `tool_row`: on a body narrower than the row, the count is
     // dropped so the row cannot wrap.
     let body = if head.width() + OUTCOME_GAP + count.width() <= body_width {
-        format!("{head}{}{count}", " ".repeat(body_width - head.width() - count.width()))
+        format!(
+            "{head}{}{count}",
+            " ".repeat(body_width - head.width() - count.width())
+        )
     } else {
         truncate_to(head, body_width, TruncCut::Tail)
     };

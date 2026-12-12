@@ -7,20 +7,22 @@
 
 use async_trait::async_trait;
 use crossterm::event::KeyEvent;
-use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 
 use crate::tui::{App, AppState};
 
-use super::layers::{NavigationLayer, StateTransitionLayer, TransitionAction};
 use super::KeyHandler;
+use super::layers::{NavigationLayer, StateTransitionLayer, TransitionAction};
 
 /// Load the selected session and rebuild the chat display.
 async fn do_load_session(app: &mut App) -> anyhow::Result<()> {
-    let selected = &app.modal.session_select_matches[app.modal.session_select_index];
+    let selected = app.modal.session_select_matches[app.modal.session_select_index].clone();
     // Clear the display BEFORE the load so a rejected load (version gate,
     // missing header) never leaves a stale transcript over an empty store.
-    app.chat.chat_messages.clear();
+    // `clear_chat` also resets the scroll state (review M-21) — the same
+    // reset the successful-load path needs, so both share one code path.
+    app.clear_chat();
     if let Err(e) = app.session.session_store.load_session(&selected.path) {
         // Rejected load: reset every piece of per-session state so nothing
         // from the previous session lingers over the empty transcript
@@ -64,7 +66,9 @@ async fn do_load_session(app: &mut App) -> anyhow::Result<()> {
             estimated: false,
         };
         // Restore current context usage from the last real request in the session
-        let (current_input, current_output) = app.session.session_store
+        let (current_input, current_output) = app
+            .session
+            .session_store
             .last_request_usage()
             .unwrap_or((0, 0));
         app.session.current_request_usage = crate::session::RequestTokenUsage {
@@ -103,7 +107,6 @@ async fn do_load_session(app: &mut App) -> anyhow::Result<()> {
     // icon reflects the server's current state. Best-effort; silent on failure.
     app.spawn_model_fetch(true);
     app.modal.state = AppState::Idle;
-    app.chat.auto_scroll = true;
     Ok(())
 }
 
@@ -161,15 +164,18 @@ impl KeyHandler for SessionSelectHandler {
                 TransitionAction::None
             }))
             .with_esc(Box::new(|app| {
+                // Match `model_select`'s policy exactly (review L-39):
+                // cancelling changes nothing — no system message (one would
+                // clobber the welcome screen) and no scroll-state mutation.
                 app.modal.state = AppState::Idle;
-                app.add_system_message("Session selection cancelled.");
-                app.chat.auto_scroll = true;
             }));
 
         if let Some(action) = transitions.handle(app, key) {
             match action {
                 TransitionAction::Send => unreachable!("SessionSelect never sends"),
-                TransitionAction::RunTurnWithInput(_) => unreachable!("SessionSelect never runs turn with input"),
+                TransitionAction::RunTurnWithInput(_) => {
+                    unreachable!("SessionSelect never runs turn with input")
+                }
                 TransitionAction::None => return Ok(false),
             }
         }

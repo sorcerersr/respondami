@@ -506,10 +506,13 @@ impl LayoutRenderer {
         scroll_offset: usize,
         theme: &Theme,
     ) {
-        use super::editor::FILE_POPUP_PAGE_SIZE;
+        // Single source of truth for the skill popup page size (review
+        // M-1/pass-17): the key handler clamps skill scroll with the same
+        // constant, so the two can never desync.
+        use super::autocomplete::SKILL_POPUP_PAGE_SIZE;
 
         // Popup dimensions
-        let visible_count = matches.len().min(FILE_POPUP_PAGE_SIZE);
+        let visible_count = matches.len().min(SKILL_POPUP_PAGE_SIZE);
         let popup_height = (visible_count + 2) as u16; // +2 for borders
 
         // Width: 75% of chat area, clamped between 40 and 120
@@ -542,7 +545,7 @@ impl LayoutRenderer {
             .items(matches.to_vec())
             .selected(selected)
             .scroll_offset(scroll_offset)
-            .max_height(FILE_POPUP_PAGE_SIZE)
+            .max_height(SKILL_POPUP_PAGE_SIZE)
             .centered(true)
             .border_style(theme.panel_border_style())
             .title_style(theme.panel_title_style())
@@ -762,7 +765,10 @@ impl LayoutRenderer {
                 theme.panel_content_style(),
             )),
             Line::from(""),
-            Line::from(Span::styled("  With prompt caching:", Style::default().fg(theme.accent).bg(theme.bg_light))),
+            Line::from(Span::styled(
+                "  With prompt caching:",
+                Style::default().fg(theme.accent).bg(theme.bg_light),
+            )),
             Line::from(Span::styled(
                 format!("  Input:           {}", m(stats.effective_input_tokens)),
                 theme.panel_content_style(),
@@ -788,7 +794,10 @@ impl LayoutRenderer {
                 theme.panel_content_style(),
             )),
             Line::from(""),
-            Line::from(Span::styled("  Raw (no caching):", Style::default().fg(theme.accent).bg(theme.bg_light))),
+            Line::from(Span::styled(
+                "  Raw (no caching):",
+                Style::default().fg(theme.accent).bg(theme.bg_light),
+            )),
             Line::from(Span::styled(
                 format!("  Input:           {}", m(stats.total_input_tokens)),
                 Style::default().fg(theme.text_dim).bg(theme.bg_light),
@@ -975,7 +984,12 @@ impl LayoutRenderer {
     /// `…` if the clamped popup width can't fit it. `Loaded` shows `●`/`○`/`?`
     /// for llamacpp and `-` for openai; `Vision` shows `◉` when supported, `-`
     /// otherwise.
-    pub(crate) fn render_model_select_popup(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    pub(crate) fn render_model_select_popup(
+        frame: &mut Frame,
+        area: Rect,
+        app: &mut App,
+        theme: &Theme,
+    ) {
         use super::editor::FILE_POPUP_PAGE_SIZE;
         use ratatui::style::Modifier;
         use ratatui::text::Text;
@@ -1075,9 +1089,18 @@ impl LayoutRenderer {
         ]);
 
         let mut lines: Vec<Line> = vec![header];
-        for (i, model) in models.iter().enumerate().skip(offset).take(visible_end - offset) {
+        for (i, model) in models
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(visible_end - offset)
+        {
             let is_selected = i == selected;
-            let bg = if is_selected { theme.accent } else { theme.bg_light };
+            let bg = if is_selected {
+                theme.accent
+            } else {
+                theme.bg_light
+            };
 
             // Loaded cell: `●`/`○`/`?` (llamacpp) or `-` (openai).
             let (loaded_icon, loaded_color) = if is_llamacpp {
@@ -1222,7 +1245,10 @@ impl LayoutRenderer {
     ///
     /// Horizontally centered, anchored above the input row, grows upward.
     /// Contains: input row (with "> " prefix), accent divider, filtered command list.
-    const PALETTE_MAX_VISIBLE: usize = 15;
+    ///
+    /// Single source of truth for the palette page size (review L-38): the
+    /// key handler's scroll window imports this constant.
+    pub(crate) const PALETTE_MAX_VISIBLE: usize = 15;
 
     fn render_command_palette(
         frame: &mut Frame,

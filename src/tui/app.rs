@@ -270,9 +270,7 @@ impl App {
             model_fetch: None,
             loop_recovery_count: 0,
             loop_free_tool_calls: 0,
-            text_loop_detector: crate::agent::TextLoopDetector::new(
-                text_window, text_threshold,
-            ),
+            text_loop_detector: crate::agent::TextLoopDetector::new(text_window, text_threshold),
             subagent: super::subagent_state::SubagentState::new(),
             subagent_loop_recoveries: std::collections::HashMap::new(),
         }
@@ -372,7 +370,9 @@ impl App {
             }
         }
         // The last message is the one that changed (append or new) — mark it stale.
-        self.chat.heights.invalidate(self.chat.chat_messages.len().saturating_sub(1));
+        self.chat
+            .heights
+            .invalidate(self.chat.chat_messages.len().saturating_sub(1));
     }
 
     /// Add a user message to chat.
@@ -426,15 +426,12 @@ impl App {
     /// Finds the most recent Pending variant and appends text to its output field.
     pub fn append_tool_output(&mut self, text: &str) {
         // Find the last Pending message (tool calls execute sequentially)
-        if let Some(idx) = self
-            .chat
-            .chat_messages
-            .iter()
-            .rposition(|m| matches!(
+        if let Some(idx) = self.chat.chat_messages.iter().rposition(|m| {
+            matches!(
                 m,
                 ChatMessage::ToolCall(t) if matches!(t.variant, ToolCallVariant::Pending { .. })
-            ))
-        {
+            )
+        }) {
             if let ChatMessage::ToolCall(tool_msg) = &mut self.chat.chat_messages[idx]
                 && let ToolCallVariant::Pending { output, .. } = &mut tool_msg.variant
             {
@@ -515,7 +512,9 @@ impl App {
     ///
     /// Returns `None` when no subagent is active or its card was removed
     /// (e.g. `clear_chat`).
-    pub fn subagent_card_mut(&mut self) -> Option<&mut super::messages::tool_call::SubagentToolCall> {
+    pub fn subagent_card_mut(
+        &mut self,
+    ) -> Option<&mut super::messages::tool_call::SubagentToolCall> {
         let idx = self.subagent.active.as_ref()?.card_index;
         match self.chat.chat_messages.get_mut(idx) {
             Some(ChatMessage::ToolCall(msg)) => match &mut msg.variant {
@@ -653,6 +652,14 @@ impl App {
     pub fn clear_chat(&mut self) {
         self.chat.chat_messages.clear();
         self.chat.heights.invalidate_all();
+        // Reset all scroll state (review M-21): a stale `pinned_scroll`
+        // silently disables auto-scroll re-arming for the rest of the
+        // session, and a stale offset freezes the viewport while the new
+        // conversation streams below it.
+        self.chat.scroll_offset = 0;
+        self.chat.auto_scroll = true;
+        self.chat.pinned_scroll = false;
+        self.chat.last_total_height = 0;
     }
 
     /// Discover entries for @-autocomplete.
@@ -866,15 +873,14 @@ impl App {
         ) {
             return;
         }
-        let provider = match crate::provider::Provider::from_settings(
-            &self.config.config.provider.settings,
-        ) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!("model fetch: provider not configured: {e}");
-                return;
-            }
-        };
+        let provider =
+            match crate::provider::Provider::from_settings(&self.config.config.provider.settings) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!("model fetch: provider not configured: {e}");
+                    return;
+                }
+            };
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.model_fetch = Some((rx, keep_current));
         tokio::spawn(async move {
@@ -903,7 +909,10 @@ impl App {
     /// as active. `keep_current` = `true` (refresh): keep the current
     /// `model_name` and re-resolve its attributes. An empty list keeps the
     /// last known state (graceful degradation).
-    #[allow(clippy::too_many_lines, reason = "two distinct branches (startup vs refresh) each set four fields; splitting would obscure the symmetry")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "two distinct branches (startup vs refresh) each set four fields; splitting would obscure the symmetry"
+    )]
     pub fn apply_fetched_models(
         &mut self,
         models: Vec<crate::provider::DiscoveredModel>,
