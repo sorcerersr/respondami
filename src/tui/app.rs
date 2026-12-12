@@ -847,6 +847,11 @@ impl App {
                 self.config.context_window = model.context_window;
                 self.config.vision = model.vision;
             }
+            // Review M-22: persist the selection so it survives restarts
+            // (warn-on-failure, matching toggle_mode).
+            if let Err(e) = self.save_config() {
+                tracing::warn!("Failed to persist model switch: {e}");
+            }
         }
         self.modal.state = super::mode::AppState::Idle;
         self.add_system_message(&format!("Model switched to: {model_name}"));

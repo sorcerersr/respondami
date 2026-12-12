@@ -15,7 +15,10 @@ use crate::tui::theme::Theme;
 
 #[test]
 fn range_meta_both_offset_and_limit() {
-    assert_eq!(read_range_meta(Some(100), Some(50)).as_deref(), Some(" :100-149"));
+    assert_eq!(
+        read_range_meta(Some(100), Some(50)).as_deref(),
+        Some(" :100-149")
+    );
 }
 
 #[test]
@@ -40,7 +43,10 @@ fn range_meta_single_line_range() {
 
 #[test]
 fn range_meta_zero_limit_counts_as_absent() {
-    assert_eq!(read_range_meta(Some(100), Some(0)).as_deref(), Some(" :100+"));
+    assert_eq!(
+        read_range_meta(Some(100), Some(0)).as_deref(),
+        Some(" :100+")
+    );
     assert_eq!(read_range_meta(None, Some(0)), None);
 }
 
@@ -99,7 +105,13 @@ fn from_args_error_without_range() {
 #[test]
 fn from_args_success_parses_range() {
     let args = serde_json::json!({ "path": "src/main.rs", "offset": 10, "limit": 5 });
-    let read = ReadToolCall::from_args("Showing lines 10-14 of 100:\nfn main() {}", false, false, Some(&args), false);
+    let read = ReadToolCall::from_args(
+        "Showing lines 10-14 of 100:\nfn main() {}",
+        false,
+        false,
+        Some(&args),
+        false,
+    );
     assert!(!read.has_error);
     assert_eq!(read.offset, Some(10));
     assert_eq!(read.limit, Some(5));
@@ -132,21 +144,46 @@ fn rendered_header_truncates_path_and_keeps_range() {
         "offset": 100,
         "limit": 50,
     });
-    let read = ReadToolCall::from_args("Showing lines 100-149 of 400:\nx", false, false, Some(&args), false);
-    let msg = ToolCallMessage { variant: ToolCallVariant::Read(read) };
+    let read = ReadToolCall::from_args(
+        "Showing lines 100-149 of 400:\nx",
+        false,
+        false,
+        Some(&args),
+        false,
+    );
+    let msg = ToolCallMessage {
+        variant: ToolCallVariant::Read(read),
+    };
 
     let header = header_row(&msg, 40);
-    assert!(header.contains('…'), "path must be head-truncated: {header:?}");
-    assert!(header.contains("subagent.rs"), "filename must survive: {header:?}");
-    assert!(header.contains(":100-149"), "range must survive: {header:?}");
+    assert!(
+        header.contains('…'),
+        "path must be head-truncated: {header:?}"
+    );
+    assert!(
+        header.contains("subagent.rs"),
+        "filename must survive: {header:?}"
+    );
+    assert!(
+        header.contains(":100-149"),
+        "range must survive: {header:?}"
+    );
 }
 
 /// AC-2: a header that fits keeps the path verbatim.
 #[test]
 fn rendered_header_keeps_a_path_that_fits() {
     let args = serde_json::json!({ "path": "src/main.rs", "offset": 100, "limit": 50 });
-    let read = ReadToolCall::from_args("Showing lines 100-149 of 400:\nx", false, false, Some(&args), false);
-    let msg = ToolCallMessage { variant: ToolCallVariant::Read(read) };
+    let read = ReadToolCall::from_args(
+        "Showing lines 100-149 of 400:\nx",
+        false,
+        false,
+        Some(&args),
+        false,
+    );
+    let msg = ToolCallMessage {
+        variant: ToolCallVariant::Read(read),
+    };
 
     let header = header_row(&msg, 60);
     assert!(header.contains("read: src/main.rs :100-149"), "{header:?}");
@@ -193,12 +230,26 @@ fn observed_range_absent_for_other_first_lines() {
 #[test]
 fn rendered_header_reports_the_served_range_not_the_request() {
     let args = serde_json::json!({ "path": "src/main.rs", "limit": 5000 });
-    let read = ReadToolCall::from_args("Showing lines 1-300 of 300:\nfn main() {}", false, false, Some(&args), false);
-    let msg = ToolCallMessage { variant: ToolCallVariant::Read(read) };
+    let read = ReadToolCall::from_args(
+        "Showing lines 1-300 of 300:\nfn main() {}",
+        false,
+        false,
+        Some(&args),
+        false,
+    );
+    let msg = ToolCallMessage {
+        variant: ToolCallVariant::Read(read),
+    };
 
     let header = header_row(&msg, 60);
-    assert!(header.contains(":1-300"), "observed range expected: {header:?}");
-    assert!(!header.contains("5000"), "the request must not leak: {header:?}");
+    assert!(
+        header.contains(":1-300"),
+        "observed range expected: {header:?}"
+    );
+    assert!(
+        !header.contains("5000"),
+        "the request must not leak: {header:?}"
+    );
 }
 
 /// A result with no `Showing lines` header falls back to the requested range.
@@ -206,7 +257,9 @@ fn rendered_header_reports_the_served_range_not_the_request() {
 fn rendered_header_falls_back_to_the_request() {
     let args = serde_json::json!({ "path": "src/main.rs", "offset": 100, "limit": 50 });
     let read = ReadToolCall::from_args("raw content, no header", false, false, Some(&args), false);
-    let msg = ToolCallMessage { variant: ToolCallVariant::Read(read) };
+    let msg = ToolCallMessage {
+        variant: ToolCallVariant::Read(read),
+    };
 
     let header = header_row(&msg, 60);
     assert!(header.contains(":100-149"), "{header:?}");
@@ -226,5 +279,8 @@ fn rendered_pending_read_header_without_range() {
     };
 
     let header = header_row(&msg, 60);
-    assert_eq!(header.trim(), "read: src/main.rs", "{header:?}");
+    // Review L-52: the right border cell (col 59) is now "┐" instead of a
+    // space, so trim() leaves it. Strip the trailing border char.
+    let trimmed = header.trim_end_matches('┐').trim();
+    assert_eq!(trimmed, "read: src/main.rs", "{header:?}");
 }

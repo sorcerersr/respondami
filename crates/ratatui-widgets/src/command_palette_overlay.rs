@@ -182,7 +182,9 @@ impl CommandPaletteOverlay {
         }
         input_spans.push(Span::styled(
             "|".to_string(),
-            Style::default().fg(self.accent_color).add_modifier(ratatui::style::Modifier::BOLD),
+            Style::default()
+                .fg(self.accent_color)
+                .add_modifier(ratatui::style::Modifier::BOLD),
         ));
         if !after.is_empty() {
             input_spans.push(Span::styled(
@@ -207,11 +209,7 @@ impl CommandPaletteOverlay {
         let name_width = 20u16;
         for (i, (name, desc)) in self.commands[offset..visible_end].iter().enumerate() {
             let is_selected = (offset + i) == self.selected;
-            let padded_name = format!(
-                "{: <name_width$}",
-                name,
-                name_width = name_width as usize
-            );
+            let padded_name = format!("{: <name_width$}", name, name_width = name_width as usize);
             let display = format!("{}{}", padded_name, desc);
 
             let style = if is_selected {
@@ -268,8 +266,10 @@ mod tests {
 
     #[test]
     fn height_with_commands() {
-        let palette = CommandPaletteOverlay::new()
-            .commands(vec![("cmd1".into(), "desc1".into()), ("cmd2".into(), "desc2".into())]);
+        let palette = CommandPaletteOverlay::new().commands(vec![
+            ("cmd1".into(), "desc1".into()),
+            ("cmd2".into(), "desc2".into()),
+        ]);
         assert_eq!(palette.height(80), 5); // input + 2 commands + 2 borders
     }
 
@@ -277,8 +277,7 @@ mod tests {
     fn height_counts_wrapped_commands() {
         // M-39 regression: a 25-cell command row wraps to 3 rows at inner
         // width 10 (leading padding trimmed by Wrap { trim: true }).
-        let palette = CommandPaletteOverlay::new()
-            .commands(vec![("".to_string(), "a".repeat(25))]);
+        let palette = CommandPaletteOverlay::new().commands(vec![("".to_string(), "a".repeat(25))]);
         assert_eq!(palette.height(12), 6); // input (1) + 3 wrapped rows + 2 borders
     }
 

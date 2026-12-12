@@ -125,10 +125,7 @@ impl<'a> FilledHeaderBar<'a> {
             .content
             .iter()
             .map(|line| {
-                let text: String = line
-                    .iter()
-                    .map(|s| s.content.as_ref())
-                    .collect();
+                let text: String = line.iter().map(|s| s.content.as_ref()).collect();
                 crate::wrap::wrapped_line_count(&text, effective_width as u16, true)
             })
             .sum();
@@ -160,23 +157,17 @@ impl<'a> FilledHeaderBar<'a> {
         }
 
         // Build block with colored border
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(
-                Style::default()
-                    .fg(self.border_color)
-                    .add_modifier(ratatui::style::Modifier::BOLD),
-            );
+        let block = Block::default().borders(Borders::ALL).border_style(
+            Style::default()
+                .fg(self.border_color)
+                .add_modifier(ratatui::style::Modifier::BOLD),
+        );
 
         let content_text = Text::from(content_lines);
         let paragraph = Paragraph::new(content_text)
             .block(block)
             .wrap(Wrap { trim: true })
-            .style(
-                Style::default()
-                    .fg(self.content_fg)
-                    .bg(self.content_bg),
-            );
+            .style(Style::default().fg(self.content_fg).bg(self.content_bg));
 
         paragraph.render(area, buf);
 
@@ -193,8 +184,10 @@ impl<'a> FilledHeaderBar<'a> {
             .fg(ratatui::style::Color::White)
             .bg(self.header_color);
 
-        // Fill top row with header color background
-        for x in 0..width {
+        // Fill top row with header color background.
+        // Review L-52: stop at width-1 so the right border cell keeps its
+        // border style instead of being overwritten with the header fill.
+        for x in 0..width.saturating_sub(1) {
             let mut cell = ratatui::buffer::Cell::default();
             cell.set_symbol(" ");
             cell.set_style(header_style);
@@ -276,8 +269,8 @@ mod tests {
 
     #[test]
     fn render_expanded() {
-        let widget = FilledHeaderBar::new("Read: src/main.rs")
-            .content(vec![Line::from("fn main() {")]);
+        let widget =
+            FilledHeaderBar::new("Read: src/main.rs").content(vec![Line::from("fn main() {")]);
         let mut buf = Buffer::empty(Rect::new(0, 0, 20, 3));
         widget.render_into(Rect::new(0, 0, 20, 3), &mut buf);
         // Header row
@@ -386,7 +379,9 @@ mod tests {
                 assert!(
                     sym != "\n" && sym != "\r",
                     "Control character leaked into buffer at ({}, {}): {:?}",
-                    x, y, sym
+                    x,
+                    y,
+                    sym
                 );
             }
         }
@@ -416,10 +411,20 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 10, 3));
         widget.render_into(Rect::new(0, 0, 10, 3), &mut buf);
 
-        // Row 0 should be filled with spaces (newlines → spaces)
-        for x in 0..10u16 {
-            assert_eq!(buf[(x, 0)].symbol(), " ", "Unexpected char at col {}: {:?}", x, buf[(x, 0)].symbol());
+        // Row 0 should be filled with spaces (newlines → spaces).
+        // Review L-52: the right border cell (col 9) keeps its border style,
+        // so only cols 0..8 are header fill.
+        for x in 0..9u16 {
+            assert_eq!(
+                buf[(x, 0)].symbol(),
+                " ",
+                "Unexpected char at col {}: {:?}",
+                x,
+                buf[(x, 0)].symbol()
+            );
         }
+        // Col 9 is the right border — should be "┐" (top-right corner).
+        assert_eq!(buf[(9, 0)].symbol(), "┐");
     }
 
     // ---------------------------------------------------------------------------

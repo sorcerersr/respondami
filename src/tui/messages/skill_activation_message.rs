@@ -17,10 +17,23 @@ pub struct SkillActivationMessage {
 }
 
 impl SkillActivationMessage {
-    /// Compute height: header bar + content line + bottom border.
+    /// Compute height: mirrors `render_into` — constructs the same
+    /// `FilledHeaderBar` and returns its height (review L-43).
     #[must_use]
-    pub fn height(&self, _width: usize, _theme: &Theme) -> usize {
-        3 // header + content + bottom border
+    pub fn height(&self, width: usize, theme: &Theme) -> usize {
+        let purple = Color::Rgb(139, 92, 246);
+        let content_line = Line::from(ratatui::text::Span::styled(
+            self.skill_name.clone(),
+            theme.text_style(),
+        ));
+        let widget = FilledHeaderBar::new("Skill Activation")
+            .header_color(purple)
+            .border_color(purple)
+            .content(vec![content_line])
+            .collapsed(false)
+            .content_bg(theme.bg)
+            .content_fg(Color::White);
+        widget.height(width)
     }
 
     /// Render the skill activation message using the `FilledHeaderBar` widget.

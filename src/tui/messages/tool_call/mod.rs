@@ -11,11 +11,11 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
+use crate::agent::token_estimation::TokenEstimator;
+use crate::tui::theme::Theme;
 use ratatui_md::HeightAware;
 use ratatui_widgets::FilledHeaderBar;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-use crate::agent::token_estimation::TokenEstimator;
-use crate::tui::theme::Theme;
 
 mod bash;
 mod edit;
@@ -29,13 +29,13 @@ use read::{read_observed_range, read_range_from_args, read_range_meta};
 #[cfg(test)]
 mod mod_tests;
 #[cfg(test)]
-mod truncation_tests;
-#[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod subagent_render_tests;
 #[cfg(test)]
 mod subagent_tests;
 #[cfg(test)]
-mod subagent_render_tests;
+mod truncation_tests;
 
 #[doc(inline)]
 pub use bash::BashToolCall;
@@ -171,7 +171,13 @@ pub(crate) fn tail_truncate(s: &str, budget: usize) -> String {
 /// dropped before the target is truncated: a range that cannot fit is
 /// meaningless, a truncated path still is.
 #[must_use]
-pub(crate) fn compose_header(prefix: &str, target: &str, suffix: &str, width: usize, cut: TruncCut) -> String {
+pub(crate) fn compose_header(
+    prefix: &str,
+    target: &str,
+    suffix: &str,
+    width: usize,
+    cut: TruncCut,
+) -> String {
     // The widget writes header text starting at column 1 (inside the border).
     let usable = width.saturating_sub(1);
     if usable == 0 {
@@ -292,7 +298,10 @@ fn build_content_lines(
         ))];
         let start = total - MAX_CONTENT_LINES;
         for line in &content_lines[start..] {
-            lines.push(Line::from(Span::styled(line.clone(), theme.tool_content_style())));
+            lines.push(Line::from(Span::styled(
+                line.clone(),
+                theme.tool_content_style(),
+            )));
         }
         if let Some(meta) = meta {
             lines.push(Line::from(Span::styled(meta, theme.tool_meta_style())));
@@ -306,7 +315,10 @@ fn build_content_lines(
 
 /// Build content lines for a pending tool call.
 fn build_pending_content_lines(output: &str, theme: &Theme) -> Vec<Line<'static>> {
-    let output_lines: Vec<String> = output.lines().map(std::string::ToString::to_string).collect();
+    let output_lines: Vec<String> = output
+        .lines()
+        .map(std::string::ToString::to_string)
+        .collect();
     if output_lines.is_empty() {
         return vec![Line::from(Span::styled(
             "⋯ executing".to_string(),
@@ -325,11 +337,17 @@ fn build_pending_content_lines(output: &str, theme: &Theme) -> Vec<Line<'static>
         )));
         let start = total - MAX_CONTENT_LINES;
         for line in &output_lines[start..] {
-            lines.push(Line::from(Span::styled(line.clone(), theme.tool_content_style())));
+            lines.push(Line::from(Span::styled(
+                line.clone(),
+                theme.tool_content_style(),
+            )));
         }
     } else {
         for line in &output_lines {
-            lines.push(Line::from(Span::styled(line.clone(), theme.tool_content_style())));
+            lines.push(Line::from(Span::styled(
+                line.clone(),
+                theme.tool_content_style(),
+            )));
         }
     }
 
@@ -371,11 +389,7 @@ impl HeightAware for ToolCallMessage {
         }
 
         // Pending tool calls
-        if let ToolCallVariant::Pending {
-            output,
-            ..
-        } = &self.variant
-        {
+        if let ToolCallVariant::Pending { output, .. } = &self.variant {
             let content_lines = build_pending_content_lines(output, &Theme::gh_dark());
             let widget = FilledHeaderBar::new("pending").content(content_lines);
             return widget.height(width);
@@ -409,7 +423,13 @@ impl HeightAware for ToolCallMessage {
                 msg.has_error,
                 msg.cancelled,
                 msg.is_expanded(),
-                None,
+                // Review M-23: assume the rtk meta line is present when an
+                // original command was recorded. `render_into` only shows it
+                // when `rtk_active` is false, but over-reserving one row is
+                // safe (never clips) while under-reserving clips the last row.
+                msg.rtk_original
+                    .as_ref()
+                    .map(|_| format!("(→ {})", msg.command)),
             ),
             ToolCallVariant::Unknown(msg) => (
                 msg.content_lines(),
@@ -427,7 +447,11 @@ impl HeightAware for ToolCallMessage {
         let collapsed = content.is_none();
         let content_lines_for_height = content.unwrap_or_default();
 
-        let header_text = if cancelled { "⚠ cancelled".to_string() } else { "tool".to_string() };
+        let header_text = if cancelled {
+            "⚠ cancelled".to_string()
+        } else {
+            "tool".to_string()
+        };
 
         let widget = FilledHeaderBar::new(&header_text)
             .content(content_lines_for_height)
@@ -437,7 +461,14 @@ impl HeightAware for ToolCallMessage {
 }
 
 impl ToolCallMessage {
-    pub fn render_into(&self, area: Rect, buf: &mut Buffer, theme: &Theme, rtk_active: bool, est: &TokenEstimator) {
+    pub fn render_into(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        theme: &Theme,
+        rtk_active: bool,
+        est: &TokenEstimator,
+    ) {
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -515,18 +546,26 @@ impl ToolCallMessage {
             ),
             ToolCallVariant::Bash(msg) => {
                 let (target, meta) = if rtk_active {
-                    let display = if msg.command.starts_with("rtk") || msg.command.starts_with("rtk ") {
-                        msg.command.clone()
-                    } else {
-                        format!("rtk {}", msg.command)
-                    };
+                    let display =
+                        if msg.command.starts_with("rtk") || msg.command.starts_with("rtk ") {
+                            msg.command.clone()
+                        } else {
+                            format!("rtk {}", msg.command)
+                        };
                     (display, None)
                 } else if let Some(ref original) = msg.rtk_original {
                     (original.clone(), Some(format!("(→ {})", msg.command)))
                 } else {
                     (msg.command.clone(), None)
                 };
-                ("bash", target, meta, msg.has_error, msg.cancelled, msg.is_expanded())
+                (
+                    "bash",
+                    target,
+                    meta,
+                    msg.has_error,
+                    msg.cancelled,
+                    msg.is_expanded(),
+                )
             }
             ToolCallVariant::Unknown(msg) => (
                 "unknown",
@@ -590,10 +629,16 @@ impl ToolCallMessage {
     /// For `bash` → command, for `read`/`write`/`edit` → path.
     fn extract_pending_target(tool_name: &str, tool_args: &serde_json::Value) -> String {
         match tool_name {
-            "bash" => tool_args.get("command").and_then(|v| v.as_str()).unwrap_or("unknown").to_string(),
-            "read" | "write" | "edit" => {
-                tool_args.get("path").and_then(|v| v.as_str()).unwrap_or("unknown").to_string()
-            }
+            "bash" => tool_args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_string(),
+            "read" | "write" | "edit" => tool_args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_string(),
             _ => "unknown".to_string(),
         }
     }
@@ -629,10 +674,35 @@ pub fn build_tool_call_variant(
     expanded: bool,
 ) -> ToolCallVariant {
     match tool_name {
-        "read" => ToolCallVariant::Read(ReadToolCall::from_args(result, has_error, cancelled, tool_args.as_ref(), expanded)),
-        "write" => ToolCallVariant::Write(WriteToolCall::from_args(result, has_error, cancelled, tool_args.as_ref(), expanded)),
-        "edit" => ToolCallVariant::Edit(EditToolCall::from_args(result, has_error, cancelled, tool_args.as_ref(), expanded)),
-        "bash" => ToolCallVariant::Bash(BashToolCall::from_args(result, has_error, cancelled, tool_args.as_ref(), rtk_original, expanded)),
+        "read" => ToolCallVariant::Read(ReadToolCall::from_args(
+            result,
+            has_error,
+            cancelled,
+            tool_args.as_ref(),
+            expanded,
+        )),
+        "write" => ToolCallVariant::Write(WriteToolCall::from_args(
+            result,
+            has_error,
+            cancelled,
+            tool_args.as_ref(),
+            expanded,
+        )),
+        "edit" => ToolCallVariant::Edit(EditToolCall::from_args(
+            result,
+            has_error,
+            cancelled,
+            tool_args.as_ref(),
+            expanded,
+        )),
+        "bash" => ToolCallVariant::Bash(BashToolCall::from_args(
+            result,
+            has_error,
+            cancelled,
+            tool_args.as_ref(),
+            rtk_original,
+            expanded,
+        )),
         _ => ToolCallVariant::Unknown(UnknownToolCall {
             tool_name: tool_name.to_string(),
             result: result.to_string(),

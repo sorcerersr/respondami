@@ -6,11 +6,11 @@
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use ratatui::Frame;
 
 use super::super::app::App;
 use super::super::mode::AutocompleteMode;
@@ -39,7 +39,13 @@ impl EditorRenderer {
         }
     }
 
-    fn render_input_only(frame: &mut Frame, area: Rect, input: &str, cursor_pos: usize, theme: &Theme) {
+    fn render_input_only(
+        frame: &mut Frame,
+        area: Rect,
+        input: &str,
+        cursor_pos: usize,
+        theme: &Theme,
+    ) {
         let total_height = area.height as usize;
         if total_height < 1 {
             return;
@@ -82,7 +88,12 @@ impl EditorRenderer {
             .add_modifier(ratatui::style::Modifier::BOLD);
 
         // Text lines with cursor bar
-        for (i, &(line_idx, seg_start, seg_end)) in visual_lines.iter().enumerate().take(end_line).skip(start_line) {
+        for (i, &(line_idx, seg_start, seg_end)) in visual_lines
+            .iter()
+            .enumerate()
+            .take(end_line)
+            .skip(start_line)
+        {
             // Get the text of this logical line
             let line_text = input.split('\n').nth(line_idx).unwrap_or("");
             let segment_text = &line_text[seg_start..seg_end];
@@ -100,17 +111,41 @@ impl EditorRenderer {
                 let (before, rest) = split_at_display_width(display_text, cursor_vis_col);
 
                 let mut spans = Vec::new();
-                if !before.is_empty() {
-                    spans.push(Span::styled(
-                        before,
-                        if input.is_empty() { placeholder_style } else { normal_style },
-                    ));
-                }
-
                 if rest.is_empty() {
-                    // Cursor at end of segment — show block on a space
-                    spans.push(Span::styled(" ".to_string(), block_style));
+                    // Review M-24: cursor at end of segment. When the segment
+                    // fills the wrap width exactly, appending a space would
+                    // push the line one cell past the area and the block
+                    // cursor gets truncated away. Instead, style the LAST
+                    // character of `before` with the block style.
+                    if before.is_empty() {
+                        spans.push(Span::styled(" ".to_string(), block_style));
+                    } else {
+                        let last_ch = before.chars().last().unwrap();
+                        let last_byte_len = last_ch.len_utf8();
+                        let head = &before[..before.len() - last_byte_len];
+                        if !head.is_empty() {
+                            spans.push(Span::styled(
+                                head.to_string(),
+                                if input.is_empty() {
+                                    placeholder_style
+                                } else {
+                                    normal_style
+                                },
+                            ));
+                        }
+                        spans.push(Span::styled(last_ch.to_string(), block_style));
+                    }
                 } else {
+                    if !before.is_empty() {
+                        spans.push(Span::styled(
+                            before,
+                            if input.is_empty() {
+                                placeholder_style
+                            } else {
+                                normal_style
+                            },
+                        ));
+                    }
                     // Block cursor: highlight the character under the cursor
                     let ch = rest.chars().next().unwrap();
                     spans.push(Span::styled(ch.to_string(), block_style));
@@ -118,17 +153,22 @@ impl EditorRenderer {
                     if ch_byte_len < rest.len() {
                         spans.push(Span::styled(
                             rest[ch_byte_len..].to_string(),
-                            if input.is_empty() { placeholder_style } else { normal_style },
+                            if input.is_empty() {
+                                placeholder_style
+                            } else {
+                                normal_style
+                            },
                         ));
                     }
                 }
                 rendered_lines.push(Line::from(spans));
             } else {
-                let style = if input.is_empty() { placeholder_style } else { normal_style };
-                rendered_lines.push(Line::from(Span::styled(
-                    display_text.to_string(),
-                    style,
-                )));
+                let style = if input.is_empty() {
+                    placeholder_style
+                } else {
+                    normal_style
+                };
+                rendered_lines.push(Line::from(Span::styled(display_text.to_string(), style)));
             }
         }
 
@@ -141,8 +181,7 @@ impl EditorRenderer {
         }
 
         // bg_light distinguishes input area from chat area above.
-        let paragraph = Paragraph::new(rendered_lines)
-            .style(Style::default().bg(theme.bg_light));
+        let paragraph = Paragraph::new(rendered_lines).style(Style::default().bg(theme.bg_light));
         frame.render_widget(paragraph, area);
     }
 }

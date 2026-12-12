@@ -5,12 +5,12 @@
 //!
 //! Rust guideline compliant 2026-07-08
 
+use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
 use ratatui::style::Color;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::tui::app::App;
@@ -58,12 +58,18 @@ impl WelcomeScreen {
             return;
         }
         let text_width = text.width();
-        let start_col = (area.width as usize).saturating_sub(text_width).saturating_div(2) as u16;
+        let start_col = (area.width as usize)
+            .saturating_sub(text_width)
+            .saturating_div(2) as u16;
         let mut col = start_col;
         for ch in text.chars() {
             let ch_width = ch.width().unwrap_or(1);
+            // Review L-45: add area.x so the text lands at the correct
+            // absolute buffer column when the area is not at x=0.
             if col < area.width {
-                buf[(col, row)].set_symbol(ch.to_string().as_str()).set_style(style);
+                buf[(area.x + col, row)]
+                    .set_symbol(ch.to_string().as_str())
+                    .set_style(style);
             }
             col += ch_width as u16;
         }
@@ -80,8 +86,12 @@ impl WelcomeScreen {
         let mut col = start_col;
         for ch in text.chars() {
             let ch_width = ch.width().unwrap_or(1);
+            // Review L-45: add area.x so the text lands at the correct
+            // absolute buffer column when the area is not at x=0.
             if col < area.width {
-                buf[(col, row)].set_symbol(ch.to_string().as_str()).set_style(style);
+                buf[(area.x + col, row)]
+                    .set_symbol(ch.to_string().as_str())
+                    .set_style(style);
             }
             col += ch_width as u16;
         }
@@ -170,10 +180,7 @@ impl WelcomeScreen {
                         crate::skills::SkillSource::Global => theme.text_muted,
                         crate::skills::SkillSource::Project => theme.text_dim,
                     };
-                    Line::from(Span::styled(
-                        s.name.clone(),
-                        Style::default().fg(color),
-                    ))
+                    Line::from(Span::styled(s.name.clone(), Style::default().fg(color)))
                 })
                 .collect()
         }
@@ -188,7 +195,11 @@ impl WelcomeScreen {
     ) -> Vec<Line<'static>> {
         match agents_md_path {
             Some(path) => {
-                let display = path.strip_prefix(cwd).unwrap_or(path.as_path()).display().to_string();
+                let display = path
+                    .strip_prefix(cwd)
+                    .unwrap_or(path.as_path())
+                    .display()
+                    .to_string();
                 vec![Line::from(display)]
             }
             None => vec![Line::from(Span::styled(
@@ -241,7 +252,15 @@ impl WelcomeScreen {
         let skills_line_count = if skills.is_empty() { 1 } else { skills.len() };
         let hooks_line_count = hooks_content.len();
         let context_line_count = 1;
-        let panel_content_height = skills_line_count.max(hooks_line_count).max(context_line_count);
+        // Review L-44: in two-column mode the hooks panel is not rendered,
+        // so it must not inflate the shared panel height.
+        let panel_content_height = if area.width >= Self::TWO_COLUMN_MIN_WIDTH
+            && area.width < Self::THREE_COLUMN_MIN_WIDTH
+        {
+            skills_line_count.max(context_line_count)
+        } else {
+            skills_line_count.max(hooks_line_count).max(context_line_count)
+        };
         let panel_total_height = 2 + panel_content_height; // header(2) + content
 
         // Compute total content height for vertical centering
@@ -261,7 +280,8 @@ impl WelcomeScreen {
             (panel_total_height * 3 + 2, 4) // blank rows: after big_text, after subtitle, after panels, before help(×2)
         };
 
-        let total_content_height = big_text_height + subtitle_height + panels_height + help_height + gaps;
+        let total_content_height =
+            big_text_height + subtitle_height + panels_height + help_height + gaps;
         let top_pad = if area.height as usize > total_content_height {
             (area.height as usize - total_content_height) / 2
         } else {
@@ -275,7 +295,8 @@ impl WelcomeScreen {
         // Fill background
         for y in 0..area.height {
             for x in 0..area.width {
-                buf[(x, area.y + y)].set_bg(theme.bg);
+                // Review L-45: add area.y to the row coordinate.
+                buf[(area.x + x, area.y + y)].set_bg(theme.bg);
             }
         }
 
@@ -304,7 +325,11 @@ impl WelcomeScreen {
         if three_column {
             // Three-column layout: equal width, 1-col gaps, centered as group
             let context_display = match agents_md_path {
-                Some(p) => p.strip_prefix(cwd).unwrap_or(p.as_path()).display().to_string(),
+                Some(p) => p
+                    .strip_prefix(cwd)
+                    .unwrap_or(p.as_path())
+                    .display()
+                    .to_string(),
                 None => "No AGENTS.md found".to_string(),
             };
             let skills_max_width = if skills.is_empty() {
@@ -312,8 +337,15 @@ impl WelcomeScreen {
             } else {
                 skills.iter().map(|s| s.name.width()).max().unwrap_or(20)
             };
-            let hooks_max_width = hooks_content.iter().map(ratatui_md::Line::width).max().unwrap_or(20);
-            let min_panel_width = skills_max_width.max(hooks_max_width).max(context_display.width()) + 2;
+            let hooks_max_width = hooks_content
+                .iter()
+                .map(ratatui_md::Line::width)
+                .max()
+                .unwrap_or(20);
+            let min_panel_width = skills_max_width
+                .max(hooks_max_width)
+                .max(context_display.width())
+                + 2;
             let panel_width = min_panel_width.min((width - 4) / 3);
             let total_panels_width = panel_width * 3 + 2; // 2 gaps
             let panels_start_x = (width - total_panels_width).saturating_div(2);
@@ -371,7 +403,11 @@ impl WelcomeScreen {
         } else if two_column {
             // Two-column layout: Skills | Context (no hooks panel)
             let context_display = match agents_md_path {
-                Some(p) => p.strip_prefix(cwd).unwrap_or(p.as_path()).display().to_string(),
+                Some(p) => p
+                    .strip_prefix(cwd)
+                    .unwrap_or(p.as_path())
+                    .display()
+                    .to_string(),
                 None => "No AGENTS.md found".to_string(),
             };
             let skills_max_width = if skills.is_empty() {
@@ -460,7 +496,8 @@ impl WelcomeScreen {
                 .content(context_content)
                 .content_bg(theme.bg)
                 .content_fg(theme.text_muted);
-            let context_h = (2 + context_line_count).min(bottom.saturating_sub(row) as usize) as u16;
+            let context_h =
+                (2 + context_line_count).min(bottom.saturating_sub(row) as usize) as u16;
             let context_area = Rect {
                 x: area.x,
                 y: row,
@@ -476,8 +513,20 @@ impl WelcomeScreen {
 
         // 7. Help text (two lines, centered, brighter)
         let help_style = theme.text_muted_style();
-        Self::render_centered_line(buf, area, row, "Type a message, @ for file references, or / to trigger skills.", help_style);
+        Self::render_centered_line(
+            buf,
+            area,
+            row,
+            "Type a message, @ for file references, or / to trigger skills.",
+            help_style,
+        );
         row += 1;
-        Self::render_centered_line(buf, area, row, "Ctrl+D to exit  •  Ctrl+G for command palette", help_style);
+        Self::render_centered_line(
+            buf,
+            area,
+            row,
+            "Ctrl+D to exit  •  Ctrl+G for command palette",
+            help_style,
+        );
     }
 }

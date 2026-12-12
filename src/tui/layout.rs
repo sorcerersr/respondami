@@ -31,7 +31,7 @@ impl LayoutRenderer {
     /// chat area above.
     #[must_use]
     pub fn input_area_height(app: &App) -> usize {
-        Self::input_area_height_for(&app.editor.input_buffer, app.ui.terminal_width)
+        Self::input_area_height_for(&app.editor.input_buffer, app.ui.input_area_width)
     }
 
     /// Pure calculation: input area height from buffer text and wrap width.
@@ -451,7 +451,7 @@ impl LayoutRenderer {
         Self::maybe_add_popup_fade_effect(app, PopupType::FileAutocomplete, popup_area, theme);
 
         // Build display items with front-truncation
-        let inner_width = (popup_width - 2).max(1) as usize;
+        let inner_width = popup_width.saturating_sub(2).max(1) as usize;
         let items: Vec<String> = matches
             .iter()
             .map(|m| m.display_truncated(inner_width))
@@ -1022,7 +1022,9 @@ impl LayoutRenderer {
         // Popup width from the required table width, clamped 40–100 & area.
         let required_width = (FIXED_W + name_w + 2) as u16; // +2 borders
         let popup_width = required_width.clamp(40, 100).min(area.width);
-        let inner_width = popup_width as usize - 2;
+        // Review M-19: popup_width can be 0 or 1 on extreme resize; the
+        // border subtraction must not underflow.
+        let inner_width = popup_width.saturating_sub(2) as usize;
         // If the clamp shrank the width, the Name column absorbs the loss.
         let name_w = inner_width.saturating_sub(FIXED_W).max(1);
 
@@ -1286,7 +1288,8 @@ impl LayoutRenderer {
             .query(&query)
             .commands(commands)
             .selected(app.modal.command_palette_selected)
-            .scroll_offset(app.modal.command_palette_scroll_offset)
+            // Review L-51: don't pass a stale scroll_offset — the widget
+            // computes the correct offset internally from `selected`.
             .prefix(prefix)
             .border_style(theme.panel_border_style())
             .title_style(theme.panel_title_style())
