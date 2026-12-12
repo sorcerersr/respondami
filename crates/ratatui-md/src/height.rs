@@ -51,7 +51,9 @@ fn list_item_height(item: &ListItem, width: usize) -> usize {
     } else {
         wrapped_height(&item.text, text_width) + 1
     };
-    let children_h: usize = item.children.iter()
+    let children_h: usize = item
+        .children
+        .iter()
         .map(|c| list_item_height(c, width))
         .sum();
     item_h + children_h
@@ -101,7 +103,8 @@ pub fn compute_col_widths(
                 if remaining == 0 {
                     break;
                 }
-                let share = (min_widths[i] as f64 / total_min_content as f64 * extra as f64) as usize;
+                let share =
+                    (min_widths[i] as f64 / total_min_content as f64 * extra as f64) as usize;
                 let add = share.min(remaining);
                 widths[i] += add;
                 remaining -= add;
@@ -145,11 +148,19 @@ pub fn content_block_height(block: &ContentBlock, width: usize, _theme: &dyn MdT
             // first rendered line (" {lang} "), so a long fence language wraps
             // too and must be counted, not charged as a constant row.
             let inner_width = width;
-            let title = if lang.is_empty() { "Code" } else { lang.as_str() };
+            let title = if lang.is_empty() {
+                "Code"
+            } else {
+                lang.as_str()
+            };
             let title_rows = if inner_width == 0 {
                 1
             } else {
-                ratatui_widgets::wrap::wrapped_line_count(&format!(" {title} "), inner_width as u16, false)
+                ratatui_widgets::wrap::wrapped_line_count(
+                    &format!(" {title} "),
+                    inner_width as u16,
+                    false,
+                )
             };
             let wrapped: usize = content
                 .lines()
@@ -168,7 +179,9 @@ pub fn content_block_height(block: &ContentBlock, width: usize, _theme: &dyn MdT
             if headers.is_empty() && rows.is_empty() {
                 return 1;
             }
-            let num_cols = headers.len().max(rows.iter().map(|r| r.len()).max().unwrap_or(0));
+            let num_cols = headers
+                .len()
+                .max(rows.iter().map(|r| r.len()).max().unwrap_or(0));
             if num_cols == 0 {
                 return 1;
             }
@@ -176,33 +189,47 @@ pub fn content_block_height(block: &ContentBlock, width: usize, _theme: &dyn MdT
             let border_overhead = 3 * num_cols + 1;
             let available = width.saturating_sub(border_overhead);
             if available < num_cols {
-                return 1; // too narrow, fallback
+                // Too narrow: the renderer falls back to a wrapping paragraph
+                // of `headers.join(" | ")` (review L-47) — mirror that here so
+                // the reserved height matches what gets drawn.
+                let fallback = headers.join(" | ");
+                if fallback.is_empty() {
+                    return 1;
+                }
+                return ratatui_widgets::wrap::wrapped_line_count(&fallback, width as u16, true);
             }
             let col_widths = compute_col_widths(headers, rows, available, num_cols);
             // top border (1) + header lines + separator (1) + data rows + inter-row seps + bottom border (1) + blank (1)
-            let header_height = headers.iter().take(num_cols)
+            let header_height = headers
+                .iter()
+                .take(num_cols)
                 .zip(col_widths.iter())
                 .map(|(cell, &w)| wrapped_line_count(cell, w))
-                .max().unwrap_or(1).max(1);
-            let data_height: usize = rows.iter().map(|row| {
-                row.iter().take(num_cols).zip(col_widths.iter())
-                   .map(|(cell, &w)| wrapped_line_count(cell, w))
-                   .max().unwrap_or(1)
-            }).sum();
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            let data_height: usize = rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .take(num_cols)
+                        .zip(col_widths.iter())
+                        .map(|(cell, &w)| wrapped_line_count(cell, w))
+                        .max()
+                        .unwrap_or(1)
+                })
+                .sum();
             let inter_row_seps = rows.len().saturating_sub(1);
             4 + header_height + data_height + inter_row_seps
         }
         ContentBlock::List { items, .. } => {
             items.iter().map(|item| list_item_height(item, width)).sum()
         }
-        ContentBlock::TaskList { items } => {
-            items.iter().map(|item| {
-                wrapped_height(&item.text, width.saturating_sub(3)) + 1
-            }).sum()
-        }
-        ContentBlock::BlockQuote { text } => {
-            wrapped_height(text, width.saturating_sub(2)) + 1
-        }
+        ContentBlock::TaskList { items } => items
+            .iter()
+            .map(|item| wrapped_height(&item.text, width.saturating_sub(3)) + 1)
+            .sum(),
+        ContentBlock::BlockQuote { text } => wrapped_height(text, width.saturating_sub(2)) + 1,
         ContentBlock::Rule => 2,
     }
 }
@@ -210,19 +237,37 @@ pub fn content_block_height(block: &ContentBlock, width: usize, _theme: &dyn MdT
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::{Color, Style, Modifier};
+    use ratatui::style::{Color, Modifier, Style};
 
     struct TestTheme;
     impl MdTheme for TestTheme {
-        fn text_style(&self) -> Style { Style::default() }
-        fn heading_style(&self) -> Style { Style::default().add_modifier(Modifier::BOLD) }
-        fn text_muted_color(&self) -> Color { Color::Gray }
-        fn link_style(&self) -> Style { Style::default().fg(Color::Blue) }
-        fn inline_code_style(&self) -> Style { Style::default().fg(Color::Cyan) }
-        fn list_bullet_style(&self) -> Style { Style::default().fg(Color::Green) }
-        fn code_block_style(&self) -> Style { Style::default().bg(Color::Rgb(30,30,30)) }
-        fn text_dim_color(&self) -> Color { Color::DarkGray }
-        fn text_muted_style(&self) -> Style { Style::default().fg(Color::DarkGray) }
+        fn text_style(&self) -> Style {
+            Style::default()
+        }
+        fn heading_style(&self) -> Style {
+            Style::default().add_modifier(Modifier::BOLD)
+        }
+        fn text_muted_color(&self) -> Color {
+            Color::Gray
+        }
+        fn link_style(&self) -> Style {
+            Style::default().fg(Color::Blue)
+        }
+        fn inline_code_style(&self) -> Style {
+            Style::default().fg(Color::Cyan)
+        }
+        fn list_bullet_style(&self) -> Style {
+            Style::default().fg(Color::Green)
+        }
+        fn code_block_style(&self) -> Style {
+            Style::default().bg(Color::Rgb(30, 30, 30))
+        }
+        fn text_dim_color(&self) -> Color {
+            Color::DarkGray
+        }
+        fn text_muted_style(&self) -> Style {
+            Style::default().fg(Color::DarkGray)
+        }
     }
 
     // ─── word_wrap_height ───
@@ -302,12 +347,7 @@ mod tests {
     fn m1_col_widths_cjk_header_uses_display_width() {
         // "日本語" = 6 display cells (3 chars). The CJK column must get at least
         // 6, not the 3 a char count would give.
-        let widths = compute_col_widths(
-            &["日本語".into(), "A".into()],
-            &[],
-            10,
-            2,
-        );
+        let widths = compute_col_widths(&["日本語".into(), "A".into()], &[], 10, 2);
         assert_eq!(widths, vec![6, 3]);
     }
 
@@ -395,7 +435,10 @@ mod tests {
     fn col_widths_content_determines_minimum() {
         let headers = vec!["Short".into(), "VeryLongHeader".into()];
         let widths = compute_col_widths(&headers, &[], 40, 2);
-        assert!(widths[1] >= 14, "Column 2 should be at least 14 for 'VeryLongHeader'");
+        assert!(
+            widths[1] >= 14,
+            "Column 2 should be at least 14 for 'VeryLongHeader'"
+        );
     }
 
     #[test]
@@ -424,31 +467,45 @@ mod tests {
 
     #[test]
     fn height_paragraph() {
-        let block = ContentBlock::Paragraph { text: Text::from("hello") };
+        let block = ContentBlock::Paragraph {
+            text: Text::from("hello"),
+        };
         assert_eq!(content_block_height(&block, 80, &TestTheme), 2); // 1 + 1
     }
 
     #[test]
     fn height_heading_any_level() {
-        let block = ContentBlock::Heading { level: 3, text: Text::from("title") };
+        let block = ContentBlock::Heading {
+            level: 3,
+            text: Text::from("title"),
+        };
         assert_eq!(content_block_height(&block, 80, &TestTheme), 2);
     }
 
     #[test]
     fn height_code_block_single_line() {
-        let block = ContentBlock::CodeBlock { lang: "rust".into(), content: "fn main() {}.".into() };
+        let block = ContentBlock::CodeBlock {
+            lang: "rust".into(),
+            content: "fn main() {}.".into(),
+        };
         assert_eq!(content_block_height(&block, 80, &TestTheme), 5); // 4 + 1
     }
 
     #[test]
     fn height_code_block_multiline() {
-        let block = ContentBlock::CodeBlock { lang: "".into(), content: "a\nb\nc".into() };
+        let block = ContentBlock::CodeBlock {
+            lang: "".into(),
+            content: "a\nb\nc".into(),
+        };
         assert_eq!(content_block_height(&block, 80, &TestTheme), 7); // 4 + 3
     }
 
     #[test]
     fn height_code_block_empty_content() {
-        let block = ContentBlock::CodeBlock { lang: "".into(), content: "".into() };
+        let block = ContentBlock::CodeBlock {
+            lang: "".into(),
+            content: "".into(),
+        };
         // Empty content still renders the title row → 4 + 1 = 5
         assert_eq!(content_block_height(&block, 80, &TestTheme), 5);
     }
@@ -477,7 +534,10 @@ mod tests {
 
     #[test]
     fn height_table_empty() {
-        let block = ContentBlock::Table { headers: vec![], rows: vec![] };
+        let block = ContentBlock::Table {
+            headers: vec![],
+            rows: vec![],
+        };
         assert_eq!(content_block_height(&block, 80, &TestTheme), 1);
     }
 
@@ -494,7 +554,10 @@ mod tests {
     #[test]
     fn height_task_list_single_item() {
         let block = ContentBlock::TaskList {
-            items: vec![crate::types::TaskListItem { checked: true, text: Text::from("do this") }],
+            items: vec![crate::types::TaskListItem {
+                checked: true,
+                text: Text::from("do this"),
+            }],
         };
         assert_eq!(content_block_height(&block, 80, &TestTheme), 2); // 1 + 1
     }
@@ -503,7 +566,10 @@ mod tests {
     fn height_task_list_wrapped() {
         let long = "a".repeat(100);
         let block = ContentBlock::TaskList {
-            items: vec![crate::types::TaskListItem { checked: false, text: Text::from(long) }],
+            items: vec![crate::types::TaskListItem {
+                checked: false,
+                text: Text::from(long),
+            }],
         };
         // text width = 40 - 3 = 37, 100 chars → ceil(100/37) = 3 lines + 1 = 4
         assert_eq!(content_block_height(&block, 40, &TestTheme), 4);
@@ -511,13 +577,17 @@ mod tests {
 
     #[test]
     fn height_blockquote() {
-        let block = ContentBlock::BlockQuote { text: Text::from("quote") };
+        let block = ContentBlock::BlockQuote {
+            text: Text::from("quote"),
+        };
         assert_eq!(content_block_height(&block, 80, &TestTheme), 2);
     }
 
     #[test]
     fn height_blockquote_narrow() {
-        let block = ContentBlock::BlockQuote { text: Text::from("a long quote that wraps") };
+        let block = ContentBlock::BlockQuote {
+            text: Text::from("a long quote that wraps"),
+        };
         // width = 20, text_width = 18, "a long quote that wraps" = 23 chars
         // "a long" (6) + "quote" (5) = 12, "that" (4) + "wraps" (5) = 10 → 2 lines + 1 = 3
         assert_eq!(content_block_height(&block, 20, &TestTheme), 3);
@@ -532,8 +602,13 @@ mod tests {
     #[test]
     fn height_list_empty_item() {
         let block = ContentBlock::List {
-            ordered: false, start: 1,
-            items: vec![ListItem { text: Text::from(vec![]), children: vec![], checked: None }],
+            ordered: false,
+            start: 1,
+            items: vec![ListItem {
+                text: Text::from(vec![]),
+                children: vec![],
+                checked: None,
+            }],
         };
         assert_eq!(content_block_height(&block, 80, &TestTheme), 1); // bullet only
     }
@@ -541,12 +616,17 @@ mod tests {
     #[test]
     fn height_list_deeply_nested() {
         let block = ContentBlock::List {
-            ordered: false, start: 1,
+            ordered: false,
+            start: 1,
             items: vec![ListItem {
                 text: Text::from("parent"),
                 children: vec![ListItem {
                     text: Text::from("child"),
-                    children: vec![ListItem { text: Text::from("grandchild"), children: vec![], checked: None }],
+                    children: vec![ListItem {
+                        text: Text::from("grandchild"),
+                        children: vec![],
+                        checked: None,
+                    }],
                     checked: None,
                 }],
                 checked: None,
@@ -554,14 +634,23 @@ mod tests {
         };
         // parent: 2, child: 2, grandchild: 1 = 5
         let h = content_block_height(&block, 80, &TestTheme);
-        assert!(h >= 5, "Deeply nested list height should be >= 5, got {}", h);
+        assert!(
+            h >= 5,
+            "Deeply nested list height should be >= 5, got {}",
+            h
+        );
     }
 
     #[test]
     fn height_list_zero_width() {
         let block = ContentBlock::List {
-            ordered: false, start: 1,
-            items: vec![ListItem { text: Text::from("item"), children: vec![], checked: None }],
+            ordered: false,
+            start: 1,
+            items: vec![ListItem {
+                text: Text::from("item"),
+                children: vec![],
+                checked: None,
+            }],
         };
         // width=0 → text_width=0 → wrapped_height returns lines.len() = 1, +1 = 2
         assert_eq!(content_block_height(&block, 0, &TestTheme), 2);

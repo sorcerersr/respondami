@@ -11,6 +11,10 @@ use crate::height::compute_col_widths;
 use crate::theme::MdTheme;
 
 /// Wrap text into lines that fit within the given width.
+///
+/// Chunking is display-width based (review M-31): CJK characters are 2 cells
+/// wide, so a char-count chunk would overflow the column. A wide char that
+/// does not fit starts a new line.
 fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
     if max_width == 0 {
         return vec![String::new()];
@@ -24,17 +28,22 @@ fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
     for word in text.split_whitespace() {
         let word_len = word.width();
         if current.is_empty() {
-            // Word longer than max_width — break it
+            // Word longer than max_width — break it by display width.
             if word_len > max_width {
-                let chars: Vec<char> = word.chars().collect();
-                let mut i = 0;
-                while i < chars.len() {
-                    let end = (i + max_width).min(chars.len());
-                    let chunk: String = chars[i..end].iter().collect();
-                    lines.push(chunk);
-                    i += max_width;
+                let mut chunk = String::new();
+                let mut chunk_w = 0;
+                for ch in word.chars() {
+                    let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                    if chunk_w + w > max_width {
+                        lines.push(std::mem::take(&mut chunk));
+                        chunk_w = 0;
+                    }
+                    chunk.push(ch);
+                    chunk_w += w;
                 }
-                current = String::new();
+                if !chunk.is_empty() {
+                    lines.push(chunk);
+                }
                 continue;
             }
             current = word.to_string();
@@ -66,7 +75,9 @@ pub fn render(
         return;
     }
 
-    let num_cols = headers.len().max(rows.iter().map(|r| r.len()).max().unwrap_or(0));
+    let num_cols = headers
+        .len()
+        .max(rows.iter().map(|r| r.len()).max().unwrap_or(0));
     if num_cols == 0 {
         return;
     }
@@ -94,10 +105,14 @@ pub fn render(
     let mut table_lines: Vec<Line<'static>> = Vec::new();
 
     // Top border: ┌─┬─┬─┐
-    let parts: Vec<String> = col_widths.iter().take(num_cols)
-        .map(|&w| "─".repeat(w)).collect();
+    let parts: Vec<String> = col_widths
+        .iter()
+        .take(num_cols)
+        .map(|&w| "─".repeat(w))
+        .collect();
     table_lines.push(Line::from(Span::styled(
-        format!("┌─{}─┐", parts.join("─┬─")), sep_style
+        format!("┌─{}─┐", parts.join("─┬─")),
+        sep_style,
     )));
 
     // Helper: build content line spans with styled borders + cells
@@ -114,57 +129,91 @@ pub fn render(
         Line::from(spans)
     };
 
-    // Header (with wrapping)
-    let header_wrapped: Vec<Vec<String>> = headers.iter().take(num_cols)
-        .zip(col_widths.iter().take(num_cols))
-        .map(|(text, &w)| wrap_text(text, w)).collect();
-    let header_height = header_wrapped.iter().map(|l| l.len()).max().unwrap_or(1).max(1);
+    // Header (with wrapping). Built for exactly `num_cols` columns (review
+    // M-30): ragged rows or empty headers with rows must not index out of
+    // bounds — missing headers default to empty strings, mirroring the
+    // data-row handling.
+    let header_wrapped: Vec<Vec<String>> = (0..num_cols)
+        .map(|ci| {
+            let text = headers.get(ci).map(String::as_str).unwrap_or("");
+            let w = col_widths.get(ci).copied().unwrap_or(1);
+            wrap_text(text, w)
+        })
+        .collect();
+    let header_height = header_wrapped
+        .iter()
+        .map(|l| l.len())
+        .max()
+        .unwrap_or(1)
+        .max(1);
     for line_idx in 0..header_height {
-        let cells: Vec<String> = (0..num_cols).map(|ci| {
-            let text = header_wrapped[ci].get(line_idx).cloned().unwrap_or_default();
-            let pad = col_widths[ci].saturating_sub(text.width());
-            format!("{}{}", text, " ".repeat(pad))
-        }).collect();
+        let cells: Vec<String> = (0..num_cols)
+            .map(|ci| {
+                let text = header_wrapped[ci]
+                    .get(line_idx)
+                    .cloned()
+                    .unwrap_or_default();
+                let pad = col_widths[ci].saturating_sub(text.width());
+                format!("{}{}", text, " ".repeat(pad))
+            })
+            .collect();
         table_lines.push(build_content_line(cells, theme.heading_style()));
     }
 
     // Separator: ├─┼─┼─┤
     table_lines.push(Line::from(Span::styled(
-        format!("├─{}─┤", parts.join("─┼─")), sep_style
+        format!("├─{}─┤", parts.join("─┼─")),
+        sep_style,
     )));
 
     // Data rows
     for (row_idx, row) in rows.iter().enumerate() {
-        let cell_wrapped: Vec<Vec<String>> = (0..num_cols).map(|ci| {
-            let text = row.get(ci).cloned().unwrap_or_default();
-            wrap_text(&text, col_widths[ci])
-        }).collect();
-        let row_height = cell_wrapped.iter().map(|l| l.len()).max().unwrap_or(1).max(1);
+        let cell_wrapped: Vec<Vec<String>> = (0..num_cols)
+            .map(|ci| {
+                let text = row.get(ci).cloned().unwrap_or_default();
+                wrap_text(&text, col_widths[ci])
+            })
+            .collect();
+        let row_height = cell_wrapped
+            .iter()
+            .map(|l| l.len())
+            .max()
+            .unwrap_or(1)
+            .max(1);
         for line_idx in 0..row_height {
-            let cells: Vec<String> = (0..num_cols).map(|ci| {
-                let text = cell_wrapped[ci].get(line_idx).cloned().unwrap_or_default();
-                let pad = col_widths[ci].saturating_sub(text.width());
-                format!("{}{}", text, " ".repeat(pad))
-            }).collect();
+            let cells: Vec<String> = (0..num_cols)
+                .map(|ci| {
+                    let text = cell_wrapped[ci].get(line_idx).cloned().unwrap_or_default();
+                    let pad = col_widths[ci].saturating_sub(text.width());
+                    format!("{}{}", text, " ".repeat(pad))
+                })
+                .collect();
             table_lines.push(build_content_line(cells, theme.text_style()));
         }
         if row_idx < rows.len() - 1 {
             table_lines.push(Line::from(Span::styled(
-                format!("├─{}─┤", parts.join("─┼─")), sep_style
+                format!("├─{}─┤", parts.join("─┼─")),
+                sep_style,
             )));
         }
     }
 
     // Bottom border: └─┴─┴─┘
     table_lines.push(Line::from(Span::styled(
-        format!("└─{}─┘", parts.join("─┴─")), sep_style
+        format!("└─{}─┘", parts.join("─┴─")),
+        sep_style,
     )));
 
     // Render lines
     for (i, line) in table_lines.iter().take(area.height as usize).enumerate() {
         let text = Text::from(line.clone());
         let para = Paragraph::new(text);
-        let line_area = Rect { x: area.x, y: area.y + i as u16, width: area.width, height: 1 };
+        let line_area = Rect {
+            x: area.x,
+            y: area.y + i as u16,
+            width: area.width,
+            height: 1,
+        };
         para.render(line_area, buf);
     }
 }
@@ -172,19 +221,37 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::{Color, Style, Modifier};
+    use ratatui::style::{Color, Modifier, Style};
 
     struct TestTheme;
     impl crate::theme::MdTheme for TestTheme {
-        fn text_style(&self) -> Style { Style::default() }
-        fn heading_style(&self) -> Style { Style::default().add_modifier(Modifier::BOLD) }
-        fn text_muted_color(&self) -> Color { Color::Gray }
-        fn link_style(&self) -> Style { Style::default().fg(Color::Blue) }
-        fn inline_code_style(&self) -> Style { Style::default().fg(Color::Cyan) }
-        fn list_bullet_style(&self) -> Style { Style::default().fg(Color::Green) }
-        fn code_block_style(&self) -> Style { Style::default().bg(Color::Rgb(30,30,30)) }
-        fn text_dim_color(&self) -> Color { Color::DarkGray }
-        fn text_muted_style(&self) -> Style { Style::default().fg(Color::DarkGray) }
+        fn text_style(&self) -> Style {
+            Style::default()
+        }
+        fn heading_style(&self) -> Style {
+            Style::default().add_modifier(Modifier::BOLD)
+        }
+        fn text_muted_color(&self) -> Color {
+            Color::Gray
+        }
+        fn link_style(&self) -> Style {
+            Style::default().fg(Color::Blue)
+        }
+        fn inline_code_style(&self) -> Style {
+            Style::default().fg(Color::Cyan)
+        }
+        fn list_bullet_style(&self) -> Style {
+            Style::default().fg(Color::Green)
+        }
+        fn code_block_style(&self) -> Style {
+            Style::default().bg(Color::Rgb(30, 30, 30))
+        }
+        fn text_dim_color(&self) -> Color {
+            Color::DarkGray
+        }
+        fn text_muted_style(&self) -> Style {
+            Style::default().fg(Color::DarkGray)
+        }
     }
 
     // ─── wrap_text ───
@@ -233,8 +300,10 @@ mod tests {
 
     #[test]
     fn wrap_text_unicode() {
+        // Review M-31: CJK chars are 2 cells wide — "日本语" (6 cells) at
+        // width 2 chunks into 3 lines of one char each.
         let lines = wrap_text("日本语", 2);
-        assert_eq!(lines.len(), 2); // 3 chars / 2 = 2 lines
+        assert_eq!(lines, vec!["日".to_string(), "本".to_string(), "语".to_string()]);
     }
 
     #[test]
@@ -255,7 +324,11 @@ mod tests {
         let area = Rect::new(0, 0, 20, 10);
         let mut buf = Buffer::empty(area);
         render(&headers, &rows, area, &mut buf, &TestTheme);
-        let got: String = buf.content.iter().map(|c| c.symbol().chars().next().unwrap_or(' ')).collect();
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
         assert!(got.contains("A"), "Should contain header A");
         assert!(got.contains("B"), "Should contain header B");
         assert!(got.contains("1"), "Should contain data 1");
@@ -268,7 +341,11 @@ mod tests {
         let area = Rect::new(0, 0, 30, 10);
         let mut buf = Buffer::empty(area);
         render(&headers, &rows, area, &mut buf, &TestTheme);
-        let got: String = buf.content.iter().map(|c| c.symbol().chars().next().unwrap_or(' ')).collect();
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
         assert!(got.contains("Very long"));
     }
 
@@ -289,7 +366,11 @@ mod tests {
         let area = Rect::new(0, 0, 15, 10);
         let mut buf = Buffer::empty(area);
         render(&headers, &rows, area, &mut buf, &TestTheme);
-        let got: String = buf.content.iter().map(|c| c.symbol().chars().next().unwrap_or(' ')).collect();
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
         assert!(got.contains("Col"));
         assert!(got.contains("val"));
     }
@@ -297,14 +378,15 @@ mod tests {
     #[test]
     fn render_table_multiple_rows_with_separators() {
         let headers = vec!["A".into(), "B".into()];
-        let rows = vec![
-            vec!["1".into(), "2".into()],
-            vec!["3".into(), "4".into()],
-        ];
+        let rows = vec![vec!["1".into(), "2".into()], vec!["3".into(), "4".into()]];
         let area = Rect::new(0, 0, 20, 15);
         let mut buf = Buffer::empty(area);
         render(&headers, &rows, area, &mut buf, &TestTheme);
-        let got: String = buf.content.iter().map(|c| c.symbol().chars().next().unwrap_or(' ')).collect();
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
         // Should have inter-row separator (├)
         assert!(got.contains('├'), "Should have inter-row separator");
     }
@@ -316,7 +398,11 @@ mod tests {
         let area = Rect::new(0, 0, 20, 10);
         let mut buf = Buffer::empty(area);
         render(&headers, &rows, area, &mut buf, &TestTheme);
-        let got: String = buf.content.iter().map(|c| c.symbol().chars().next().unwrap_or(' ')).collect();
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
         assert!(got.contains("A"));
         assert!(got.contains('┌'), "Should have top border");
         assert!(got.contains('└'), "Should have bottom border");
@@ -339,7 +425,11 @@ mod tests {
         let area = Rect::new(0, 0, 15, 10);
         let mut buf = Buffer::empty(area);
         render(&headers, &rows, area, &mut buf, &TestTheme);
-        let got: String = buf.content.iter().map(|c| c.symbol().chars().next().unwrap_or(' ')).collect();
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
         assert!(got.contains('┌'), "Top-left corner");
         assert!(got.contains('┐'), "Top-right corner");
         assert!(got.contains('└'), "Bottom-left corner");

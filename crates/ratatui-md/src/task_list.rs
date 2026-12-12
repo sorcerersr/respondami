@@ -9,12 +9,7 @@ use crate::height::wrapped_height;
 use crate::theme::MdTheme;
 use crate::types::TaskListItem;
 
-pub fn render(
-    items: &[TaskListItem],
-    area: Rect,
-    buf: &mut Buffer,
-    theme: &dyn MdTheme,
-) {
+pub fn render(items: &[TaskListItem], area: Rect, buf: &mut Buffer, theme: &dyn MdTheme) {
     if area.width == 0 || area.height == 0 || items.is_empty() {
         return;
     }
@@ -49,10 +44,13 @@ pub fn render(
         let mut lines: Vec<Line> = Vec::new();
         for (li, line) in item.text.lines.iter().enumerate() {
             if li == 0 {
-                let spans: Vec<Span> = vec![Span::styled(format!("{} ", checkbox), theme.list_bullet_style())]
-                    .into_iter()
-                    .chain(line.spans.iter().cloned())
-                    .collect();
+                let spans: Vec<Span> = vec![Span::styled(
+                    format!("{} ", checkbox),
+                    theme.list_bullet_style(),
+                )]
+                .into_iter()
+                .chain(line.spans.iter().cloned())
+                .collect();
                 lines.push(Line::from(spans));
             } else {
                 let spans: Vec<Span> = vec![Span::styled("   ", theme.list_bullet_style())]
@@ -64,7 +62,8 @@ pub fn render(
         }
         if lines.is_empty() {
             lines.push(Line::from(Span::styled(
-                format!("{} ", checkbox), theme.list_bullet_style()
+                format!("{} ", checkbox),
+                theme.list_bullet_style(),
             )));
         }
 
@@ -77,39 +76,71 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::{Color, Style, Modifier};
+    use ratatui::style::{Color, Modifier, Style};
 
     struct TestTheme;
     impl crate::theme::MdTheme for TestTheme {
-        fn text_style(&self) -> Style { Style::default() }
-        fn heading_style(&self) -> Style { Style::default().add_modifier(Modifier::BOLD) }
-        fn text_muted_color(&self) -> Color { Color::Gray }
-        fn link_style(&self) -> Style { Style::default().fg(Color::Blue) }
-        fn inline_code_style(&self) -> Style { Style::default().fg(Color::Cyan) }
-        fn list_bullet_style(&self) -> Style { Style::default().fg(Color::Green) }
-        fn code_block_style(&self) -> Style { Style::default().bg(Color::Rgb(30,30,30)) }
-        fn text_dim_color(&self) -> Color { Color::DarkGray }
-        fn text_muted_style(&self) -> Style { Style::default().fg(Color::DarkGray) }
+        fn text_style(&self) -> Style {
+            Style::default()
+        }
+        fn heading_style(&self) -> Style {
+            Style::default().add_modifier(Modifier::BOLD)
+        }
+        fn text_muted_color(&self) -> Color {
+            Color::Gray
+        }
+        fn link_style(&self) -> Style {
+            Style::default().fg(Color::Blue)
+        }
+        fn inline_code_style(&self) -> Style {
+            Style::default().fg(Color::Cyan)
+        }
+        fn list_bullet_style(&self) -> Style {
+            Style::default().fg(Color::Green)
+        }
+        fn code_block_style(&self) -> Style {
+            Style::default().bg(Color::Rgb(30, 30, 30))
+        }
+        fn text_dim_color(&self) -> Color {
+            Color::DarkGray
+        }
+        fn text_muted_style(&self) -> Style {
+            Style::default().fg(Color::DarkGray)
+        }
     }
 
     #[test]
     fn render_checked_item() {
-        let items = vec![TaskListItem { checked: true, text: Text::from("done") }];
+        let items = vec![TaskListItem {
+            checked: true,
+            text: Text::from("done"),
+        }];
         let area = Rect::new(0, 0, 20, 5);
         let mut buf = Buffer::empty(area);
         render(&items, area, &mut buf, &TestTheme);
-        let got: String = buf.content.iter().map(|c| c.symbol().chars().next().unwrap_or(' ')).collect();
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
         assert!(got.contains("☑"), "Should have checked box");
         assert!(got.contains("done"));
     }
 
     #[test]
     fn render_unchecked_item() {
-        let items = vec![TaskListItem { checked: false, text: Text::from("todo") }];
+        let items = vec![TaskListItem {
+            checked: false,
+            text: Text::from("todo"),
+        }];
         let area = Rect::new(0, 0, 20, 5);
         let mut buf = Buffer::empty(area);
         render(&items, area, &mut buf, &TestTheme);
-        let got: String = buf.content.iter().map(|c| c.symbol().chars().next().unwrap_or(' ')).collect();
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
         assert!(got.contains("☐"), "Should have unchecked box");
         assert!(got.contains("todo"));
     }
@@ -117,13 +148,23 @@ mod tests {
     #[test]
     fn render_mixed_checked_unchecked() {
         let items = vec![
-            TaskListItem { checked: true, text: Text::from("done") },
-            TaskListItem { checked: false, text: Text::from("todo") },
+            TaskListItem {
+                checked: true,
+                text: Text::from("done"),
+            },
+            TaskListItem {
+                checked: false,
+                text: Text::from("todo"),
+            },
         ];
         let area = Rect::new(0, 0, 20, 10);
         let mut buf = Buffer::empty(area);
         render(&items, area, &mut buf, &TestTheme);
-        let got: String = buf.content.iter().map(|c| c.symbol().chars().next().unwrap_or(' ')).collect();
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
         assert!(got.contains("☑"));
         assert!(got.contains("☐"));
     }
@@ -139,18 +180,31 @@ mod tests {
 
     #[test]
     fn render_item_with_empty_text() {
-        let items = vec![TaskListItem { checked: true, text: Text::from(vec![]) }];
+        let items = vec![TaskListItem {
+            checked: true,
+            text: Text::from(vec![]),
+        }];
         let area = Rect::new(0, 0, 20, 5);
         let mut buf = Buffer::empty(area);
         render(&items, area, &mut buf, &TestTheme);
-        let got: String = buf.content.iter().map(|c| c.symbol().chars().next().unwrap_or(' ')).collect();
-        assert!(got.contains("☑"), "Should render checkbox even with empty text");
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
+        assert!(
+            got.contains("☑"),
+            "Should render checkbox even with empty text"
+        );
     }
 
     #[test]
     fn render_wrapped_text() {
         let long = "a".repeat(80);
-        let items = vec![TaskListItem { checked: false, text: Text::from(long) }];
+        let items = vec![TaskListItem {
+            checked: false,
+            text: Text::from(long),
+        }];
         let area = Rect::new(0, 0, 20, 10);
         let mut buf = Buffer::empty(area);
         render(&items, area, &mut buf, &TestTheme);
@@ -159,7 +213,10 @@ mod tests {
 
     #[test]
     fn render_zero_area() {
-        let items = vec![TaskListItem { checked: false, text: Text::from("item") }];
+        let items = vec![TaskListItem {
+            checked: false,
+            text: Text::from("item"),
+        }];
         let area = Rect::new(0, 0, 0, 0);
         let mut buf = Buffer::empty(area);
         render(&items, area, &mut buf, &TestTheme);
@@ -168,9 +225,18 @@ mod tests {
     #[test]
     fn render_clipped_area() {
         let items = vec![
-            TaskListItem { checked: false, text: Text::from("item 1") },
-            TaskListItem { checked: false, text: Text::from("item 2") },
-            TaskListItem { checked: false, text: Text::from("item 3") },
+            TaskListItem {
+                checked: false,
+                text: Text::from("item 1"),
+            },
+            TaskListItem {
+                checked: false,
+                text: Text::from("item 2"),
+            },
+            TaskListItem {
+                checked: false,
+                text: Text::from("item 3"),
+            },
         ];
         let area = Rect::new(0, 0, 20, 2); // Only room for 1 item
         let mut buf = Buffer::empty(area);
@@ -182,7 +248,10 @@ mod tests {
 
     #[test]
     fn render_narrow_area_no_underflow() {
-        let items = vec![TaskListItem { checked: false, text: Text::from("item") }];
+        let items = vec![TaskListItem {
+            checked: false,
+            text: Text::from("item"),
+        }];
         for width in [1u16, 2, 3] {
             let area = Rect::new(0, 0, width, 5);
             let mut buf = Buffer::empty(area);

@@ -13,8 +13,8 @@ mod code;
 mod heading;
 mod height;
 mod list;
-mod parsing;
 mod paragraph;
+mod parsing;
 mod rule;
 mod table;
 mod task_list;
@@ -27,13 +27,17 @@ pub use parsing::MarkdownRenderer;
 pub use theme::MdTheme;
 #[doc(inline)]
 pub use types::{
-    compute_col_widths, wrapped_height, wrapped_line_count,
-    ContentBlock, HeightAware, ListItem, TaskListItem,
-    Line, Span, Text,
+    ContentBlock, HeightAware, Line, ListItem, Span, TaskListItem, Text, compute_col_widths,
+    wrapped_height, wrapped_line_count,
 };
 
 /// Render a single ContentBlock into a Rect area using a Buffer.
-pub fn render_block(block: &ContentBlock, area: ratatui::layout::Rect, buf: &mut ratatui::buffer::Buffer, theme: &dyn MdTheme) {
+pub fn render_block(
+    block: &ContentBlock,
+    area: ratatui::layout::Rect,
+    buf: &mut ratatui::buffer::Buffer,
+    theme: &dyn MdTheme,
+) {
     types::render_block(block, area, buf, theme)
 }
 
@@ -42,22 +46,40 @@ pub fn render_block(block: &ContentBlock, area: ratatui::layout::Rect, buf: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::{Color, Style};
     use pulldown_cmark::Options;
+    use ratatui::style::{Color, Style};
 
     /// Minimal MdTheme implementation for tests.
     struct TestTheme;
 
     impl MdTheme for TestTheme {
-        fn text_style(&self) -> Style { Style::default() }
-        fn heading_style(&self) -> Style { Style::default().add_modifier(ratatui::style::Modifier::BOLD) }
-        fn text_muted_color(&self) -> Color { Color::Gray }
-        fn link_style(&self) -> Style { Style::default().fg(Color::Blue) }
-        fn inline_code_style(&self) -> Style { Style::default().fg(Color::Cyan) }
-        fn list_bullet_style(&self) -> Style { Style::default().fg(Color::Green) }
-        fn code_block_style(&self) -> Style { Style::default().bg(Color::Rgb(30, 30, 30)) }
-        fn text_dim_color(&self) -> Color { Color::DarkGray }
-        fn text_muted_style(&self) -> Style { Style::default().fg(Color::DarkGray) }
+        fn text_style(&self) -> Style {
+            Style::default()
+        }
+        fn heading_style(&self) -> Style {
+            Style::default().add_modifier(ratatui::style::Modifier::BOLD)
+        }
+        fn text_muted_color(&self) -> Color {
+            Color::Gray
+        }
+        fn link_style(&self) -> Style {
+            Style::default().fg(Color::Blue)
+        }
+        fn inline_code_style(&self) -> Style {
+            Style::default().fg(Color::Cyan)
+        }
+        fn list_bullet_style(&self) -> Style {
+            Style::default().fg(Color::Green)
+        }
+        fn code_block_style(&self) -> Style {
+            Style::default().bg(Color::Rgb(30, 30, 30))
+        }
+        fn text_dim_color(&self) -> Color {
+            Color::DarkGray
+        }
+        fn text_muted_style(&self) -> Style {
+            Style::default().fg(Color::DarkGray)
+        }
     }
 
     // ─── Table parsing tests (from old markdown/tests.rs) ───
@@ -70,10 +92,17 @@ mod tests {
         let result = renderer.render(markdown);
 
         // Should produce a Table block
-        let table_blocks: Vec<&ContentBlock> = result.iter()
+        let table_blocks: Vec<&ContentBlock> = result
+            .iter()
             .filter(|b| matches!(b, ContentBlock::Table { .. }))
             .collect();
-        assert_eq!(table_blocks.len(), 1, "Expected 1 table block, got {}:\n{:?}", table_blocks.len(), result);
+        assert_eq!(
+            table_blocks.len(),
+            1,
+            "Expected 1 table block, got {}:\n{:?}",
+            table_blocks.len(),
+            result
+        );
 
         if let ContentBlock::Table { headers, rows } = table_blocks[0] {
             assert_eq!(headers, &["Name", "Value"]);
@@ -89,13 +118,24 @@ mod tests {
         let markdown = "| Name | Value |\n|------|-------|\n| A    | 1     |\n| B    | 2     |";
         let result = renderer.render(markdown);
 
-        if let Some(ContentBlock::Table { headers, rows }) = result.iter().find(|b| matches!(b, ContentBlock::Table { .. })) {
+        if let Some(ContentBlock::Table { headers, rows }) = result
+            .iter()
+            .find(|b| matches!(b, ContentBlock::Table { .. }))
+        {
             // Headers should appear once
             assert_eq!(headers, &["Name", "Value"]);
             // Data rows should not contain header values
             for row in rows {
-                assert!(!row.iter().any(|c| c == "Name"), "Header 'Name' found in data row: {:?}", row);
-                assert!(!row.iter().any(|c| c == "Value"), "Header 'Value' found in data row: {:?}", row);
+                assert!(
+                    !row.iter().any(|c| c == "Name"),
+                    "Header 'Name' found in data row: {:?}",
+                    row
+                );
+                assert!(
+                    !row.iter().any(|c| c == "Value"),
+                    "Header 'Value' found in data row: {:?}",
+                    row
+                );
             }
             assert_eq!(rows.len(), 2);
         } else {
@@ -110,7 +150,10 @@ mod tests {
         let markdown = "| X | Y |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |";
         let result = renderer.render(markdown);
 
-        if let Some(ContentBlock::Table { headers, rows }) = result.iter().find(|b| matches!(b, ContentBlock::Table { .. })) {
+        if let Some(ContentBlock::Table { headers, rows }) = result
+            .iter()
+            .find(|b| matches!(b, ContentBlock::Table { .. }))
+        {
             assert_eq!(headers, &["X", "Y"]);
             assert_eq!(rows.len(), 2);
             assert_eq!(rows[0], vec!["1", "2"]);
@@ -127,11 +170,21 @@ mod tests {
         let markdown = "| A | Short |\n|---|-------|\n| Long text | B |";
         let result = renderer.render(markdown);
 
-        if let Some(ContentBlock::Table { headers, rows }) = result.iter().find(|b| matches!(b, ContentBlock::Table { .. })) {
+        if let Some(ContentBlock::Table { headers, rows }) = result
+            .iter()
+            .find(|b| matches!(b, ContentBlock::Table { .. }))
+        {
             // Column widths should accommodate the longest content
-            let height = result.iter().find(|b| matches!(b, ContentBlock::Table { .. }))
-                .map(|b| b.height(40, &theme)).unwrap();
-            assert!(height >= 5, "Table height should accommodate borders and rows: {}", height);
+            let height = result
+                .iter()
+                .find(|b| matches!(b, ContentBlock::Table { .. }))
+                .map(|b| b.height(40, &theme))
+                .unwrap();
+            assert!(
+                height >= 5,
+                "Table height should accommodate borders and rows: {}",
+                height
+            );
             assert_eq!(headers.len(), 2);
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0][0], "Long text");
@@ -149,8 +202,17 @@ mod tests {
         assert!(normalized.contains("- Item 3"));
         let options = Options::empty();
         let mut parser = pulldown_cmark::Parser::new_ext(&normalized, options);
-        let has_list = parser.any(|e| matches!(e, pulldown_cmark::Event::Start(pulldown_cmark::Tag::List(_))));
-        assert!(has_list, "Normalized markdown should parse as list: {}", normalized);
+        let has_list = parser.any(|e| {
+            matches!(
+                e,
+                pulldown_cmark::Event::Start(pulldown_cmark::Tag::List(_))
+            )
+        });
+        assert!(
+            has_list,
+            "Normalized markdown should parse as list: {}",
+            normalized
+        );
     }
 
     #[test]
@@ -166,13 +228,24 @@ mod tests {
         let result = renderer.render(md);
 
         // Should produce a List block with 3 items
-        let list_blocks: Vec<&ContentBlock> = result.iter()
+        let list_blocks: Vec<&ContentBlock> = result
+            .iter()
             .filter(|b| matches!(b, ContentBlock::List { .. }))
             .collect();
-        assert!(!list_blocks.is_empty(), "Expected at least 1 list block, got:\n{:?}", result);
+        assert!(
+            !list_blocks.is_empty(),
+            "Expected at least 1 list block, got:\n{:?}",
+            result
+        );
 
         if let ContentBlock::List { items, .. } = list_blocks[0] {
-            assert_eq!(items.len(), 3, "Expected 3 items, got {}: {:?}", items.len(), items);
+            assert_eq!(
+                items.len(),
+                3,
+                "Expected 3 items, got {}: {:?}",
+                items.len(),
+                items
+            );
         }
     }
 
@@ -184,23 +257,55 @@ mod tests {
         let md = "- First item\n- Second item\n- Third item";
         let result = renderer.render(md);
 
-        let list_blocks: Vec<&ContentBlock> = result.iter()
+        let list_blocks: Vec<&ContentBlock> = result
+            .iter()
             .filter(|b| matches!(b, ContentBlock::List { .. }))
             .collect();
-        assert!(!list_blocks.is_empty(), "Expected list block, got: {:?}", result);
+        assert!(
+            !list_blocks.is_empty(),
+            "Expected list block, got: {:?}",
+            result
+        );
 
         if let ContentBlock::List { items, .. } = list_blocks[0] {
             assert_eq!(items.len(), 3);
             // Each item must have non-empty text
             for (i, item) in items.iter().enumerate() {
-                let text: String = item.text.lines.iter()
+                let text: String = item
+                    .text
+                    .lines
+                    .iter()
                     .flat_map(|l| l.spans.iter().map(|s| &*s.content))
                     .collect();
                 assert!(!text.is_empty(), "Item {} has empty text", i);
             }
-            assert!(items[0].text.lines.iter().flat_map(|l| l.spans.iter().map(|s| &*s.content)).collect::<String>().contains("First"));
-            assert!(items[1].text.lines.iter().flat_map(|l| l.spans.iter().map(|s| &*s.content)).collect::<String>().contains("Second"));
-            assert!(items[2].text.lines.iter().flat_map(|l| l.spans.iter().map(|s| &*s.content)).collect::<String>().contains("Third"));
+            assert!(
+                items[0]
+                    .text
+                    .lines
+                    .iter()
+                    .flat_map(|l| l.spans.iter().map(|s| &*s.content))
+                    .collect::<String>()
+                    .contains("First")
+            );
+            assert!(
+                items[1]
+                    .text
+                    .lines
+                    .iter()
+                    .flat_map(|l| l.spans.iter().map(|s| &*s.content))
+                    .collect::<String>()
+                    .contains("Second")
+            );
+            assert!(
+                items[2]
+                    .text
+                    .lines
+                    .iter()
+                    .flat_map(|l| l.spans.iter().map(|s| &*s.content))
+                    .collect::<String>()
+                    .contains("Third")
+            );
         }
     }
 
@@ -211,10 +316,33 @@ mod tests {
         let md = "1. Alpha\n2. Beta\n3. Gamma";
         let result = renderer.render(md);
 
-        if let Some(ContentBlock::List { ordered: true, items, .. }) = result.iter().find(|b| matches!(b, ContentBlock::List { .. })) {
+        if let Some(ContentBlock::List {
+            ordered: true,
+            items,
+            ..
+        }) = result
+            .iter()
+            .find(|b| matches!(b, ContentBlock::List { .. }))
+        {
             assert_eq!(items.len(), 3);
-            assert!(items[0].text.lines.iter().flat_map(|l| l.spans.iter().map(|s| &*s.content)).collect::<String>().contains("Alpha"));
-            assert!(items[1].text.lines.iter().flat_map(|l| l.spans.iter().map(|s| &*s.content)).collect::<String>().contains("Beta"));
+            assert!(
+                items[0]
+                    .text
+                    .lines
+                    .iter()
+                    .flat_map(|l| l.spans.iter().map(|s| &*s.content))
+                    .collect::<String>()
+                    .contains("Alpha")
+            );
+            assert!(
+                items[1]
+                    .text
+                    .lines
+                    .iter()
+                    .flat_map(|l| l.spans.iter().map(|s| &*s.content))
+                    .collect::<String>()
+                    .contains("Beta")
+            );
         } else {
             panic!("Expected ordered list block, got: {:?}", result);
         }
@@ -227,12 +355,22 @@ mod tests {
         let md = "- Use `cargo test` to run tests";
         let result = renderer.render(md);
 
-        if let Some(ContentBlock::List { items, .. }) = result.iter().find(|b| matches!(b, ContentBlock::List { .. })) {
+        if let Some(ContentBlock::List { items, .. }) = result
+            .iter()
+            .find(|b| matches!(b, ContentBlock::List { .. }))
+        {
             assert_eq!(items.len(), 1);
-            let text: String = items[0].text.lines.iter()
+            let text: String = items[0]
+                .text
+                .lines
+                .iter()
                 .flat_map(|l| l.spans.iter().map(|s| &*s.content))
                 .collect();
-            assert!(text.contains("cargo test"), "Item text should contain inline code: {}", text);
+            assert!(
+                text.contains("cargo test"),
+                "Item text should contain inline code: {}",
+                text
+            );
         } else {
             panic!("Expected list block, got: {:?}", result);
         }
@@ -247,41 +385,90 @@ mod tests {
         let result = renderer.render(md);
 
         // Should produce one ordered list block
-        let list_blocks: Vec<&ContentBlock> = result.iter()
+        let list_blocks: Vec<&ContentBlock> = result
+            .iter()
             .filter(|b| matches!(b, ContentBlock::List { .. }))
             .collect();
-        assert_eq!(list_blocks.len(), 1, "Expected 1 list block, got: {:?}", result);
+        assert_eq!(
+            list_blocks.len(),
+            1,
+            "Expected 1 list block, got: {:?}",
+            result
+        );
 
-        if let ContentBlock::List { ordered: true, items, .. } = list_blocks[0] {
-            assert_eq!(items.len(), 2, "Expected 2 top-level items, got: {:?}", items);
+        if let ContentBlock::List {
+            ordered: true,
+            items,
+            ..
+        } = list_blocks[0]
+        {
+            assert_eq!(
+                items.len(),
+                2,
+                "Expected 2 top-level items, got: {:?}",
+                items
+            );
             // Item 1 should have 3 children
-            assert_eq!(items[0].children.len(), 3, "First item should have 3 children, got: {:?}", items[0]);
+            assert_eq!(
+                items[0].children.len(),
+                3,
+                "First item should have 3 children, got: {:?}",
+                items[0]
+            );
             // Item 2 should have 3 children
-            assert_eq!(items[1].children.len(), 3, "Second item should have 3 children, got: {:?}", items[1]);
+            assert_eq!(
+                items[1].children.len(),
+                3,
+                "Second item should have 3 children, got: {:?}",
+                items[1]
+            );
             // Check item texts
-            let item1_text: String = items[0].text.lines.iter()
+            let item1_text: String = items[0]
+                .text
+                .lines
+                .iter()
                 .flat_map(|l| l.spans.iter().map(|s| &*s.content))
                 .collect();
-            assert!(item1_text.contains("First main point"), "Item 1 text: {}", item1_text);
-            let item2_text: String = items[1].text.lines.iter()
+            assert!(
+                item1_text.contains("First main point"),
+                "Item 1 text: {}",
+                item1_text
+            );
+            let item2_text: String = items[1]
+                .text
+                .lines
+                .iter()
                 .flat_map(|l| l.spans.iter().map(|s| &*s.content))
                 .collect();
-            assert!(item2_text.contains("Second main point"), "Item 2 text: {}", item2_text);
+            assert!(
+                item2_text.contains("Second main point"),
+                "Item 2 text: {}",
+                item2_text
+            );
             // Check children texts
             for (i, child) in items[0].children.iter().enumerate() {
-                let text: String = child.text.lines.iter()
+                let text: String = child
+                    .text
+                    .lines
+                    .iter()
                     .flat_map(|l| l.spans.iter().map(|s| &*s.content))
                     .collect();
                 assert!(!text.is_empty(), "Child {} of item 1 has empty text", i);
             }
             assert_eq!(
-                items[0].children[0].text.lines.iter()
+                items[0].children[0]
+                    .text
+                    .lines
+                    .iter()
                     .flat_map(|l| l.spans.iter().map(|s| &*s.content))
                     .collect::<String>(),
                 "Item A"
             );
             assert_eq!(
-                items[1].children[0].text.lines.iter()
+                items[1].children[0]
+                    .text
+                    .lines
+                    .iter()
                     .flat_map(|l| l.spans.iter().map(|s| &*s.content))
                     .collect::<String>(),
                 "Item X"
@@ -333,10 +520,7 @@ mod tests {
 
     #[test]
     fn wrapped_height_multi_line() {
-        let text = Text::from(vec![
-            Line::from("hello"),
-            Line::from("world"),
-        ]);
+        let text = Text::from(vec![Line::from("hello"), Line::from("world")]);
         assert_eq!(wrapped_height(&text, 40), 2);
     }
 
@@ -349,10 +533,7 @@ mod tests {
 
     #[test]
     fn wrapped_height_zero_width() {
-        let text = Text::from(vec![
-            Line::from("hello"),
-            Line::from("world"),
-        ]);
+        let text = Text::from(vec![Line::from("hello"), Line::from("world")]);
         assert_eq!(wrapped_height(&text, 0), 2);
     }
 
@@ -406,7 +587,12 @@ mod tests {
         // With narrow width, the long cell wraps → more rows
         let h_narrow = block.height(20, &TestTheme);
         let h_wide = block.height(80, &TestTheme);
-        assert!(h_narrow > h_wide, "narrow table should be taller: {} > {}", h_narrow, h_wide);
+        assert!(
+            h_narrow > h_wide,
+            "narrow table should be taller: {} > {}",
+            h_narrow,
+            h_wide
+        );
     }
 
     #[test]
@@ -415,8 +601,16 @@ mod tests {
             ordered: false,
             start: 1,
             items: vec![
-                ListItem { text: Text::from("item 1"), children: vec![], checked: None },
-                ListItem { text: Text::from("item 2"), children: vec![], checked: None },
+                ListItem {
+                    text: Text::from("item 1"),
+                    children: vec![],
+                    checked: None,
+                },
+                ListItem {
+                    text: Text::from("item 2"),
+                    children: vec![],
+                    checked: None,
+                },
             ],
         };
         // 2 items × (1 line + 1 blank) = 4
@@ -428,16 +622,22 @@ mod tests {
         let block = ContentBlock::List {
             ordered: false,
             start: 1,
-            items: vec![
-                ListItem {
-                    text: Text::from("parent"),
-                    children: vec![
-                        ListItem { text: Text::from("child 1"), children: vec![], checked: None },
-                        ListItem { text: Text::from("child 2"), children: vec![], checked: None },
-                    ],
-                    checked: None,
-                },
-            ],
+            items: vec![ListItem {
+                text: Text::from("parent"),
+                children: vec![
+                    ListItem {
+                        text: Text::from("child 1"),
+                        children: vec![],
+                        checked: None,
+                    },
+                    ListItem {
+                        text: Text::from("child 2"),
+                        children: vec![],
+                        checked: None,
+                    },
+                ],
+                checked: None,
+            }],
         };
         // parent (2) + child1 (2) + child2 (2) = 6
         assert_eq!(block.height(40, &TestTheme), 6);
@@ -447,8 +647,14 @@ mod tests {
     fn task_list_height() {
         let block = ContentBlock::TaskList {
             items: vec![
-                TaskListItem { checked: false, text: Text::from("task 1") },
-                TaskListItem { checked: true, text: Text::from("task 2") },
+                TaskListItem {
+                    checked: false,
+                    text: Text::from("task 1"),
+                },
+                TaskListItem {
+                    checked: true,
+                    text: Text::from("task 2"),
+                },
             ],
         };
         assert_eq!(block.height(40, &TestTheme), 4); // 2 items × 2
@@ -532,8 +738,13 @@ mod tests {
 
         // Ordered list: bullet width = 4, text_width = width - 4
         let ordered = ContentBlock::List {
-            ordered: true, start: 1,
-            items: vec![ListItem { text: Text::from(long_text.clone()), children: vec![], checked: None }],
+            ordered: true,
+            start: 1,
+            items: vec![ListItem {
+                text: Text::from(long_text.clone()),
+                children: vec![],
+                checked: None,
+            }],
         };
         let ordered_h = ordered.height(80, &theme);
         // text_width = 76, 77 chars wraps to 2 lines, +1 = 3
@@ -541,14 +752,22 @@ mod tests {
 
         // Unordered list: bullet width = 2, text_width = width - 4 (same in height calc)
         let unordered = ContentBlock::List {
-            ordered: false, start: 1,
-            items: vec![ListItem { text: Text::from(long_text), children: vec![], checked: None }],
+            ordered: false,
+            start: 1,
+            items: vec![ListItem {
+                text: Text::from(long_text),
+                children: vec![],
+                checked: None,
+            }],
         };
         let unordered_h = unordered.height(80, &theme);
         // text_width = 76 (height calc uses -4 for all lists), 77 chars wraps to 2, +1 = 3
         // But rendering uses text_width = 78 (bullet "• " = 2), so 77 chars = 1 line
         // This means height OVERESTIMATES for unordered lists by 1 row
-        assert_eq!(unordered_h, 3, "unordered list height (overestimates vs rendering)");
+        assert_eq!(
+            unordered_h, 3,
+            "unordered list height (overestimates vs rendering)"
+        );
     }
 
     /// Regression test: verify cumulative block heights match expected scroll positions.
@@ -561,12 +780,15 @@ mod tests {
 
         let width = 80;
         let mut cumulative = 0usize;
-        let expected: Vec<(usize, usize)> = blocks.iter().map(|b| {
-            let h = b.height(width, &theme);
-            let start = cumulative;
-            cumulative += h;
-            (start, h)
-        }).collect();
+        let expected: Vec<(usize, usize)> = blocks
+            .iter()
+            .map(|b| {
+                let h = b.height(width, &theme);
+                let start = cumulative;
+                cumulative += h;
+                (start, h)
+            })
+            .collect();
 
         // Verify: clip_start of 3 should skip blocks 0-1 and render from block 2
         let clip_start = 3;
@@ -578,7 +800,11 @@ mod tests {
         }
         // Block 0 (H1): start=0, h=2, end=2 <= 3 → skip
         // Block 1 (Para 1): start=2, h=2, end=4 > 3 → render
-        assert_eq!(skip_count, 1, "clip_start={} should skip {} blocks", clip_start, skip_count);
+        assert_eq!(
+            skip_count, 1,
+            "clip_start={} should skip {} blocks",
+            clip_start, skip_count
+        );
     }
 
     /// Regression: content cut-off bug
@@ -661,17 +887,25 @@ Even more content to push the total height past any reasonable viewport.
             let h = block.height(width, &theme);
             let label = match block {
                 ContentBlock::Paragraph { text } => {
-                    let preview: String = text.lines.iter()
+                    let preview: String = text
+                        .lines
+                        .iter()
                         .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref().to_string()))
                         .collect::<String>()
-                        .chars().take(40).collect();
+                        .chars()
+                        .take(40)
+                        .collect();
                     format!("Paragraph({})", preview)
                 }
                 ContentBlock::Heading { level, text } => {
-                    let preview: String = text.lines.iter()
+                    let preview: String = text
+                        .lines
+                        .iter()
                         .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref().to_string()))
                         .collect::<String>()
-                        .chars().take(40).collect();
+                        .chars()
+                        .take(40)
+                        .collect();
                     format!("H{}({})", level, preview)
                 }
                 ContentBlock::CodeBlock { lang, content } => {
@@ -697,6 +931,10 @@ Even more content to push the total height past any reasonable viewport.
 
         // The total height should be large enough to contain all content.
         // If content is cut off, total_height < actual rendered height.
-        assert!(total_height > 60, "total height {} seems too small — content would be cut off", total_height);
+        assert!(
+            total_height > 60,
+            "total height {} seems too small — content would be cut off",
+            total_height
+        );
     }
 }

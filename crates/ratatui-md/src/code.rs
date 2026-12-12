@@ -23,12 +23,15 @@ pub fn render(lang: &str, content: &str, area: Rect, buf: &mut Buffer, theme: &d
 
     if inner.width > 0 && inner.height > 0 {
         let title = if lang.is_empty() { "Code" } else { lang };
-        let mut lines: Vec<Line> = vec![
-            Line::from(Span::styled(format!(" {} ", title), Style::default().fg(theme.text_dim_color()))),
-        ];
-        lines.extend(content.lines().map(|line| {
-            Line::from(Span::styled(line.to_string(), theme.inline_code_style()))
-        }));
+        let mut lines: Vec<Line> = vec![Line::from(Span::styled(
+            format!(" {} ", title),
+            Style::default().fg(theme.text_dim_color()),
+        ))];
+        lines.extend(
+            content
+                .lines()
+                .map(|line| Line::from(Span::styled(line.to_string(), theme.inline_code_style()))),
+        );
         let text = Text::from(lines);
         let para = Paragraph::new(text).wrap(Wrap { trim: false });
         para.render(inner, buf);
@@ -38,19 +41,37 @@ pub fn render(lang: &str, content: &str, area: Rect, buf: &mut Buffer, theme: &d
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::{Color, Style, Modifier};
+    use ratatui::style::{Color, Modifier, Style};
 
     struct TestTheme;
     impl crate::theme::MdTheme for TestTheme {
-        fn text_style(&self) -> Style { Style::default() }
-        fn heading_style(&self) -> Style { Style::default().add_modifier(Modifier::BOLD) }
-        fn text_muted_color(&self) -> Color { Color::Gray }
-        fn link_style(&self) -> Style { Style::default().fg(Color::Blue) }
-        fn inline_code_style(&self) -> Style { Style::default().fg(Color::Cyan) }
-        fn list_bullet_style(&self) -> Style { Style::default().fg(Color::Green) }
-        fn code_block_style(&self) -> Style { Style::default().bg(Color::Rgb(30,30,30)) }
-        fn text_dim_color(&self) -> Color { Color::DarkGray }
-        fn text_muted_style(&self) -> Style { Style::default().fg(Color::DarkGray) }
+        fn text_style(&self) -> Style {
+            Style::default()
+        }
+        fn heading_style(&self) -> Style {
+            Style::default().add_modifier(Modifier::BOLD)
+        }
+        fn text_muted_color(&self) -> Color {
+            Color::Gray
+        }
+        fn link_style(&self) -> Style {
+            Style::default().fg(Color::Blue)
+        }
+        fn inline_code_style(&self) -> Style {
+            Style::default().fg(Color::Cyan)
+        }
+        fn list_bullet_style(&self) -> Style {
+            Style::default().fg(Color::Green)
+        }
+        fn code_block_style(&self) -> Style {
+            Style::default().bg(Color::Rgb(30, 30, 30))
+        }
+        fn text_dim_color(&self) -> Color {
+            Color::DarkGray
+        }
+        fn text_muted_style(&self) -> Style {
+            Style::default().fg(Color::DarkGray)
+        }
     }
 
     #[test]
@@ -58,7 +79,11 @@ mod tests {
         let area = Rect::new(0, 0, 20, 5);
         let mut buf = Buffer::empty(area);
         render("rust", "fn main() {}", area, &mut buf, &TestTheme);
-        let got: String = buf.content.iter().map(|c| c.symbol().chars().next().unwrap_or(' ')).collect();
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
         assert!(got.contains("rust"), "Should contain language title");
         assert!(got.contains("fn main"), "Should contain code");
     }
@@ -68,16 +93,33 @@ mod tests {
         let area = Rect::new(0, 0, 20, 5);
         let mut buf = Buffer::empty(area);
         render("", "let x = 1;", area, &mut buf, &TestTheme);
-        let got: String = buf.content.iter().map(|c| c.symbol().chars().next().unwrap_or(' ')).collect();
-        assert!(got.contains("Code"), "Should show 'Code' for empty language");
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
+        assert!(
+            got.contains("Code"),
+            "Should show 'Code' for empty language"
+        );
     }
 
     #[test]
     fn render_multiline_content() {
         let area = Rect::new(0, 0, 20, 8);
         let mut buf = Buffer::empty(area);
-        render("python", "def foo():\n    return 1", area, &mut buf, &TestTheme);
-        let got: String = buf.content.iter().map(|c| c.symbol().chars().next().unwrap_or(' ')).collect();
+        render(
+            "python",
+            "def foo():\n    return 1",
+            area,
+            &mut buf,
+            &TestTheme,
+        );
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
         assert!(got.contains("def foo"));
         assert!(got.contains("return 1"));
     }
@@ -87,7 +129,11 @@ mod tests {
         let area = Rect::new(0, 0, 20, 4);
         let mut buf = Buffer::empty(area);
         render("txt", "", area, &mut buf, &TestTheme);
-        let got: String = buf.content.iter().map(|c| c.symbol().chars().next().unwrap_or(' ')).collect();
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
         assert!(got.contains("txt"), "Should still show language title");
     }
 
@@ -126,9 +172,15 @@ mod tests {
         let x_count = buf.content.iter().filter(|c| c.symbol() == "x").count();
         assert_eq!(x_count, 40, "all 40 chars must render, none clipped");
         let full_row_exists = (0..area.height).any(|y| {
-            (0..area.width).filter(|x| buf[(*x, y)].symbol() == "x").count() == 20
+            (0..area.width)
+                .filter(|x| buf[(*x, y)].symbol() == "x")
+                .count()
+                == 20
         });
-        assert!(full_row_exists, "a full 20-char wrapped row must be present");
+        assert!(
+            full_row_exists,
+            "a full 20-char wrapped row must be present"
+        );
     }
 
     #[test]
@@ -160,7 +212,9 @@ mod tests {
         }
         // The tail of the title ("age ") must be present: find 'a','g','e' in sequence.
         let tail = "age";
-        let tail_found = rendered.windows(3).any(|w| w == tail.chars().collect::<Vec<_>>().as_slice());
+        let tail_found = rendered
+            .windows(3)
+            .any(|w| w == tail.chars().collect::<Vec<_>>().as_slice());
         assert!(tail_found, "title tail {tail:?} must render, not clip");
     }
 }
