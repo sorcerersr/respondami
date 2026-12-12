@@ -49,9 +49,12 @@ pub enum ImageError {
     /// I/O failure reading the file.
     #[error("io error: {0}")]
     Io(String),
-    /// The image could not be decoded.
-    #[error("failed to decode image")]
-    DecodeFailed,
+    /// The image could not be decoded (corrupt data, unsupported codec variant).
+    #[error("failed to decode image: {0}")]
+    DecodeFailed(String),
+    /// The decoded image could not be re-encoded.
+    #[error("failed to encode image: {0}")]
+    EncodeFailed(String),
 }
 
 /// Maximum post-resize dimension (width or height), preserving aspect ratio.
@@ -71,11 +74,37 @@ pub fn sniff_mime(bytes: &[u8]) -> Result<&'static str, ImageError> {
         Ok("image/gif")
     } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         Ok("image/webp")
-    } else if bytes.starts_with(b"BM") {
+    } else if bytes.starts_with(b"BM") && is_valid_bmp(bytes) {
         Ok("image/bmp")
     } else {
         Err(ImageError::Unsupported)
     }
+}
+
+/// Validate a BMP beyond the 2-byte `BM` tag (review M-7): the tag alone
+/// matches any text file starting with "BM". Requires the full 14-byte
+/// BITMAPFILEHEADER shape — reserved fields zero, a plausible little-endian
+/// file size (at least the header, at most the actual length), and a valid
+/// DIB header size at bytes 14..18 (one of the six documented values). A text
+/// file starting with "BM" will not survive this, so it falls through to the
+/// text path instead of a hard decode error.
+fn is_valid_bmp(bytes: &[u8]) -> bool {
+    if bytes.len() < 18 {
+        return false;
+    }
+    // Reserved fields (bytes 6..10) must be zero.
+    if bytes[6..10] != [0, 0, 0, 0] {
+        return false;
+    }
+    // File size (LE u32 at 2..6) must be plausible: >= header size and not
+    // beyond the actual input (review M-2/pass-19).
+    let declared = u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]);
+    if declared < 14 || usize::try_from(declared).is_err() || declared as usize > bytes.len() {
+        return false;
+    }
+    // DIB header size (LE u32 at 14..18) must be one of the documented values.
+    let dib = u32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
+    matches!(dib, 12 | 40 | 56 | 64 | 108 | 124)
 }
 
 /// Normalize an image file into a base64 [`ImageContent`].
@@ -92,14 +121,16 @@ pub fn process_image(path: &Path) -> Result<ImageContent, ImageError> {
 /// Pipeline: sniff → (reject animated GIF) → decode → resize (2000px,
 /// Lanczos3) → re-encode (JPEG; PNG/GIF/WebP/BMP → PNG) → byte cap → base64.
 ///
-/// The `read` tool funnels all image ingestion through this function via
-/// `process_image`, so every attached image is normalized identically.
+/// The `read` tool funnels all image ingestion through this function (after
+/// its capped file read), so every attached image is normalized identically.
+/// [`process_image`] is a convenience wrapper kept for callers that already
+/// hold a path.
 pub fn process_image_bytes(bytes: &[u8]) -> Result<ImageContent, ImageError> {
     let mime = sniff_mime(bytes)?;
     if mime == "image/gif" && is_animated_gif(bytes)? {
         return Err(ImageError::Unsupported);
     }
-    let img = image::load_from_memory(bytes).map_err(|e| ImageError::Io(format!("decode failed: {e}")))?;
+    let img = image::load_from_memory(bytes).map_err(|e| ImageError::DecodeFailed(e.to_string()))?;
     let resized = if img.width() > MAX_DIMENSION || img.height() > MAX_DIMENSION {
         img.resize(
             MAX_DIMENSION,
@@ -110,13 +141,15 @@ pub fn process_image_bytes(bytes: &[u8]) -> Result<ImageContent, ImageError> {
         img
     };
     let (width, height) = (resized.width(), resized.height());
-    let encoded = re_encode(&resized, mime)?;
+    let (encoded, out_mime) = re_encode(&resized, mime)?;
     if encoded.len() > MAX_ENCODED_BYTES {
         return Err(ImageError::TooLarge);
     }
     Ok(ImageContent {
         data: STANDARD.encode(&encoded),
-        mime_type: mime.to_string(),
+        // The MIME of the format actually written (review L-9) — a GIF/WebP
+        // re-encoded to PNG must not keep its original label.
+        mime_type: out_mime,
         width,
         height,
     })
@@ -136,15 +169,16 @@ pub fn estimate_image_tokens(width: u32, height: u32) -> u32 {
 /// re-encoded to PNG (lossless, universally accepted). Default encoder
 /// quality is used — the byte cap bounds size and the base64 is frozen at
 /// this point.
-fn re_encode(img: &image::DynamicImage, mime: &str) -> Result<Vec<u8>, ImageError> {
-    let format = if mime == "image/jpeg" {
-        ImageFormat::Jpeg
+fn re_encode(img: &image::DynamicImage, mime: &str) -> Result<(Vec<u8>, String), ImageError> {
+    let (format, out_mime) = if mime == "image/jpeg" {
+        (ImageFormat::Jpeg, "image/jpeg")
     } else {
-        ImageFormat::Png
+        (ImageFormat::Png, "image/png")
     };
     let mut buf = Cursor::new(Vec::new());
-    img.write_to(&mut buf, format).map_err(|e| ImageError::Io(format!("encode failed: {e}")))?;
-    Ok(buf.into_inner())
+    img.write_to(&mut buf, format)
+        .map_err(|e| ImageError::EncodeFailed(e.to_string()))?;
+    Ok((buf.into_inner(), out_mime.to_string()))
 }
 
 /// Returns `true` if the GIF has more than one frame (animated).

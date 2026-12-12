@@ -29,11 +29,7 @@ async fn read_file_full() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("hello.txt"), "line1\nline2\nline3\n").unwrap();
 
-    let result = run_read(
-        dir.path(),
-        serde_json::json!({ "path": "hello.txt" }),
-    )
-    .await;
+    let result = run_read(dir.path(), serde_json::json!({ "path": "hello.txt" })).await;
 
     assert!(result.is_ok(), "unexpected error: {:?}", result.err());
     let content = result.unwrap();
@@ -70,11 +66,7 @@ async fn read_file_with_offset() {
 #[tokio::test]
 async fn read_file_with_offset_and_limit() {
     let dir = TempDir::new().unwrap();
-    std::fs::write(
-        dir.path().join("data.txt"),
-        "a\nb\nc\nd\ne\n",
-    )
-    .unwrap();
+    std::fs::write(dir.path().join("data.txt"), "a\nb\nc\nd\ne\n").unwrap();
 
     let result = run_read(
         dir.path(),
@@ -131,7 +123,10 @@ async fn read_offset_zero_on_empty_file_is_beyond_end() {
     )
     .await;
 
-    assert!(result.is_err(), "offset=0 must be rejected, got: {result:?}");
+    assert!(
+        result.is_err(),
+        "offset=0 must be rejected, got: {result:?}"
+    );
     let err = result.unwrap_err().to_string();
     assert!(err.contains("beyond end of file"));
 }
@@ -271,11 +266,7 @@ async fn read_trailing_empty_lines_trimmed() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("trailing.txt"), "a\nb\n\n\n").unwrap();
 
-    let result = run_read(
-        dir.path(),
-        serde_json::json!({ "path": "trailing.txt" }),
-    )
-    .await;
+    let result = run_read(dir.path(), serde_json::json!({ "path": "trailing.txt" })).await;
 
     assert!(result.is_ok());
     // Content should not end with multiple empty lines
@@ -309,11 +300,7 @@ async fn read_binary_file() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("binary.bin"), [0, 1, 2, 0, 4, 5]).unwrap();
 
-    let result = run_read(
-        dir.path(),
-        serde_json::json!({ "path": "binary.bin" }),
-    )
-    .await;
+    let result = run_read(dir.path(), serde_json::json!({ "path": "binary.bin" })).await;
 
     assert!(result.is_ok());
     let content = result.unwrap();
@@ -354,13 +341,73 @@ async fn read_cancel_during_execution() {
 async fn read_missing_path() {
     let dir = TempDir::new().unwrap();
 
-    let result = run_read(
-        dir.path(),
-        serde_json::json!({}),
-    )
-    .await;
+    let result = run_read(dir.path(), serde_json::json!({})).await;
 
     assert!(result.is_err());
     let err = result.unwrap_err().to_string();
     assert!(err.contains("path"));
+}
+
+// ============ Review M-8/M-7 regressions ============
+
+#[tokio::test]
+async fn read_integral_float_offset_accepted() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("f.txt"), "l1\nl2\nl3\nl4\n").unwrap();
+
+    // Schema says "number"; LLMs emit 2.0 — must read from line 2, not line 1.
+    let result = run_read(
+        dir.path(),
+        serde_json::json!({ "path": "f.txt", "offset": 2.0 }),
+    )
+    .await
+    .unwrap();
+
+    assert!(result.contains("Showing lines 2-4 of 4:"));
+    assert!(!result.contains("l1\n"));
+}
+
+#[tokio::test]
+async fn read_integral_float_limit_accepted() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("f.txt"), "l1\nl2\nl3\n").unwrap();
+
+    let result = run_read(
+        dir.path(),
+        serde_json::json!({ "path": "f.txt", "limit": 2.0 }),
+    )
+    .await
+    .unwrap();
+
+    assert!(result.contains("Showing lines 1-2 of 3:"));
+    // Review L-6: the hint reports the effective limit, not MAX_LINES.
+    assert!(result.contains("(2 line limit)"));
+}
+
+#[tokio::test]
+async fn read_non_integral_offset_errors() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("f.txt"), "l1\n").unwrap();
+
+    let result = run_read(
+        dir.path(),
+        serde_json::json!({ "path": "f.txt", "offset": 2.5 }),
+    )
+    .await;
+
+    assert!(result.is_err());
+    assert!(result.unwrap_err().to_string().contains("non-negative integer"));
+}
+
+#[tokio::test]
+async fn read_bm_text_file_returns_text() {
+    let dir = TempDir::new().unwrap();
+    // Review M-7 regression: a text file starting with "BM" must be readable
+    // as text, not rejected as a corrupt BMP.
+    std::fs::write(dir.path().join("bm.txt"), "BM note: see ticket 42\n").unwrap();
+
+    let result = run_read(dir.path(), serde_json::json!({ "path": "bm.txt" })).await;
+
+    assert!(result.is_ok(), "unexpected error: {:?}", result.err());
+    assert!(result.unwrap().contains("BM note: see ticket 42"));
 }

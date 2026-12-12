@@ -7,8 +7,8 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -46,15 +46,15 @@ impl CancelGuard {
     }
 }
 
-mod read;
-mod write;
-mod edit;
+mod activate_skill;
 mod bash;
+mod edit;
 mod edit_diff;
 mod file_queue;
-mod activate_skill;
-pub mod rtk;
 mod plan_tools;
+mod read;
+pub mod rtk;
+mod write;
 
 pub(crate) use bash::truncate_to_bytes;
 
@@ -100,6 +100,111 @@ impl ToolOutput {
             images: Vec::new(),
         }
     }
+}
+
+/// Write `content` to `path` atomically (review L-12): write a sibling temp
+/// file, fsync it, then rename over the target. A crash, OOM-kill, or
+/// disk-full mid-write leaves the previous file intact instead of a
+/// truncated/partial overwrite. The temp file lives in the same directory so
+/// the rename stays on one filesystem.
+///
+/// Symlinks are written *through* (review M-1/pass-20): if `path` is a
+/// symlink, the link target is resolved and written there, preserving the
+/// link itself. The target's permission bits are preserved when it exists
+/// (review H-1/pass-20), so editing a `+x` script or a `0600` file does not
+/// change its mode.
+pub(crate) async fn atomic_write(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::AtomicU64;
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    // Write through symlinks: rename over a symlink replaces the link with a
+    // regular file, destroying it. Resolve to the link target instead.
+    // Dangling links resolve via `read_link` + parent join (review
+    // M-1/pass-22): `canonicalize` fails with NotFound on a dangling link,
+    // but writing through it must still create the target.
+    let resolved = match tokio::fs::symlink_metadata(path).await {
+        Ok(md) if md.file_type().is_symlink() => {
+            match tokio::fs::canonicalize(path).await {
+                Ok(target) => target,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let link_target = tokio::fs::read_link(path).await.map_err(|e| {
+                        std::io::Error::other(format!("cannot read symlink {}: {e}", path.display()))
+                    })?;
+                    match path.parent() {
+                        Some(p) if !p.as_os_str().is_empty() => p.join(link_target),
+                        _ => link_target,
+                    }
+                }
+                Err(e) => {
+                    return Err(std::io::Error::other(format!(
+                        "cannot resolve symlink {}: {e}",
+                        path.display()
+                    )));
+                }
+            }
+        }
+        _ => path.to_path_buf(),
+    };
+    let path = &resolved;
+
+    // Preserve the target's permission bits (review H-1/pass-20): a fresh
+    // temp file gets the process umask (~0644), which would strip +x from
+    // scripts or widen 0600 files.
+    let existing_mode = tokio::fs::metadata(&path)
+        .await
+        .ok()
+        .map(|m| m.permissions());
+
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("path has no file name"))?;
+    // PID + counter + random (review L-2/pass-19): the counter is
+    // process-local, so two processes writing the same path could otherwise
+    // produce identical temp names.
+    let nonce = fastrand::u64(..) ^ COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp_name =
+        format!(".{}.tmp.{}.{}", file_name.to_string_lossy(), std::process::id(), nonce);
+    let temp = parent.map_or_else(
+        || std::path::PathBuf::from(&temp_name),
+        |dir| dir.join(&temp_name),
+    );
+
+    let result = async {
+        use tokio::io::AsyncWriteExt;
+        use tokio::fs::OpenOptions;
+        // create_new (O_EXCL) (review M-1/pass-21): never follow or truncate
+        // a pre-existing/raced file at the temp path.
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .await?;
+        // Propagate chmod failures (review M-3/pass-21): silently ignoring
+        // them could widen a 0600 file to the umask default.
+        if let Some(mode) = existing_mode {
+            tokio::fs::set_permissions(&temp, mode).await?;
+        }
+        file.write_all(content).await?;
+        file.sync_all().await?;
+        drop(file);
+        tokio::fs::rename(&temp, path).await?;
+        // Best-effort parent-directory fsync (review L-1/pass-19): persists
+        // the rename itself against power loss. Ignored where dir fsync is
+        // unsupported (Windows).
+        if let Some(dir) = parent
+            && let Ok(dir_file) = tokio::fs::File::open(dir).await
+        {
+            let _ = dir_file.sync_all().await;
+        }
+        Ok(())
+    }
+    .await;
+
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&temp).await;
+    }
+    result
 }
 
 /// Definition of a tool.
@@ -178,7 +283,11 @@ impl ToolRegistry {
     fn register<H: ToolHandler + ToolDefinition + 'static>(&mut self, handler: H) {
         let (name, description, schema) = handler.definition();
         self.tools.insert(name.clone(), Arc::new(handler));
-        self.definitions.push(ToolDef { name, description, schema });
+        self.definitions.push(ToolDef {
+            name,
+            description,
+            schema,
+        });
     }
 
     /// Get tool info for building the LLM request.

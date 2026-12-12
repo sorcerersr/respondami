@@ -9,12 +9,17 @@ use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 
-use crate::image::{process_image, sniff_mime};
+use crate::image::{process_image_bytes, sniff_mime};
 
 /// Maximum lines to return in a single read.
 const MAX_LINES: usize = 2000;
 /// Maximum bytes to return in a single read.
 const MAX_BYTES: usize = 50 * 1024;
+/// Hard cap on the file size loaded into memory (review M-6). Files above
+/// this are rejected instead of allocated — protects against multi-GB files
+/// and special files that never reach EOF (`/dev/zero`). Note: opening a
+/// FIFO still blocks until a writer appears; the cap only bounds the read.
+const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct ReadTool;
 
@@ -72,22 +77,53 @@ impl ToolHandler for ReadTool {
             cwd.join(path_str)
         };
 
-        // Async existence check
-        if let Err(e) = tokio::fs::metadata(&path).await {
-            return Err(anyhow::anyhow!("File not found: {} — {}", path.display(), e));
+        // Parse offset (1-indexed) and limit up front (review M-8) so bad
+        // arguments fail before the file is read. Schema says "number", and
+        // LLMs frequently emit `5.0` — integral floats are accepted;
+        // non-integral values are a hard error.
+        let offset = parse_integral(&args, "offset")?;
+        let limit = parse_integral(&args, "limit")?;
+        // Review L-4/pass-19: `limit: 0` is a model error — reject it instead
+        // of returning a confusing empty window.
+        if limit == Some(0) {
+            return Err(anyhow::anyhow!("limit must be >= 1"));
         }
+
+        // Open + capped read (review M-6, L-3/pass-19): `take` bounds the
+        // allocation even when the file reports a bogus size (device files,
+        // FIFOs). `File::open` doubles as the existence check — no separate
+        // metadata syscall.
+        let mut file = match tokio::fs::File::open(&path).await {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(anyhow::anyhow!("File not found: {}", path.display()));
+            }
+            Err(e) => return Err(anyhow::anyhow!("Failed to open file: {e}")),
+        };
         if cancel.is_cancelled() {
             return Err(anyhow::anyhow!("Operation cancelled"));
         }
-
-        // Parse offset (1-indexed) and limit
-        let offset = args.get("offset").and_then(serde_json::Value::as_u64);
-        let limit = args.get("limit").and_then(serde_json::Value::as_u64).map(|v| v as usize);
-
-        // Async file read
-        let bytes = tokio::fs::read(&path)
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to read file: {e}"))?;
+        let mut bytes = Vec::new();
+        use tokio::io::AsyncReadExt;
+        let read_result = (&mut file)
+            .take(MAX_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .await;
+        read_result.map_err(|e| anyhow::anyhow!("Failed to read file: {e}"))?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            // Report the true size when the filesystem knows it (review
+            // M-1/pass-19) — the capped read length is always
+            // MAX_FILE_BYTES + 1 and would be a fabricated number.
+            let true_size = file.metadata().await.ok().map(|m| m.len());
+            let size_desc = match true_size {
+                Some(n) if n > 0 => format!("{n} bytes"),
+                _ => "size unknown (special file)".to_string(),
+            };
+            return Err(anyhow::anyhow!(
+                "File too large to read ({size_desc}; limit {} MB). Use bash for huge files.",
+                MAX_FILE_BYTES / (1024 * 1024)
+            ));
+        }
         if cancel.is_cancelled() {
             return Err(anyhow::anyhow!("Operation cancelled"));
         }
@@ -96,7 +132,8 @@ impl ToolHandler for ReadTool {
         // normalize it and return it as an attachment. The text path below is
         // never reached for images.
         if sniff_mime(&bytes).is_ok() {
-            return match process_image(&path) {
+            // The bytes are already in memory (review L-7) — no re-read.
+            return match process_image_bytes(&bytes) {
                 Ok(img) => Ok(ToolOutput {
                     content: format!(
                         "Image: {path_str} ({}x{}, {})",
@@ -141,7 +178,7 @@ impl ToolHandler for ReadTool {
         };
 
         // Determine effective limit
-        let effective_limit = limit.unwrap_or(MAX_LINES);
+        let effective_limit = limit.map_or(MAX_LINES, |v| v as usize);
 
         // Dual truncation: select lines while tracking both line count and byte count.
         // Never returns partial lines.
@@ -217,7 +254,7 @@ impl ToolHandler for ReadTool {
                     start + 1,
                     end,
                     total_lines,
-                    MAX_LINES,
+                    effective_limit,
                     continuation_hint(next_offset),
                 ));
             } else if truncated_by == Some("bytes") {
@@ -239,6 +276,31 @@ impl ToolHandler for ReadTool {
 
         Ok(ToolOutput::text(output))
     }
+}
+
+/// Parse an optional integral argument. Accepts JSON integers and integral
+/// floats (`5.0` — schema says "number", LLMs emit floats); non-integral
+/// values are a hard error with feedback (review M-8).
+fn parse_integral(args: &serde_json::Value, key: &str) -> anyhow::Result<Option<u64>> {
+    let Some(v) = args.get(key) else {
+        return Ok(None);
+    };
+    if let Some(n) = v.as_u64() {
+        return Ok(Some(n));
+    }
+    if let Some(f) = v.as_f64()
+        && f.fract() == 0.0
+        && f >= 0.0
+        // Reject floats beyond 2^53 (review L-1/pass-22): above that the
+        // mantissa cannot represent every integer, so `f as u64` would
+        // silently saturate or round.
+        && f <= (1u64 << 53) as f64
+    {
+        return Ok(Some(f as u64));
+    }
+    Err(anyhow::anyhow!(
+        "{key} must be a non-negative integer, got {v}"
+    ))
 }
 
 /// Shared truncation-hint suffix: offers random access (jump to a specific

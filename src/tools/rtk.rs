@@ -37,10 +37,7 @@ pub fn resolve_rtk() -> Option<PathBuf> {
         ("which", ["rtk"])
     };
 
-    let output = std::process::Command::new(cmd)
-        .args(args)
-        .output()
-        .ok()?;
+    let output = std::process::Command::new(cmd).args(args).output().ok()?;
 
     if !output.status.success() {
         return None;
@@ -77,7 +74,10 @@ pub fn check_rtk_version(rtk_path: &Path) -> Option<(u32, u32, u32)> {
         .flat_map(|l| l.split_whitespace())
         .find(|t| t.matches('.').count() == 2)?;
 
-    let parts: Vec<u32> = version_str.split('.').filter_map(|p| p.parse().ok()).collect();
+    let parts: Vec<u32> = version_str
+        .split('.')
+        .filter_map(|p| p.parse().ok())
+        .collect();
     (parts.len() >= 3).then(|| (parts[0], parts[1], parts[2]))
 }
 
@@ -104,11 +104,7 @@ pub fn resolve_rtk_state() -> RtkState {
 ///
 /// Returns `Some(rewritten)` if RTK produced a different command,
 /// `None` if unchanged, denied, or an error occurred.
-pub async fn rewrite_command(
-    rtk_path: &Path,
-    rtk_db_dir: &Path,
-    command: &str,
-) -> Option<String> {
+pub async fn rewrite_command(rtk_path: &Path, rtk_db_dir: &Path, command: &str) -> Option<String> {
     const TIMEOUT_MS: u64 = 3000;
 
     // Guard: empty or whitespace-only command
@@ -129,7 +125,11 @@ pub async fn rewrite_command(
     // below, and runs once per rewrite. `spawn_blocking` would add a thread-hop
     // for no measurable gain here.
     if let Err(e) = std::fs::create_dir_all(rtk_db_dir) {
-        tracing::warn!("Failed to create rtk db dir {}: {}", rtk_db_dir.display(), e);
+        tracing::warn!(
+            "Failed to create rtk db dir {}: {}",
+            rtk_db_dir.display(),
+            e
+        );
         return None;
     }
 
@@ -142,6 +142,10 @@ pub async fn rewrite_command(
             .arg("rewrite")
             .arg(command)
             .env("RTK_DB_PATH", &db_path_str)
+            // Review L-11: on timeout the `output()` future is dropped —
+            // without kill_on_drop the child is orphaned and holds the RTK
+            // db lock.
+            .kill_on_drop(true)
             .output(),
     )
     .await;
