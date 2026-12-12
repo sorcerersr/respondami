@@ -63,10 +63,7 @@ pub const GENERATE_CHAT_MESSAGE: &str = "🤖 Generate AGENTS.md for this projec
 ///
 /// - I/O errors when reading the file (permissions, encoding, etc.).
 pub fn load_agents_md(cwd: &Path) -> io::Result<Option<(String, PathBuf)>> {
-    let candidates: Vec<PathBuf> = vec![
-        cwd.join(FILENAME),
-        cwd.join(".respondami").join(FILENAME),
-    ];
+    let candidates: Vec<PathBuf> = vec![cwd.join(FILENAME), cwd.join(".respondami").join(FILENAME)];
 
     for path in &candidates {
         if path.exists() {
@@ -82,5 +79,3 @@ pub fn load_agents_md(cwd: &Path) -> io::Result<Option<(String, PathBuf)>> {
 
     Ok(None)
 }
-
-

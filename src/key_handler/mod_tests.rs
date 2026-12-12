@@ -15,7 +15,11 @@ fn make_key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
 }
 
 async fn make_app() -> App {
-    App::new(crate::config::Config::default(), std::path::PathBuf::from(".")).await
+    App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await
 }
 
 /// H-3 regression: with a live File popup and the help popup open, Enter must
@@ -36,8 +40,8 @@ async fn autocomplete_not_handled_outside_idle() {
         show_hidden: false,
     };
 
-    let handled = handle_autocomplete(&mut app, &make_key(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
+    let handled =
+        handle_autocomplete(&mut app, &make_key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
 
     assert!(!handled, "autocomplete must not run outside Idle");
     assert_eq!(app.editor.input_buffer, "draft");
@@ -69,8 +73,8 @@ async fn empty_skill_popup_does_not_eat_enter() {
         scroll_offset: 0,
     };
 
-    let handled = handle_autocomplete(&mut app, &make_key(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
+    let handled =
+        handle_autocomplete(&mut app, &make_key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
 
     assert!(!handled, "empty skill popup must not consume Enter");
     assert_eq!(app.editor.input_buffer, "/");
@@ -87,8 +91,8 @@ async fn skill_popup_still_works_in_idle() {
         scroll_offset: 0,
     };
 
-    let handled = handle_autocomplete(&mut app, &make_key(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
+    let handled =
+        handle_autocomplete(&mut app, &make_key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
 
     assert!(handled);
     assert_eq!(app.editor.input_buffer, "/review");

@@ -844,5 +844,8 @@ fn estimate_tokens_from_entries_ignores_subagent_usage() {
     ));
 
     let tokens = LlmCompaction::estimate_tokens_from_entries(&entries, 0);
-    assert_eq!(tokens, 500, "subagent usage must not feed the main estimate");
+    assert_eq!(
+        tokens, 500,
+        "subagent usage must not feed the main estimate"
+    );
 }

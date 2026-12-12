@@ -306,7 +306,9 @@ async fn execute_hook_script_path_with_space_and_quote() {
     let result = execute_hook(&hook, &context).await;
     assert!(result.success(), "stderr: {}", result.stderr);
     assert!(
-        result.stdout.contains(&format!("ZERO={}", script_path.display())),
+        result
+            .stdout
+            .contains(&format!("ZERO={}", script_path.display())),
         "expected $0 to be the script path, got: {}",
         result.stdout
     );
@@ -510,7 +512,10 @@ async fn execute_hook_timeout_kills_process_group() {
     let dir = tempfile::TempDir::new().unwrap();
     let pid_file = dir.path().join("grandchild.pid");
     let script_path = dir.path().join("bg.sh");
-    let script = format!("#!/bin/bash\nsleep 60 &\necho $! > '{}'\n", pid_file.display());
+    let script = format!(
+        "#!/bin/bash\nsleep 60 &\necho $! > '{}'\n",
+        pid_file.display()
+    );
     std::fs::write(&script_path, script).unwrap();
 
     let hook = Hook {
@@ -529,7 +534,11 @@ async fn execute_hook_timeout_kills_process_group() {
 
     let result = execute_hook(&hook, &test_context(dir.path())).await;
     assert!(!result.success());
-    assert!(result.stderr.contains("timed out"), "stderr: {}", result.stderr);
+    assert!(
+        result.stderr.contains("timed out"),
+        "stderr: {}",
+        result.stderr
+    );
 
     let pid: i32 = std::fs::read_to_string(&pid_file)
         .expect("grandchild pid file")
@@ -544,10 +553,20 @@ async fn execute_hook_timeout_kills_process_group() {
     for _ in 0..20 {
         let state = std::fs::read_to_string(format!("/proc/{pid}/stat"))
             .ok()
-            .and_then(|s| s.split(')') .nth(1).map(|rest| rest.split_whitespace().next().unwrap_or("?").to_string()));
+            .and_then(|s| {
+                s.split(')')
+                    .nth(1)
+                    .map(|rest| rest.split_whitespace().next().unwrap_or("?").to_string())
+            });
         match state.as_deref() {
-            None => { dead = true; break; } // /proc entry gone = reaped
-            Some("Z") => { dead = true; break; } // zombie = killed, awaiting reap
+            None => {
+                dead = true;
+                break;
+            } // /proc entry gone = reaped
+            Some("Z") => {
+                dead = true;
+                break;
+            } // zombie = killed, awaiting reap
             Some(_) => {}
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;

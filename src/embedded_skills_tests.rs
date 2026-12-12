@@ -9,9 +9,7 @@ use std::fs;
 
 use tempfile::TempDir;
 
-use crate::skills::{
-    embedded_skills, load_skills, DiagnosticLevel, SkillSource,
-};
+use crate::skills::{DiagnosticLevel, SkillSource, embedded_skills, load_skills};
 
 // ---- embedded skills parse ----
 
@@ -36,7 +34,11 @@ fn embedded_skills_have_source_and_body() {
             skill.name
         );
         let body = skill.body().expect("embedded skill must have a body");
-        assert!(!body.trim().is_empty(), "skill {} has empty body", skill.name);
+        assert!(
+            !body.trim().is_empty(),
+            "skill {} has empty body",
+            skill.name
+        );
     }
 }
 
@@ -86,23 +88,22 @@ fn collision_embedded_keeps_name_user_gets_suffix() {
     let config_dir = TempDir::new().unwrap();
     let cwd = TempDir::new().unwrap();
     // A user skill named `refine` (collides with the embedded `refine`).
-    make_skill(config_dir.path().join("skills").as_path(), "refine", "user refine");
+    make_skill(
+        config_dir.path().join("skills").as_path(),
+        "refine",
+        "user refine",
+    );
 
     let (skills, diagnostics) = load_skills(config_dir.path(), cwd.path());
 
     // The embedded `refine` keeps the canonical name.
-    let refine: Vec<&crate::skills::Skill> = skills
-        .iter()
-        .filter(|s| s.name == "refine")
-        .collect();
+    let refine: Vec<&crate::skills::Skill> = skills.iter().filter(|s| s.name == "refine").collect();
     assert_eq!(refine.len(), 1);
     assert_eq!(refine[0].source, SkillSource::Embedded);
 
     // The user skill is renamed to `refine-user`.
-    let renamed: Vec<&crate::skills::Skill> = skills
-        .iter()
-        .filter(|s| s.name == "refine-user")
-        .collect();
+    let renamed: Vec<&crate::skills::Skill> =
+        skills.iter().filter(|s| s.name == "refine-user").collect();
     assert_eq!(renamed.len(), 1);
     assert_eq!(renamed[0].source, SkillSource::Global);
     assert_eq!(renamed[0].description, "user refine");
@@ -128,10 +129,7 @@ fn collision_project_gets_project_suffix() {
 
     let (skills, _diagnostics) = load_skills(config_dir.path(), cwd.path());
 
-    let review: Vec<&crate::skills::Skill> = skills
-        .iter()
-        .filter(|s| s.name == "review")
-        .collect();
+    let review: Vec<&crate::skills::Skill> = skills.iter().filter(|s| s.name == "review").collect();
     assert_eq!(review.len(), 1);
     assert_eq!(review[0].source, SkillSource::Embedded);
 
@@ -148,7 +146,11 @@ fn collision_user_vs_project_keeps_user_as_user() {
     let config_dir = TempDir::new().unwrap();
     let cwd = TempDir::new().unwrap();
     // A user and a project skill both named `pdf` (no embedded collision).
-    make_skill(config_dir.path().join("skills").as_path(), "pdf", "user pdf");
+    make_skill(
+        config_dir.path().join("skills").as_path(),
+        "pdf",
+        "user pdf",
+    );
     make_skill(
         cwd.path().join(".respondami").join("skills").as_path(),
         "pdf",
@@ -159,17 +161,12 @@ fn collision_user_vs_project_keeps_user_as_user() {
 
     // Project has higher priority than user, so project keeps `pdf` and the
     // user is renamed to `pdf-user`.
-    let pdf: Vec<&crate::skills::Skill> = skills
-        .iter()
-        .filter(|s| s.name == "pdf")
-        .collect();
+    let pdf: Vec<&crate::skills::Skill> = skills.iter().filter(|s| s.name == "pdf").collect();
     assert_eq!(pdf.len(), 1);
     assert_eq!(pdf[0].source, SkillSource::Project);
 
-    let renamed: Vec<&crate::skills::Skill> = skills
-        .iter()
-        .filter(|s| s.name == "pdf-user")
-        .collect();
+    let renamed: Vec<&crate::skills::Skill> =
+        skills.iter().filter(|s| s.name == "pdf-user").collect();
     assert_eq!(renamed.len(), 1);
     assert_eq!(renamed[0].source, SkillSource::Global);
 }
@@ -179,7 +176,11 @@ fn collision_no_silent_drops() {
     let config_dir = TempDir::new().unwrap();
     let cwd = TempDir::new().unwrap();
     // User + project both named `refine` (collides with embedded).
-    make_skill(config_dir.path().join("skills").as_path(), "refine", "user refine");
+    make_skill(
+        config_dir.path().join("skills").as_path(),
+        "refine",
+        "user refine",
+    );
     make_skill(
         cwd.path().join(".respondami").join("skills").as_path(),
         "refine",
@@ -224,8 +225,14 @@ fn implement_review_gate_delegates_to_agent_tool() {
         .nth(1)
         .and_then(|rest| rest.split("## The 3-Strike Error Protocol").next())
         .expect("Review Gate section");
-    assert!(gate.contains("`agent` tool"), "gate must use the agent tool");
-    assert!(gate.contains("`agent: review`"), "gate must name the review subagent");
+    assert!(
+        gate.contains("`agent` tool"),
+        "gate must use the agent tool"
+    );
+    assert!(
+        gate.contains("`agent: review`"),
+        "gate must name the review subagent"
+    );
     assert!(
         gate.contains("previous pass's findings"),
         "gate must carry the no-previous-findings rule"
@@ -349,10 +356,7 @@ fn review_skill_precompact_pointer_unchanged() {
     let hook = &review.hooks[0];
     assert_eq!(hook.event, crate::hooks::HookEvent::PreCompact);
     assert_eq!(hook.kind, crate::hooks::HookKind::Native);
-    assert_eq!(
-        hook.native_fn,
-        Some(crate::hooks::NativeHookFn::EmitFile)
-    );
+    assert_eq!(hook.native_fn, Some(crate::hooks::NativeHookFn::EmitFile));
     assert_eq!(
         hook.native_args,
         vec!["docs/reviews/.active_report".to_string()]

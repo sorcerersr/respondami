@@ -3,8 +3,8 @@
 //! Tracks `chat_messages`, `scroll_offset`, `auto_scroll`, and `pinned_scroll`
 //! for top-down scroll model (`scroll_offset=0` means viewport at top).
 
-use super::messages::ChatMessage;
 use super::height_cache::HeightCache;
+use super::messages::ChatMessage;
 
 /// Chat display state: messages, scrolling, viewport dimensions.
 #[derive(Debug)]
@@ -39,7 +39,8 @@ impl ChatState {
     /// Compute the maximum scroll offset (clamped to content bounds).
     #[must_use]
     fn get_max_offset(&self) -> usize {
-        self.last_total_height.saturating_sub(self.last_viewport_height)
+        self.last_total_height
+            .saturating_sub(self.last_viewport_height)
     }
 
     /// Scroll chat up by n lines (show earlier content).
@@ -75,7 +76,8 @@ impl ChatState {
         if self.last_total_height == 0 {
             return true;
         }
-        self.scroll_offset + self.last_viewport_height >= self.last_total_height.saturating_sub(threshold)
+        self.scroll_offset + self.last_viewport_height
+            >= self.last_total_height.saturating_sub(threshold)
     }
 }
 

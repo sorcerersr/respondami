@@ -25,8 +25,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::config::Config;
 use crate::history_guard::HistoryGuard;
 use crate::hooks::HookRegistry;
-use crate::session::{AgentMessage, ContentBlock};
 use crate::provider::Provider;
+use crate::session::{AgentMessage, ContentBlock};
 use crate::skills::Skill;
 use crate::tools::rtk::RtkState;
 use crate::tools::{CancelGuard, ToolDefinition, ToolHandler, ToolOutput, ToolRegistry};
@@ -114,10 +114,7 @@ pub fn build_filtered_registry(full: &ToolRegistry, subagent: &Subagent) -> Tool
             definitions.push(def.clone());
         }
     }
-    ToolRegistry {
-        tools,
-        definitions,
-    }
+    ToolRegistry { tools, definitions }
 }
 
 /// The `agent` tool.

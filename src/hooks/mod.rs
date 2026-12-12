@@ -23,8 +23,8 @@ use crate::tui::{AgentEvent, App, ChatMessage, HookDisplay};
 pub use executor::{HookContext, HookResult, execute_hook};
 #[doc(inline)]
 pub use loader::{
-    Hook, HookEvent, HookKind, HookRegistry, HookSource, NativeHookFn, ToolMatcher,
-    load_all_hooks, load_directory_hooks,
+    Hook, HookEvent, HookKind, HookRegistry, HookSource, NativeHookFn, ToolMatcher, load_all_hooks,
+    load_directory_hooks,
 };
 use std::collections::HashSet;
 use std::path::Path;

@@ -4,7 +4,11 @@ use super::idle::ctrl_g_callback;
 use crate::tui::{App, AppState};
 
 async fn make_app() -> App {
-    App::new(crate::config::Config::default(), std::path::PathBuf::from(".")).await
+    App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await
 }
 
 /// H-2 regression: Ctrl+G must not overwrite Compacting — the main loop's

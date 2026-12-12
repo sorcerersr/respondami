@@ -9,8 +9,8 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Paragraph, Widget, Wrap};
 
-use ratatui_md::HeightAware;
 use crate::tui::theme::Theme;
+use ratatui_md::HeightAware;
 
 /// A compaction message showing context summarization results.
 #[derive(Debug, Clone)]
@@ -24,7 +24,10 @@ impl HeightAware for CompactionMessage {
         if width == 0 {
             return 2;
         }
-        let text = format!("▸ Compacted {} messages (saved {} tokens)", self.message_count, self.tokens_saved);
+        let text = format!(
+            "▸ Compacted {} messages (saved {} tokens)",
+            self.message_count, self.tokens_saved
+        );
         // Word-aware wrap count matches the Paragraph render (M-27).
         ratatui_widgets::wrap::wrapped_line_count(&text, width as u16, true) + 1
     }
@@ -40,7 +43,10 @@ impl CompactionMessage {
         let bg = Block::new().style(Style::default().bg(theme.bg));
         bg.render(area, buf);
 
-        let text = format!("▸ Compacted {} messages (saved {} tokens)", self.message_count, self.tokens_saved);
+        let text = format!(
+            "▸ Compacted {} messages (saved {} tokens)",
+            self.message_count, self.tokens_saved
+        );
         let line = Line::from(Span::styled(text, theme.text_muted_style()));
         let para = Paragraph::new(Text::from(vec![line, Line::default()]))
             .style(Style::default().bg(theme.bg))

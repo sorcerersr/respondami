@@ -56,8 +56,7 @@ impl ThinkingMessage {
                 } else {
                     format!("▸ Thinking ({token_count} tokens) {icon}")
                 };
-                const SEPARATOR: &str =
-                    "──────────────────────────────────────────────────";
+                const SEPARATOR: &str = "──────────────────────────────────────────────────";
                 let mut height =
                     ratatui_widgets::wrap::wrapped_line_count(&header_text, width as u16, true);
                 height += ratatui_widgets::wrap::wrapped_line_count(SEPARATOR, width as u16, true);
@@ -197,10 +196,7 @@ impl ThinkingMessage {
             "──────────────────────────────────────────────────",
             Style::default().fg(theme.border).bg(theme.bg),
         )));
-        lines.push(Line::from(Span::styled(
-            "",
-            Style::default().bg(theme.bg),
-        )));
+        lines.push(Line::from(Span::styled("", Style::default().bg(theme.bg))));
 
         // Fill area with bg first, then render text on top.
         let bg = Block::new().style(Style::default().bg(theme.bg));

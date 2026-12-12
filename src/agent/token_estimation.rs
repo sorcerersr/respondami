@@ -10,7 +10,9 @@
 //! [`estimate_tokens_from_streamed_text`]) now take a `&TokenEstimator` so the
 //! migration is mechanical.
 
-use crate::session::{build_context_from_entries, AgentMessage, ContentBlock, SessionEntry, ToolCall};
+use crate::session::{
+    AgentMessage, ContentBlock, SessionEntry, ToolCall, build_context_from_entries,
+};
 
 /// Chars per token for a single image payload.
 ///
@@ -62,7 +64,11 @@ impl TokenEstimator {
     /// matches what the provider tokenized, so the ratio is not deflated by
     /// excluding system chars (H3).
     #[must_use]
-    pub fn calibrate_with_system(context_chars: usize, system_chars: usize, actual_tokens: u32) -> Self {
+    pub fn calibrate_with_system(
+        context_chars: usize,
+        system_chars: usize,
+        actual_tokens: u32,
+    ) -> Self {
         Self::calibrate(context_chars.saturating_add(system_chars), actual_tokens)
     }
 
@@ -110,16 +116,13 @@ impl TokenEstimator {
             .map(estimate_message_content_chars)
             .sum::<usize>()
             .saturating_add(system_chars);
-        let last_prompt = messages
-            .iter()
-            .rev()
-            .find_map(|m| {
-                if let AgentMessage::Assistant { usage, .. } = m {
-                    usage.as_ref().map(|u| u.prompt_tokens)
-                } else {
-                    None
-                }
-            });
+        let last_prompt = messages.iter().rev().find_map(|m| {
+            if let AgentMessage::Assistant { usage, .. } = m {
+                usage.as_ref().map(|u| u.prompt_tokens)
+            } else {
+                None
+            }
+        });
         match last_prompt {
             Some(tokens) => Self::calibrate(total_chars, tokens),
             None => Self::heuristic(),
@@ -159,7 +162,10 @@ pub fn approx_token_count(s: &str) -> u32 {
 /// labels, tool call metadata, and image payloads.
 #[must_use]
 pub fn estimate_tokens_from_messages(messages: &[AgentMessage], est: &TokenEstimator) -> u32 {
-    messages.iter().map(|m| estimate_message_tokens(m, est)).sum()
+    messages
+        .iter()
+        .map(|m| estimate_message_tokens(m, est))
+        .sum()
 }
 
 /// Estimate output tokens from accumulated streaming text.
@@ -180,7 +186,9 @@ fn estimate_message_tokens(msg: &AgentMessage, est: &TokenEstimator) -> u32 {
         AgentMessage::User { content } => {
             est.estimate_tokens("user") + est.estimate_tokens(content)
         }
-        AgentMessage::Assistant { content: blocks, .. } => {
+        AgentMessage::Assistant {
+            content: blocks, ..
+        } => {
             let mut tokens = est.estimate_tokens("assistant");
             for block in blocks {
                 match block {
@@ -233,20 +241,20 @@ fn estimate_message_content_chars(msg: &AgentMessage) -> usize {
     match msg {
         AgentMessage::System { content } => content.len(),
         AgentMessage::User { content, .. } => content.len(),
-        AgentMessage::Assistant { content: blocks, .. } => {
-            blocks
-                .iter()
-                .map(|b| match b {
-                    ContentBlock::Text { text } => text.len(),
-                    ContentBlock::Thinking { thinking } => thinking.len(),
-                    ContentBlock::ToolCall { tool_call } => {
-                        tool_call.id.len()
-                            + tool_call.name.len()
-                            + tool_call.arguments.to_string().len()
-                    }
-                })
-                .sum()
-        }
+        AgentMessage::Assistant {
+            content: blocks, ..
+        } => blocks
+            .iter()
+            .map(|b| match b {
+                ContentBlock::Text { text } => text.len(),
+                ContentBlock::Thinking { thinking } => thinking.len(),
+                ContentBlock::ToolCall { tool_call } => {
+                    tool_call.id.len()
+                        + tool_call.name.len()
+                        + tool_call.arguments.to_string().len()
+                }
+            })
+            .sum(),
         AgentMessage::Tool {
             tool_call_id,
             tool_name,

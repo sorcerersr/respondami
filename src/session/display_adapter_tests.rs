@@ -7,15 +7,12 @@ use super::SessionEntry;
 use super::display_adapter::SessionDisplayAdapter;
 use crate::hooks::HookEvent;
 use crate::session::{AgentMessage, DisplayKind};
-use crate::tui::messages::tool_call::{SubagentStatus, ToolCallVariant};
 use crate::tui::messages::ChatMessage;
+use crate::tui::messages::tool_call::{SubagentStatus, ToolCallVariant};
 use crate::tui::theme::Theme;
 
 fn user_entry(content: &str) -> SessionEntry {
-    SessionEntry::new_message(
-        None,
-        AgentMessage::user(content.to_string()),
-    )
+    SessionEntry::new_message(None, AgentMessage::user(content.to_string()))
 }
 
 fn hook_display_entry(event: HookEvent, name: &str, stdout: &str) -> SessionEntry {
@@ -116,12 +113,7 @@ fn plain_user_message_untouched() {
 #[test]
 fn compaction_entry_renders_as_notification() {
     let adapter = SessionDisplayAdapter::new(false);
-    let mut entry = SessionEntry::new_compaction(
-        None,
-        "summary".to_string(),
-        String::new(),
-        1234,
-    );
+    let mut entry = SessionEntry::new_compaction(None, "summary".to_string(), String::new(), 1234);
     // The persisted savings (M-1): apply_compaction writes
     // tokens_before - tokens_after; the adapter replays it verbatim.
     if let SessionEntry::Compaction { tokens_saved, .. } = &mut entry {
@@ -160,7 +152,11 @@ fn subagent_compaction_entry_is_not_rendered_standalone() {
 
     let messages = adapter.build_messages(&entries);
 
-    assert_eq!(messages.len(), 1, "only the subagent card, no standalone notice");
+    assert_eq!(
+        messages.len(),
+        1,
+        "only the subagent card, no standalone notice"
+    );
     assert!(matches!(messages[0], ChatMessage::ToolCall(_)));
 }
 
@@ -284,7 +280,11 @@ fn subagent_card_shows_real_name_task_and_status() {
     ];
 
     let messages = adapter.build_messages(&entries);
-    assert_eq!(messages.len(), 1, "one subagent card, no duplicate tool card");
+    assert_eq!(
+        messages.len(),
+        1,
+        "one subagent card, no duplicate tool card"
+    );
 
     let ChatMessage::ToolCall(card) = &messages[0] else {
         panic!("expected a tool call card");
@@ -309,7 +309,13 @@ fn cancelled_subagent_reloads_as_cancelled() {
             None,
             AgentMessage::user("subtask".to_string()),
         ),
-        tool_entry_with_id("call-1", "agent", "Subagent cancelled by user.", false, true),
+        tool_entry_with_id(
+            "call-1",
+            "agent",
+            "Subagent cancelled by user.",
+            false,
+            true,
+        ),
     ];
 
     let messages = adapter.build_messages(&entries);
@@ -394,7 +400,12 @@ fn compacted_subagent_rebuilds_as_single_card() {
         SessionEntry::new_subagent_message(
             "call-1".to_string(),
             None,
-            AgentMessage::assistant("stale pre-cut answer".to_string(), String::new(), Vec::new(), None),
+            AgentMessage::assistant(
+                "stale pre-cut answer".to_string(),
+                String::new(),
+                Vec::new(),
+                None,
+            ),
         ),
         SessionEntry::new_subagent_compaction(
             "call-1".to_string(),
@@ -406,7 +417,12 @@ fn compacted_subagent_rebuilds_as_single_card() {
         SessionEntry::new_subagent_message(
             "call-1".to_string(),
             None,
-            AgentMessage::assistant("the final answer".to_string(), String::new(), Vec::new(), None),
+            AgentMessage::assistant(
+                "the final answer".to_string(),
+                String::new(),
+                Vec::new(),
+                None,
+            ),
         ),
     ];
 

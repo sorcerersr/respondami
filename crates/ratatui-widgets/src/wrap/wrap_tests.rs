@@ -34,9 +34,9 @@ fn rendered_rows(text: &str, width: u16, trim: bool) -> usize {
     let para = Paragraph::new(Text::from(vec![Line::from(text)])).wrap(Wrap { trim });
     para.render(area, &mut buf);
 
-    let last_written = (0..height).rev().find(|y| {
-        (0..width).any(|x| buf[(x, *y)].symbol() != "\u{0}")
-    });
+    let last_written = (0..height)
+        .rev()
+        .find(|y| (0..width).any(|x| buf[(x, *y)].symbol() != "\u{0}"));
     last_written.map_or(0, |y| usize::from(y) + 1)
 }
 
@@ -135,11 +135,20 @@ fn leading_whitespace_over_long_word_emits_empty_row() {
     // leading-whitespace run followed by an over-long word renders an empty
     // first row. The counter must include it (under-counting clips).
     // "  " + 50 chars at width 40: empty + 40 + 10 = 3 rows.
-    assert_eq!(wrapped_line_count(&format!("  {}", "a".repeat(50)), 40, true), 3);
+    assert_eq!(
+        wrapped_line_count(&format!("  {}", "a".repeat(50)), 40, true),
+        3
+    );
     // "  " + 39 chars at width 40: empty + 39 = 2 rows.
-    assert_eq!(wrapped_line_count(&format!("  {}", "a".repeat(39)), 40, true), 2);
+    assert_eq!(
+        wrapped_line_count(&format!("  {}", "a".repeat(39)), 40, true),
+        2
+    );
     // "  " + 38 chars at width 40 fits the line (2 + 38 = 40): 1 row.
-    assert_eq!(wrapped_line_count(&format!("  {}", "a".repeat(38)), 40, true), 1);
+    assert_eq!(
+        wrapped_line_count(&format!("  {}", "a".repeat(38)), 40, true),
+        1
+    );
     // Without leading whitespace the word breaks directly: 41 chars at
     // width 40 = 40 + 1 = 2 rows, no empty row.
     assert_eq!(wrapped_line_count(&"a".repeat(41), 40, true), 2);

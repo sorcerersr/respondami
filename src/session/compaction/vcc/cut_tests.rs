@@ -1,6 +1,8 @@
 //! Tests for VCC cut selection.
 
-use super::cut::{apply_tail_budget, build_own_cut, find_live_start, resolve_smart_keep, CutResult};
+use super::cut::{
+    CutResult, apply_tail_budget, build_own_cut, find_live_start, resolve_smart_keep,
+};
 use crate::agent::token_estimation::TokenEstimator;
 use crate::session::{AgentMessage, SessionEntry};
 
@@ -9,12 +11,21 @@ fn user_entry(text: &str) -> SessionEntry {
 }
 
 fn assistant_entry(text: &str) -> SessionEntry {
-    SessionEntry::new_message(None, AgentMessage::assistant(text.to_string(), String::new(), vec![], None))
+    SessionEntry::new_message(
+        None,
+        AgentMessage::assistant(text.to_string(), String::new(), vec![], None),
+    )
 }
 
 /// Build a session: header + `n` user turns each followed by an assistant reply.
 fn session_with_turns(n: usize) -> Vec<SessionEntry> {
-    let mut entries = vec![SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 4096)];
+    let mut entries = vec![SessionEntry::new_session(
+        "s".into(),
+        "t".into(),
+        "/".into(),
+        "m".into(),
+        4096,
+    )];
     for i in 0..n {
         entries.push(user_entry(&format!("user turn {i}")));
         entries.push(assistant_entry(&format!("assistant reply {i}")));
@@ -154,7 +165,10 @@ fn apply_tail_budget_oversized_tail_recuts() {
 fn resolve_smart_keep_explicit_honored() {
     let entries = session_with_turns(5);
     let est = TokenEstimator::heuristic();
-    assert_eq!(resolve_smart_keep(&entries, 1, &est, true, true, Some(3)), 3);
+    assert_eq!(
+        resolve_smart_keep(&entries, 1, &est, true, true, Some(3)),
+        3
+    );
 }
 
 #[test]

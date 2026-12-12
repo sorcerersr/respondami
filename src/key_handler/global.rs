@@ -8,11 +8,11 @@
 //! (opening command palette) and the `ModalLayer` blocks it in non-Idle states.
 
 use crossterm::event::KeyEvent;
-use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 
-use crate::tui::App;
 use super::KeyEventResult;
+use crate::tui::App;
 
 /// Handle global shortcuts. Returns `KeyEventResult` indicating the outcome.
 pub async fn handle_global_shortcuts(
@@ -22,7 +22,9 @@ pub async fn handle_global_shortcuts(
 ) -> anyhow::Result<KeyEventResult> {
     // Ctrl+D — always quit
     if key.code == crossterm::event::KeyCode::Char('d')
-        && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
+        && key
+            .modifiers
+            .contains(crossterm::event::KeyModifiers::CONTROL)
     {
         return Ok(KeyEventResult::Quit);
     }

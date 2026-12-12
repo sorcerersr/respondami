@@ -6,10 +6,10 @@
 use serde_json::json;
 use tempfile::TempDir;
 
+use crate::planning::state::planning_root;
 use crate::planning::tools::{
     handle_plan_tool, plan_attest, plan_check, plan_init, plan_resolve, plan_set_active,
 };
-use crate::planning::state::planning_root;
 
 // ---- plan_init ----
 
@@ -18,7 +18,10 @@ fn plan_init_creates_plan() {
     let dir = TempDir::new().unwrap();
     let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     let out = plan_init(dir.path(), &json!({"name": "My Task"}));
-    assert!(out.contains(&format!("PLAN_ID={date}-my-task")), "got: {out}");
+    assert!(
+        out.contains(&format!("PLAN_ID={date}-my-task")),
+        "got: {out}"
+    );
     assert!(out.contains("Read task_plan.md"));
 }
 
@@ -27,7 +30,10 @@ fn plan_init_default_name() {
     let dir = TempDir::new().unwrap();
     let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     let out = plan_init(dir.path(), &json!({}));
-    assert!(out.contains(&format!("PLAN_ID={date}-untitled")), "got: {out}");
+    assert!(
+        out.contains(&format!("PLAN_ID={date}-untitled")),
+        "got: {out}"
+    );
 }
 
 // ---- plan_resolve ----
@@ -118,7 +124,10 @@ fn plan_set_active_set_and_show() {
     let _ = plan_init(dir.path(), &json!({"name": "Task"}));
     // plan_init pins .active_plan, so show works.
     let out = plan_set_active(dir.path(), &json!({}));
-    assert!(out.contains(&format!("Active plan: {date}-task")), "got: {out}");
+    assert!(
+        out.contains(&format!("Active plan: {date}-task")),
+        "got: {out}"
+    );
 }
 
 #[test]

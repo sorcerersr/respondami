@@ -72,22 +72,34 @@ impl Theme {
 
     #[must_use]
     pub fn accent_bold_style(&self) -> Style {
-        Style::default().fg(self.accent).bg(self.bg).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.accent)
+            .bg(self.bg)
+            .add_modifier(Modifier::BOLD)
     }
 
     #[must_use]
     pub fn heading_style(&self) -> Style {
-        Style::default().fg(self.blue_bright).bg(self.bg).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.blue_bright)
+            .bg(self.bg)
+            .add_modifier(Modifier::BOLD)
     }
 
     #[must_use]
     pub fn bold_style(&self) -> Style {
-        Style::default().fg(self.text).bg(self.bg).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.text)
+            .bg(self.bg)
+            .add_modifier(Modifier::BOLD)
     }
 
     #[must_use]
     pub fn italic_style(&self) -> Style {
-        Style::default().fg(self.text_muted).bg(self.bg).add_modifier(Modifier::ITALIC)
+        Style::default()
+            .fg(self.text_muted)
+            .bg(self.bg)
+            .add_modifier(Modifier::ITALIC)
     }
 
     #[must_use]
@@ -142,7 +154,10 @@ impl Theme {
 
     #[must_use]
     pub fn selected_style(&self) -> Style {
-        Style::default().fg(self.text).bg(self.bg_active).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.text)
+            .bg(self.bg_active)
+            .add_modifier(Modifier::BOLD)
     }
 
     #[must_use]
@@ -158,7 +173,10 @@ impl Theme {
     /// Inverted style for text selection highlight.
     #[must_use]
     pub fn selection_style(&self) -> Style {
-        Style::default().fg(self.text).bg(self.accent).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.text)
+            .bg(self.accent)
+            .add_modifier(Modifier::BOLD)
     }
 
     /// Style for reasoning text body (italic, muted, distinct bg shade).
@@ -210,37 +228,55 @@ impl Theme {
     /// Style for the `read` tool name label (cyan, bold).
     #[must_use]
     pub fn tool_read_style(&self) -> Style {
-        Style::default().fg(self.cyan).bg(self.bg_dark).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.cyan)
+            .bg(self.bg_dark)
+            .add_modifier(Modifier::BOLD)
     }
 
     /// Style for the `write` tool name label (green, bold).
     #[must_use]
     pub fn tool_write_style(&self) -> Style {
-        Style::default().fg(self.green).bg(self.bg_dark).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.green)
+            .bg(self.bg_dark)
+            .add_modifier(Modifier::BOLD)
     }
 
     /// Style for the `edit` tool name label (orange, bold).
     #[must_use]
     pub fn tool_edit_style(&self) -> Style {
-        Style::default().fg(self.orange).bg(self.bg_dark).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.orange)
+            .bg(self.bg_dark)
+            .add_modifier(Modifier::BOLD)
     }
 
     /// Style for the `bash` tool name label (purple, bold).
     #[must_use]
     pub fn tool_bash_style(&self) -> Style {
-        Style::default().fg(self.purple).bg(self.bg_dark).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.purple)
+            .bg(self.bg_dark)
+            .add_modifier(Modifier::BOLD)
     }
 
     /// Style for error tool name label (red, bold).
     #[must_use]
     pub fn tool_error_style(&self) -> Style {
-        Style::default().fg(self.red).bg(self.bg_dark).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.red)
+            .bg(self.bg_dark)
+            .add_modifier(Modifier::BOLD)
     }
 
     /// Style for the target (filename or command) in a tool call header (accent, italic).
     #[must_use]
     pub fn tool_target_style(&self) -> Style {
-        Style::default().fg(self.accent).bg(self.bg_dark).add_modifier(Modifier::ITALIC)
+        Style::default()
+            .fg(self.accent)
+            .bg(self.bg_dark)
+            .add_modifier(Modifier::ITALIC)
     }
 
     /// Style for metadata in a tool call header (muted).
@@ -309,7 +345,10 @@ impl Theme {
     /// Style for selected item inside a panel (text on accent, bold).
     #[must_use]
     pub fn panel_selected_style(&self) -> Style {
-        Style::default().fg(self.text).bg(self.accent).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.text)
+            .bg(self.accent)
+            .add_modifier(Modifier::BOLD)
     }
 }
 

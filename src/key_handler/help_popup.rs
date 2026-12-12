@@ -5,8 +5,8 @@
 
 use async_trait::async_trait;
 use crossterm::event::KeyEvent;
-use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 
 use crate::tui::{App, AppState};
 

@@ -12,8 +12,8 @@
 
 use std::collections::HashSet;
 
-use super::normalize::{clip, collapse_skill_lines, non_empty_lines};
 use super::normalize::VccBlock;
+use super::normalize::{clip, collapse_skill_lines, non_empty_lines};
 
 /// Extract a file path from tool-call arguments.
 ///
@@ -107,7 +107,10 @@ fn is_substantive_goal(text: &str) -> bool {
         return false;
     }
     let lower = t.to_lowercase();
-    if NOISE_SHORT_RE.iter().any(|n| lower == *n || lower.starts_with(&format!("{n} "))) {
+    if NOISE_SHORT_RE
+        .iter()
+        .any(|n| lower == *n || lower.starts_with(&format!("{n} ")))
+    {
         return false;
     }
     // Reject clearly non-goal lines (pasted output, code, paths).
@@ -162,9 +165,21 @@ pub fn extract_goals(blocks: &[VccBlock]) -> Vec<String> {
         let leading = text.chars().take(LEADING_CHARS).collect::<String>();
         let lower = leading.to_lowercase();
         if contains_any(&lower, SCOPE_CHANGE_RE) {
-            latest_scope_change = Some(lines.iter().take(3).map(|l| clip(l, MAX_GOAL_CHARS)).collect());
+            latest_scope_change = Some(
+                lines
+                    .iter()
+                    .take(3)
+                    .map(|l| clip(l, MAX_GOAL_CHARS))
+                    .collect(),
+            );
         } else if contains_any(&lower, TASK_RE) && lines[0].len() > 15 {
-            latest_scope_change = Some(lines.iter().take(2).map(|l| clip(l, MAX_GOAL_CHARS)).collect());
+            latest_scope_change = Some(
+                lines
+                    .iter()
+                    .take(2)
+                    .map(|l| clip(l, MAX_GOAL_CHARS))
+                    .collect(),
+            );
         }
     }
 
@@ -272,7 +287,12 @@ pub fn extract_files(blocks: &[VccBlock]) -> FileActivity {
         }
     }
 
-    let all: Vec<String> = read.iter().chain(modified.iter()).chain(created.iter()).cloned().collect();
+    let all: Vec<String> = read
+        .iter()
+        .chain(modified.iter())
+        .chain(created.iter())
+        .cloned()
+        .collect();
     let prefix = longest_common_dir_prefix(&all);
     trim_paths(&mut read, &prefix);
     trim_paths(&mut modified, &prefix);
@@ -330,7 +350,10 @@ pub fn extract_commits(blocks: &[VccBlock]) -> Vec<(Option<String>, String)> {
     let mut commits: Vec<(Option<String>, String)> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for b in blocks {
-        let VccBlock::Bash { command, output, .. } = b else {
+        let VccBlock::Bash {
+            command, output, ..
+        } = b
+        else {
             continue;
         };
         if !command.contains("git commit") {

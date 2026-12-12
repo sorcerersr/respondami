@@ -4,594 +4,613 @@
 use std::time::{Duration, Instant};
 
 use super::status_bar::{
-    build_model_spans, build_mode_spans, build_phase_spans, build_status_spans, choose_status_line,
-    compact_budgets, format_k, get_activity, git_branch_cached, gradient_color, interpolate_rgb,
-    truncate_middle, GitBranch, StatusBarValues, GRADIENT_GREEN, GRADIENT_RED, GRADIENT_YELLOW,
+    GRADIENT_GREEN, GRADIENT_RED, GRADIENT_YELLOW, GitBranch, StatusBarValues, build_mode_spans,
+    build_model_spans, build_phase_spans, build_status_spans, choose_status_line, compact_budgets,
+    format_k, get_activity, git_branch_cached, gradient_color, interpolate_rgb, truncate_middle,
 };
 use super::theme::Theme;
 use ratatui::style::Color;
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr;
 
-    // Model segment span tests (Phase 5: loaded + vision icons)
+// Model segment span tests (Phase 5: loaded + vision icons)
 
-    fn span_text<'a>(span: &'a ratatui::text::Span<'a>) -> &'a str {
-        span.content.as_ref()
-    }
+fn span_text<'a>(span: &'a ratatui::text::Span<'a>) -> &'a str {
+    span.content.as_ref()
+}
 
-    async fn llamacpp_app(loaded: Option<bool>, vision: bool) -> super::app::App {
-        let mut config = crate::config::Config::default();
-        config.provider.settings = crate::provider::ProviderSettings::LlamaCpp(
-            crate::provider::LlamaCppSettings {
-                url: "http://192.168.178.68:8080".to_string(),
-                api_key: "1234".to_string(),
-            },
-        );
-        config.provider.models.clear();
-        config.provider.active_model.clear();
-        let mut app = super::app::App::new(config, std::path::PathBuf::from(".")).await;
-        app.config.loaded = loaded;
-        app.config.vision = vision;
-        app.config.model_name = "coder-27b".to_string();
-        app
-    }
+async fn llamacpp_app(loaded: Option<bool>, vision: bool) -> super::app::App {
+    let mut config = crate::config::Config::default();
+    config.provider.settings =
+        crate::provider::ProviderSettings::LlamaCpp(crate::provider::LlamaCppSettings {
+            url: "http://192.168.178.68:8080".to_string(),
+            api_key: "1234".to_string(),
+        });
+    config.provider.models.clear();
+    config.provider.active_model.clear();
+    let mut app = super::app::App::new(config, std::path::PathBuf::from(".")).await;
+    app.config.loaded = loaded;
+    app.config.vision = vision;
+    app.config.model_name = "coder-27b".to_string();
+    app
+}
 
-    #[tokio::test]
-    async fn model_spans_llamacpp_loaded_no_vision() {
-        let app = llamacpp_app(Some(true), false).await;
-        let spans = build_model_spans(&app, &Theme::gh_dark(), false);
-        // " ", "●", " ", "coder-27b", " │"
-        assert_eq!(spans.len(), 5);
-        assert_eq!(span_text(&spans[1]), "●");
-        assert_eq!(spans[1].style.fg, Some(Color::Rgb(0x3e, 0x8a, 0x41))); // green
-        assert_eq!(span_text(&spans[2]), " ");
-        assert_eq!(span_text(&spans[3]), "coder-27b");
-        assert_eq!(span_text(&spans[4]), " │");
-    }
+#[tokio::test]
+async fn model_spans_llamacpp_loaded_no_vision() {
+    let app = llamacpp_app(Some(true), false).await;
+    let spans = build_model_spans(&app, &Theme::gh_dark(), false);
+    // " ", "●", " ", "coder-27b", " │"
+    assert_eq!(spans.len(), 5);
+    assert_eq!(span_text(&spans[1]), "●");
+    assert_eq!(spans[1].style.fg, Some(Color::Rgb(0x3e, 0x8a, 0x41))); // green
+    assert_eq!(span_text(&spans[2]), " ");
+    assert_eq!(span_text(&spans[3]), "coder-27b");
+    assert_eq!(span_text(&spans[4]), " │");
+}
 
-    #[tokio::test]
-    async fn model_spans_llamacpp_not_loaded_vision() {
-        let app = llamacpp_app(Some(false), true).await;
-        let spans = build_model_spans(&app, &Theme::gh_dark(), false);
-        // " ", "○", " ", "coder-27b", " ◉", " │"
-        assert_eq!(spans.len(), 6);
-        assert_eq!(span_text(&spans[1]), "○");
-        assert_eq!(span_text(&spans[2]), " ");
-        assert_eq!(span_text(&spans[4]), " ◉");
-    }
+#[tokio::test]
+async fn model_spans_llamacpp_not_loaded_vision() {
+    let app = llamacpp_app(Some(false), true).await;
+    let spans = build_model_spans(&app, &Theme::gh_dark(), false);
+    // " ", "○", " ", "coder-27b", " ◉", " │"
+    assert_eq!(spans.len(), 6);
+    assert_eq!(span_text(&spans[1]), "○");
+    assert_eq!(span_text(&spans[2]), " ");
+    assert_eq!(span_text(&spans[4]), " ◉");
+}
 
-    #[tokio::test]
-    async fn model_spans_llamacpp_unknown_loaded() {
-        let app = llamacpp_app(None, false).await;
-        let spans = build_model_spans(&app, &Theme::gh_dark(), false);
-        assert_eq!(spans.len(), 5);
-        assert_eq!(span_text(&spans[1]), "?");
-        assert_eq!(span_text(&spans[2]), " ");
-    }
+#[tokio::test]
+async fn model_spans_llamacpp_unknown_loaded() {
+    let app = llamacpp_app(None, false).await;
+    let spans = build_model_spans(&app, &Theme::gh_dark(), false);
+    assert_eq!(spans.len(), 5);
+    assert_eq!(span_text(&spans[1]), "?");
+    assert_eq!(span_text(&spans[2]), " ");
+}
 
-    #[tokio::test]
-    async fn model_spans_openai_no_loaded_icon() {
-        let mut app = super::app::App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        app.config.vision = true;
-        app.config.model_name = "llama3.2".to_string();
-        let spans = build_model_spans(&app, &Theme::gh_dark(), false);
-        // " ", "llama3.2", " ◉", " │" — no loaded icon for openai.
-        assert_eq!(spans.len(), 4);
-        assert_eq!(span_text(&spans[1]), "llama3.2");
-        assert_eq!(span_text(&spans[2]), " ◉");
-    }
+#[tokio::test]
+async fn model_spans_openai_no_loaded_icon() {
+    let mut app = super::app::App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.config.vision = true;
+    app.config.model_name = "llama3.2".to_string();
+    let spans = build_model_spans(&app, &Theme::gh_dark(), false);
+    // " ", "llama3.2", " ◉", " │" — no loaded icon for openai.
+    assert_eq!(spans.len(), 4);
+    assert_eq!(span_text(&spans[1]), "llama3.2");
+    assert_eq!(span_text(&spans[2]), " ◉");
+}
 
-    #[tokio::test]
-    async fn gradient_0_is_green() {
-        let color = gradient_color(0.0, &Theme::gh_dark());
-        match color {
-            Color::Rgb(r, g, b) => {
-                assert_eq!(r, GRADIENT_GREEN.0);
-                assert_eq!(g, GRADIENT_GREEN.1);
-                assert_eq!(b, GRADIENT_GREEN.2);
-            }
-            _ => panic!("expected Rgb color"),
+#[tokio::test]
+async fn gradient_0_is_green() {
+    let color = gradient_color(0.0, &Theme::gh_dark());
+    match color {
+        Color::Rgb(r, g, b) => {
+            assert_eq!(r, GRADIENT_GREEN.0);
+            assert_eq!(g, GRADIENT_GREEN.1);
+            assert_eq!(b, GRADIENT_GREEN.2);
         }
+        _ => panic!("expected Rgb color"),
     }
+}
 
-    #[tokio::test]
-    async fn gradient_0_5_is_yellow() {
-        let color = gradient_color(0.5, &Theme::gh_dark());
-        match color {
-            Color::Rgb(r, g, b) => {
-                assert_eq!(r, GRADIENT_YELLOW.0);
-                assert_eq!(g, GRADIENT_YELLOW.1);
-                assert_eq!(b, GRADIENT_YELLOW.2);
-            }
-            _ => panic!("expected Rgb color"),
+#[tokio::test]
+async fn gradient_0_5_is_yellow() {
+    let color = gradient_color(0.5, &Theme::gh_dark());
+    match color {
+        Color::Rgb(r, g, b) => {
+            assert_eq!(r, GRADIENT_YELLOW.0);
+            assert_eq!(g, GRADIENT_YELLOW.1);
+            assert_eq!(b, GRADIENT_YELLOW.2);
         }
+        _ => panic!("expected Rgb color"),
     }
+}
 
-    #[tokio::test]
-    async fn gradient_1_is_red() {
-        let color = gradient_color(1.0, &Theme::gh_dark());
-        match color {
-            Color::Rgb(r, g, b) => {
-                assert_eq!(r, GRADIENT_RED.0);
-                assert_eq!(g, GRADIENT_RED.1);
-                assert_eq!(b, GRADIENT_RED.2);
-            }
-            _ => panic!("expected Rgb color"),
+#[tokio::test]
+async fn gradient_1_is_red() {
+    let color = gradient_color(1.0, &Theme::gh_dark());
+    match color {
+        Color::Rgb(r, g, b) => {
+            assert_eq!(r, GRADIENT_RED.0);
+            assert_eq!(g, GRADIENT_RED.1);
+            assert_eq!(b, GRADIENT_RED.2);
         }
+        _ => panic!("expected Rgb color"),
     }
+}
 
-    #[tokio::test]
-    async fn gradient_clamps_above_1() {
-        let color = gradient_color(2.0, &Theme::gh_dark());
-        match color {
-            Color::Rgb(r, g, b) => {
-                assert_eq!(r, GRADIENT_RED.0);
-                assert_eq!(g, GRADIENT_RED.1);
-                assert_eq!(b, GRADIENT_RED.2);
-            }
-            _ => panic!("expected Rgb color"),
+#[tokio::test]
+async fn gradient_clamps_above_1() {
+    let color = gradient_color(2.0, &Theme::gh_dark());
+    match color {
+        Color::Rgb(r, g, b) => {
+            assert_eq!(r, GRADIENT_RED.0);
+            assert_eq!(g, GRADIENT_RED.1);
+            assert_eq!(b, GRADIENT_RED.2);
         }
+        _ => panic!("expected Rgb color"),
     }
+}
 
-    #[tokio::test]
-    async fn gradient_clamps_below_0() {
-        let color = gradient_color(-0.5, &Theme::gh_dark());
-        match color {
-            Color::Rgb(r, g, b) => {
-                assert_eq!(r, GRADIENT_GREEN.0);
-                assert_eq!(g, GRADIENT_GREEN.1);
-                assert_eq!(b, GRADIENT_GREEN.2);
-            }
-            _ => panic!("expected Rgb color"),
+#[tokio::test]
+async fn gradient_clamps_below_0() {
+    let color = gradient_color(-0.5, &Theme::gh_dark());
+    match color {
+        Color::Rgb(r, g, b) => {
+            assert_eq!(r, GRADIENT_GREEN.0);
+            assert_eq!(g, GRADIENT_GREEN.1);
+            assert_eq!(b, GRADIENT_GREEN.2);
         }
+        _ => panic!("expected Rgb color"),
     }
+}
 
-    #[tokio::test]
-    async fn gradient_nan_falls_back_to_accent() {
-        let color = gradient_color(f64::NAN, &Theme::gh_dark());
-        assert_eq!(color, Color::Rgb(0x47, 0x8b, 0xe6));
+#[tokio::test]
+async fn gradient_nan_falls_back_to_accent() {
+    let color = gradient_color(f64::NAN, &Theme::gh_dark());
+    assert_eq!(color, Color::Rgb(0x47, 0x8b, 0xe6));
+}
+
+#[tokio::test]
+async fn gradient_midpoint_is_between_green_and_yellow() {
+    // 25% should be halfway between green and yellow
+    let color = gradient_color(0.25, &Theme::gh_dark());
+    let expected = interpolate_rgb(GRADIENT_GREEN, GRADIENT_YELLOW, 0.5);
+    assert_eq!(color, expected);
+}
+
+#[tokio::test]
+async fn format_k_under_1000() {
+    assert_eq!(format_k(500), "500");
+}
+
+#[tokio::test]
+async fn format_k_over_1000() {
+    assert_eq!(format_k(131072), "131.1k");
+}
+
+#[tokio::test]
+async fn format_k_exactly_1000() {
+    assert_eq!(format_k(1000), "1.0k");
+}
+
+#[tokio::test]
+async fn git_branch_fresh_cache_returns_cached_value() {
+    let detected_at = Instant::now();
+    let mut cache = Some((
+        Some(GitBranch::Ok("cached-branch".to_string())),
+        detected_at,
+    ));
+
+    let branch = git_branch_cached(&mut cache);
+
+    assert!(matches!(&branch, Some(GitBranch::Ok(b)) if b == "cached-branch"));
+    // A re-detection would have replaced the timestamp; a fresh hit must not.
+    let (_, at) = cache.as_ref().unwrap();
+    assert_eq!(*at, detected_at);
+}
+
+#[tokio::test]
+async fn git_branch_fresh_cache_keeps_none_result() {
+    let detected_at = Instant::now();
+    let mut cache = Some((None, detected_at));
+
+    let branch = git_branch_cached(&mut cache);
+
+    // A cached `None` (not a repo) must be served without re-spawning.
+    assert!(branch.is_none());
+    let (_, at) = cache.as_ref().unwrap();
+    assert_eq!(*at, detected_at);
+}
+
+#[tokio::test]
+async fn git_branch_stale_cache_redetects() {
+    let stale = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+    let mut cache = Some((Some(GitBranch::Ok("cached-branch".to_string())), stale));
+
+    let _ = git_branch_cached(&mut cache);
+
+    // The returned value is environment-dependent (real `git` spawn), so
+    // assert only that the cache was refreshed.
+    let (_, at) = cache.as_ref().unwrap();
+    assert!(at > &stale, "stale cache must be re-detected");
+}
+
+#[tokio::test]
+async fn git_branch_empty_cache_detects_and_stores() {
+    let before = Instant::now();
+    let mut cache: Option<(Option<GitBranch>, Instant)> = None;
+
+    let _ = git_branch_cached(&mut cache);
+
+    // Whatever the environment yields (Ok in a repo, None/Error outside),
+    // a result must have been stored with a fresh timestamp.
+    let (_, at) = cache.as_ref().unwrap();
+    assert!(at >= &before);
+}
+
+// AC-1: the dedicated Subagent status-bar state (R-1)
+#[tokio::test]
+async fn get_activity_subagent() {
+    let theme = Theme::gh_dark();
+    let (label, color, animated) = get_activity(&super::mode::AppState::Subagent, &theme);
+    assert_eq!(label, "◐ Subagent ◐");
+    assert_eq!(color, theme.purple);
+    assert!(animated);
+}
+
+// AC-1: the other working states are unchanged by the new variant
+#[tokio::test]
+async fn get_activity_other_states_unchanged() {
+    let theme = Theme::gh_dark();
+    let (label, color, animated) = get_activity(&super::mode::AppState::Streaming, &theme);
+    assert_eq!(label, "◐ Streaming ◐");
+    assert_eq!(color, theme.blue);
+    assert!(animated);
+    let (label, color, animated) = get_activity(&super::mode::AppState::ToolExec, &theme);
+    assert_eq!(label, "◆ Tool Exec ◆");
+    assert_eq!(color, theme.orange);
+    assert!(animated);
+    let (label, _color, animated) = get_activity(&super::mode::AppState::Idle, &theme);
+    assert_eq!(label, "● Ready ●");
+    assert!(!animated);
+}
+
+// AC-2: status bar mode segment (first span text + fg differ per mode)
+#[tokio::test]
+async fn status_bar_mode_segment() {
+    let theme = super::theme::Theme::gh_dark();
+    let sdd_spans = build_mode_spans(super::mode::WorkMode::Sdd, &theme, false);
+    let normal_spans = build_mode_spans(super::mode::WorkMode::Normal, &theme, false);
+    assert_eq!(sdd_spans[0].content, "sdd");
+    assert_eq!(normal_spans[0].content, "normal");
+    // The fg color differs between the two modes.
+    let sdd_fg = sdd_spans[0].style.fg;
+    let normal_fg = normal_spans[0].style.fg;
+    assert_ne!(sdd_fg, normal_fg, "mode colors must differ");
+}
+
+// AC-3: status bar phase segment (active skill → label)
+#[tokio::test]
+async fn status_bar_phase_segment() {
+    let theme = super::theme::Theme::gh_dark();
+    use std::collections::HashSet;
+    // refine → design
+    let mut skills = HashSet::new();
+    skills.insert("refine".to_string());
+    let spans = build_phase_spans(&skills, None, &theme, false);
+    assert_eq!(spans[1].content, "design");
+    // implement → impl (N/M)
+    let mut skills = HashSet::new();
+    skills.insert("implement".to_string());
+    let spans = build_phase_spans(&skills, Some((2, 7)), &theme, false);
+    assert_eq!(spans[1].content, "impl (2/7)");
+    // review → review
+    let mut skills = HashSet::new();
+    skills.insert("review".to_string());
+    let spans = build_phase_spans(&skills, None, &theme, false);
+    assert_eq!(spans[1].content, "review");
+    // commit → delivery
+    let mut skills = HashSet::new();
+    skills.insert("commit".to_string());
+    let spans = build_phase_spans(&skills, None, &theme, false);
+    assert_eq!(spans[1].content, "delivery");
+    // no workflow skill → empty
+    let spans = build_phase_spans(&HashSet::new(), None, &theme, false);
+    assert_eq!(spans.len(), 0);
+}
+
+// ── Compact mode (2026-12-03 design) ──────────────────────────────
+
+/// Build a fixed value set for status-line tests.
+fn fixed_values(cwd: &str, branch: Option<GitBranch>) -> StatusBarValues {
+    StatusBarValues {
+        activity_spans: vec![ratatui::text::Span::styled(
+            "◐ Streaming ◐",
+            ratatui::style::Style::default(),
+        )],
+        cwd: cwd.to_string(),
+        branch,
+        pct_str: "12%".to_string(),
+        context_window_str: "131.1k".to_string(),
+        context_color: Color::Rgb(0x57, 0xab, 0x5a),
+        cumulative_input: 108_100,
+        cumulative_output: 22_300,
+        sub_phase: None,
     }
+}
 
-    #[tokio::test]
-    async fn gradient_midpoint_is_between_green_and_yellow() {
-        // 25% should be halfway between green and yellow
-        let color = gradient_color(0.25, &Theme::gh_dark());
-        let expected = interpolate_rgb(GRADIENT_GREEN, GRADIENT_YELLOW, 0.5);
-        assert_eq!(color, expected);
+/// Join a line's span texts for comparison.
+fn line_text(line: &ratatui::text::Line) -> String {
+    line.spans.iter().map(|s| s.content.as_ref()).collect()
+}
+
+/// An app with SDD mode + refine skill active (phase segment visible),
+/// vision off so the model segment is bare `model` (matches the design's
+/// canonical compact string).
+async fn sdd_refine_app() -> super::app::App {
+    let mut app = super::app::App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.mode = super::mode::WorkMode::Sdd;
+    app.active_skills.insert("refine".to_string());
+    app.config.model_name = "model".to_string();
+    app.config.vision = false;
+    app
+}
+
+#[tokio::test]
+async fn truncate_middle_no_truncation_when_fits() {
+    assert_eq!(truncate_middle("main", 10), "main");
+    // Exact fit: no ellipsis needed.
+    assert_eq!(truncate_middle("main", 4), "main");
+}
+
+#[tokio::test]
+async fn truncate_middle_middle_split() {
+    // 10 chars at budget 8: ellipsis + head 4 + tail 3.
+    assert_eq!(truncate_middle("respondami", 8), "resp…ami");
+    // max_width 3: budget 2 → ellipsis + head 1 + tail 1.
+    assert_eq!(truncate_middle("abcdef", 3), "a…f");
+}
+
+#[tokio::test]
+async fn truncate_middle_min_widths() {
+    assert_eq!(truncate_middle("main", 1), "…");
+    assert_eq!(truncate_middle("main", 0), "…");
+}
+
+#[tokio::test]
+async fn truncate_middle_wide_chars() {
+    // CJK: 6 chars × 2 = 12 columns. Budget 6: ellipsis + head 3 (1 char) + tail 2 (1 char).
+    // Wide chars can't fill the budget exactly; the width must stay ≤ budget.
+    let out = truncate_middle("プロジェクト", 6);
+    assert_eq!(out, "プ…ト");
+    assert!(out.width() <= 6);
+}
+
+#[tokio::test]
+async fn compact_budgets_no_shrink_when_fits() {
+    // base 20 + cwd 10 + branch 5 = 35 ≤ 40 → full budgets.
+    assert_eq!(
+        compact_budgets("abcdefghij", Some("abcde"), 20, 40),
+        (10, 5)
+    );
+}
+
+#[tokio::test]
+async fn compact_budgets_shrinks_longer_first() {
+    // base 20 + 20 + 10 = 50 > 45 → must cut 5; cwd is longer → cwd 15, branch 10.
+    let cwd = "a".repeat(20);
+    let branch = "b".repeat(10);
+    assert_eq!(compact_budgets(&cwd, Some(&branch), 20, 45), (15, 10));
+}
+
+#[tokio::test]
+async fn compact_budgets_splits_when_equal() {
+    // base 20 + 10 + 10 = 40 > 36 → cut 4; equal → cwd first (>=), then alternate.
+    let cwd = "a".repeat(10);
+    let branch = "b".repeat(10);
+    assert_eq!(compact_budgets(&cwd, Some(&branch), 20, 36), (8, 8));
+}
+
+#[tokio::test]
+async fn compact_budgets_no_branch() {
+    // Only cwd shrinkable: base 20 + 10 = 30 > 24 → cwd to 4.
+    assert_eq!(compact_budgets("abcdefghij", None, 20, 24), (4, 0));
+}
+
+#[tokio::test]
+async fn compact_budgets_floor_at_ellipsis() {
+    // Even at the floor the line still overflows → both budgets 1.
+    assert_eq!(compact_budgets("abcdefghij", Some("abcde"), 20, 10), (1, 1));
+}
+
+// AC-2: compact span sequence, byte-for-byte (R-2)
+#[tokio::test]
+async fn compact_spans_exact_sequence() {
+    let app = sdd_refine_app().await;
+    let theme = Theme::gh_dark();
+    let v = fixed_values("cwd", Some(GitBranch::Ok("branch".to_string())));
+    let spans = build_status_spans(&app, &v, &theme, true);
+    let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+    assert_eq!(
+        text,
+        "sdd│design│◐ Streaming ◐│⌂cwd│⎇branch│model│12%/131.1k│↑108.1k↓22.3k"
+    );
+    // No span may contain a separator-adjacent space.
+    for s in &spans {
+        assert!(!s.content.starts_with(' '));
+        assert!(!s.content.ends_with(' '));
     }
+}
 
-    #[tokio::test]
-    async fn format_k_under_1000() {
-        assert_eq!(format_k(500), "500");
-    }
+// AC-2: no branch → no ⎇ span; Error → ⎇? without leading space
+#[tokio::test]
+async fn compact_spans_branch_variants() {
+    let app = sdd_refine_app().await;
+    let theme = Theme::gh_dark();
+    let v = fixed_values("cwd", None);
+    let text: String = build_status_spans(&app, &v, &theme, true)
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert!(!text.contains('⎇'));
 
-    #[tokio::test]
-    async fn format_k_over_1000() {
-        assert_eq!(format_k(131072), "131.1k");
-    }
+    let v = fixed_values("cwd", Some(GitBranch::Error));
+    let text: String = build_status_spans(&app, &v, &theme, true)
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert!(text.contains("⎇?"));
+    assert!(!text.contains(" ⎇?"));
+}
 
-    #[tokio::test]
-    async fn format_k_exactly_1000() {
-        assert_eq!(format_k(1000), "1.0k");
-    }
+// AC-2: openai provider → model segment without loaded icon in compact
+#[tokio::test]
+async fn compact_spans_model_no_loaded_icon() {
+    let app = sdd_refine_app().await; // default openai provider
+    let theme = Theme::gh_dark();
+    let v = fixed_values("cwd", None);
+    let spans = build_status_spans(&app, &v, &theme, true);
+    let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(text.contains("│model│"));
+    assert!(!text.contains("●"));
 
-    #[tokio::test]
-    async fn git_branch_fresh_cache_returns_cached_value() {
-        let detected_at = Instant::now();
-        let mut cache = Some((Some(GitBranch::Ok("cached-branch".to_string())), detected_at));
+    // llamacpp with loaded model: icon present, no spaces.
+    let app = llamacpp_app(Some(true), false).await;
+    let text: String = build_status_spans(&app, &v, &theme, true)
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert!(text.contains("●coder-27b│"));
 
-        let branch = git_branch_cached(&mut cache);
+    // Vision on: ◉ attached without a space.
+    let mut app = sdd_refine_app().await;
+    app.config.vision = true;
+    let text: String = build_status_spans(&app, &v, &theme, true)
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert!(text.contains("model◉│"));
+}
 
-        assert!(matches!(&branch, Some(GitBranch::Ok(b)) if b == "cached-branch"));
-        // A re-detection would have replaced the timestamp; a fresh hit must not.
-        let (_, at) = cache.as_ref().unwrap();
-        assert_eq!(*at, detected_at);
-    }
+// AC-1: fit decision at the boundary (R-1)
+#[tokio::test]
+async fn choose_status_line_fit_boundary() {
+    let app = sdd_refine_app().await;
+    let theme = Theme::gh_dark();
+    let v = fixed_values("cwd", Some(GitBranch::Ok("branch".to_string())));
+    let normal = Line::from(build_status_spans(&app, &v, &theme, false));
+    let normal_text = line_text(&normal);
+    assert!(
+        normal_text.contains(" │ "),
+        "normal line must keep separators spaced"
+    );
 
-    #[tokio::test]
-    async fn git_branch_fresh_cache_keeps_none_result() {
-        let detected_at = Instant::now();
-        let mut cache = Some((None, detected_at));
+    // Exactly fits → normal line.
+    let line = choose_status_line(&app, &v, &theme, normal.width());
+    assert_eq!(line_text(&line), normal_text);
 
-        let branch = git_branch_cached(&mut cache);
+    // One column short → compact line, no truncation needed.
+    let line = choose_status_line(&app, &v, &theme, normal.width() - 1);
+    let compact_text = line_text(&line);
+    assert_eq!(
+        compact_text,
+        "sdd│design│◐ Streaming ◐│⌂cwd│⎇branch│model│12%/131.1k│↑108.1k↓22.3k"
+    );
+    assert!(line.width() < normal.width());
+}
 
-        // A cached `None` (not a repo) must be served without re-spawning.
-        assert!(branch.is_none());
-        let (_, at) = cache.as_ref().unwrap();
-        assert_eq!(*at, detected_at);
-    }
+// AC-3: shrink loop — longer shrinks first, result fits, both truncated (R-3)
+#[tokio::test]
+async fn choose_status_line_shrinks_longer_first() {
+    let app = sdd_refine_app().await;
+    let theme = Theme::gh_dark();
+    let long_cwd = "c".repeat(30);
+    let long_branch = "b".repeat(15);
+    let v = fixed_values(&long_cwd, Some(GitBranch::Ok(long_branch.clone())));
+    let normal = Line::from(build_status_spans(&app, &v, &theme, false));
+    // The compact line trims 19 spaces; a 25-column deficit forces a
+    // 6-column truncation, taken from the longer name (cwd).
+    let width = normal.width() - 25;
+    let line = choose_status_line(&app, &v, &theme, width);
+    let text = line_text(&line);
+    assert!(line.width() <= width, "compact line must fit");
+    assert!(text.contains("…"), "truncation must kick in");
+    // cwd is longer → it must be more truncated than the branch.
+    let cwd_seg = text
+        .split('⌂')
+        .nth(1)
+        .unwrap()
+        .split('⎇')
+        .next()
+        .unwrap()
+        .trim_end_matches('│');
+    let branch_seg = text.split('⎇').nth(1).unwrap().split('│').next().unwrap();
+    assert!(
+        cwd_seg.chars().count() < 30 - 5,
+        "cwd must shrink by at least the deficit"
+    );
+    assert_eq!(
+        branch_seg, &long_branch,
+        "branch must stay full while cwd is longer"
+    );
+}
 
-    #[tokio::test]
-    async fn git_branch_stale_cache_redetects() {
-        let stale = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
-        let mut cache = Some((Some(GitBranch::Ok("cached-branch".to_string())), stale));
+// AC-3: no branch → cwd alone shrinks to the ⌂… floor
+#[tokio::test]
+async fn choose_status_line_cwd_floor() {
+    let app = sdd_refine_app().await;
+    let theme = Theme::gh_dark();
+    let long_cwd = "c".repeat(30);
+    let v = fixed_values(&long_cwd, None);
+    let normal = Line::from(build_status_spans(&app, &v, &theme, false));
+    // Narrower than the compact line at the floor → render at the floor.
+    let line = choose_status_line(&app, &v, &theme, 5);
+    let text = line_text(&line);
+    assert!(
+        text.contains("⌂…"),
+        "cwd must reach the ⌂… floor, got {text}"
+    );
+    assert!(normal.width() > 5);
+}
 
-        let _ = git_branch_cached(&mut cache);
+// AC-5: normal mode byte-identical to the pre-change format (R-5)
+#[tokio::test]
+async fn normal_spans_regression_format() {
+    let app = sdd_refine_app().await;
+    let theme = Theme::gh_dark();
+    let v = fixed_values("cwd", Some(GitBranch::Ok("branch".to_string())));
+    let spans = build_status_spans(&app, &v, &theme, false);
+    let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+    assert_eq!(
+        text,
+        "sdd │ design │ ◐ Streaming ◐ │ ⌂ cwd │ ⎇ branch │ model │ 12% / 131.1k │ ↑108.1k ↓22.3k"
+    );
 
-        // The returned value is environment-dependent (real `git` spawn), so
-        // assert only that the cache was refreshed.
-        let (_, at) = cache.as_ref().unwrap();
-        assert!(at > &stale, "stale cache must be re-detected");
-    }
+    // Error branch variant.
+    let v = fixed_values("cwd", Some(GitBranch::Error));
+    let text: String = build_status_spans(&app, &v, &theme, false)
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert!(text.contains(" ⎇? │"));
 
-    #[tokio::test]
-    async fn git_branch_empty_cache_detects_and_stores() {
-        let before = Instant::now();
-        let mut cache: Option<(Option<GitBranch>, Instant)> = None;
+    // No branch variant.
+    let v = fixed_values("cwd", None);
+    let text: String = build_status_spans(&app, &v, &theme, false)
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert!(!text.contains('⎇'));
+}
 
-        let _ = git_branch_cached(&mut cache);
-
-        // Whatever the environment yields (Ok in a repo, None/Error outside),
-        // a result must have been stored with a fresh timestamp.
-        let (_, at) = cache.as_ref().unwrap();
-        assert!(at >= &before);
-    }
-
-    // AC-1: the dedicated Subagent status-bar state (R-1)
-    #[tokio::test]
-    async fn get_activity_subagent() {
-        let theme = Theme::gh_dark();
-        let (label, color, animated) = get_activity(&super::mode::AppState::Subagent, &theme);
-        assert_eq!(label, "◐ Subagent ◐");
-        assert_eq!(color, theme.purple);
-        assert!(animated);
-    }
-
-    // AC-1: the other working states are unchanged by the new variant
-    #[tokio::test]
-    async fn get_activity_other_states_unchanged() {
-        let theme = Theme::gh_dark();
-        let (label, color, animated) = get_activity(&super::mode::AppState::Streaming, &theme);
-        assert_eq!(label, "◐ Streaming ◐");
-        assert_eq!(color, theme.blue);
-        assert!(animated);
-        let (label, color, animated) = get_activity(&super::mode::AppState::ToolExec, &theme);
-        assert_eq!(label, "◆ Tool Exec ◆");
-        assert_eq!(color, theme.orange);
-        assert!(animated);
-        let (label, _color, animated) = get_activity(&super::mode::AppState::Idle, &theme);
-        assert_eq!(label, "● Ready ●");
-        assert!(!animated);
-    }
-
-    // AC-2: status bar mode segment (first span text + fg differ per mode)
-    #[tokio::test]
-    async fn status_bar_mode_segment() {
-        let theme = super::theme::Theme::gh_dark();
-        let sdd_spans = build_mode_spans(super::mode::WorkMode::Sdd, &theme, false);
-        let normal_spans = build_mode_spans(super::mode::WorkMode::Normal, &theme, false);
-        assert_eq!(sdd_spans[0].content, "sdd");
-        assert_eq!(normal_spans[0].content, "normal");
-        // The fg color differs between the two modes.
-        let sdd_fg = sdd_spans[0].style.fg;
-        let normal_fg = normal_spans[0].style.fg;
-        assert_ne!(sdd_fg, normal_fg, "mode colors must differ");
-    }
-
-    // AC-3: status bar phase segment (active skill → label)
-    #[tokio::test]
-    async fn status_bar_phase_segment() {
-        let theme = super::theme::Theme::gh_dark();
-        use std::collections::HashSet;
-        // refine → design
-        let mut skills = HashSet::new();
-        skills.insert("refine".to_string());
-        let spans = build_phase_spans(&skills, None, &theme, false);
-        assert_eq!(spans[1].content, "design");
-        // implement → impl (N/M)
-        let mut skills = HashSet::new();
-        skills.insert("implement".to_string());
-        let spans = build_phase_spans(&skills, Some((2, 7)), &theme, false);
-        assert_eq!(spans[1].content, "impl (2/7)");
-        // review → review
-        let mut skills = HashSet::new();
-        skills.insert("review".to_string());
-        let spans = build_phase_spans(&skills, None, &theme, false);
-        assert_eq!(spans[1].content, "review");
-        // commit → delivery
-        let mut skills = HashSet::new();
-        skills.insert("commit".to_string());
-        let spans = build_phase_spans(&skills, None, &theme, false);
-        assert_eq!(spans[1].content, "delivery");
-        // no workflow skill → empty
-        let spans = build_phase_spans(&HashSet::new(), None, &theme, false);
-        assert_eq!(spans.len(), 0);
-    }
-
-    // ── Compact mode (2026-12-03 design) ──────────────────────────────
-
-    /// Build a fixed value set for status-line tests.
-    fn fixed_values(cwd: &str, branch: Option<GitBranch>) -> StatusBarValues {
-        StatusBarValues {
-            activity_spans: vec![ratatui::text::Span::styled(
-                "◐ Streaming ◐",
-                ratatui::style::Style::default(),
-            )],
-            cwd: cwd.to_string(),
-            branch,
-            pct_str: "12%".to_string(),
-            context_window_str: "131.1k".to_string(),
-            context_color: Color::Rgb(0x57, 0xab, 0x5a),
-            cumulative_input: 108_100,
-            cumulative_output: 22_300,
-            sub_phase: None,
-        }
-    }
-
-    /// Join a line's span texts for comparison.
-    fn line_text(line: &ratatui::text::Line) -> String {
-        line.spans.iter().map(|s| s.content.as_ref()).collect()
-    }
-
-    /// An app with SDD mode + refine skill active (phase segment visible),
-    /// vision off so the model segment is bare `model` (matches the design's
-    /// canonical compact string).
-    async fn sdd_refine_app() -> super::app::App {
-        let mut app = super::app::App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        app.mode = super::mode::WorkMode::Sdd;
-        app.active_skills.insert("refine".to_string());
-        app.config.model_name = "model".to_string();
-        app.config.vision = false;
-        app
-    }
-
-    #[tokio::test]
-    async fn truncate_middle_no_truncation_when_fits() {
-        assert_eq!(truncate_middle("main", 10), "main");
-        // Exact fit: no ellipsis needed.
-        assert_eq!(truncate_middle("main", 4), "main");
-    }
-
-    #[tokio::test]
-    async fn truncate_middle_middle_split() {
-        // 10 chars at budget 8: ellipsis + head 4 + tail 3.
-        assert_eq!(truncate_middle("respondami", 8), "resp…ami");
-        // max_width 3: budget 2 → ellipsis + head 1 + tail 1.
-        assert_eq!(truncate_middle("abcdef", 3), "a…f");
-    }
-
-    #[tokio::test]
-    async fn truncate_middle_min_widths() {
-        assert_eq!(truncate_middle("main", 1), "…");
-        assert_eq!(truncate_middle("main", 0), "…");
-    }
-
-    #[tokio::test]
-    async fn truncate_middle_wide_chars() {
-        // CJK: 6 chars × 2 = 12 columns. Budget 6: ellipsis + head 3 (1 char) + tail 2 (1 char).
-        // Wide chars can't fill the budget exactly; the width must stay ≤ budget.
-        let out = truncate_middle("プロジェクト", 6);
-        assert_eq!(out, "プ…ト");
-        assert!(out.width() <= 6);
-    }
-
-    #[tokio::test]
-    async fn compact_budgets_no_shrink_when_fits() {
-        // base 20 + cwd 10 + branch 5 = 35 ≤ 40 → full budgets.
-        assert_eq!(compact_budgets("abcdefghij", Some("abcde"), 20, 40), (10, 5));
-    }
-
-    #[tokio::test]
-    async fn compact_budgets_shrinks_longer_first() {
-        // base 20 + 20 + 10 = 50 > 45 → must cut 5; cwd is longer → cwd 15, branch 10.
-        let cwd = "a".repeat(20);
-        let branch = "b".repeat(10);
-        assert_eq!(compact_budgets(&cwd, Some(&branch), 20, 45), (15, 10));
-    }
-
-    #[tokio::test]
-    async fn compact_budgets_splits_when_equal() {
-        // base 20 + 10 + 10 = 40 > 36 → cut 4; equal → cwd first (>=), then alternate.
-        let cwd = "a".repeat(10);
-        let branch = "b".repeat(10);
-        assert_eq!(compact_budgets(&cwd, Some(&branch), 20, 36), (8, 8));
-    }
-
-    #[tokio::test]
-    async fn compact_budgets_no_branch() {
-        // Only cwd shrinkable: base 20 + 10 = 30 > 24 → cwd to 4.
-        assert_eq!(compact_budgets("abcdefghij", None, 20, 24), (4, 0));
-    }
-
-    #[tokio::test]
-    async fn compact_budgets_floor_at_ellipsis() {
-        // Even at the floor the line still overflows → both budgets 1.
-        assert_eq!(compact_budgets("abcdefghij", Some("abcde"), 20, 10), (1, 1));
-    }
-
-    // AC-2: compact span sequence, byte-for-byte (R-2)
-    #[tokio::test]
-    async fn compact_spans_exact_sequence() {
-        let app = sdd_refine_app().await;
-        let theme = Theme::gh_dark();
-        let v = fixed_values("cwd", Some(GitBranch::Ok("branch".to_string())));
-        let spans = build_status_spans(&app, &v, &theme, true);
-        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(text, "sdd│design│◐ Streaming ◐│⌂cwd│⎇branch│model│12%/131.1k│↑108.1k↓22.3k");
-        // No span may contain a separator-adjacent space.
-        for s in &spans {
-            assert!(!s.content.starts_with(' '));
-            assert!(!s.content.ends_with(' '));
-        }
-    }
-
-    // AC-2: no branch → no ⎇ span; Error → ⎇? without leading space
-    #[tokio::test]
-    async fn compact_spans_branch_variants() {
-        let app = sdd_refine_app().await;
-        let theme = Theme::gh_dark();
-        let v = fixed_values("cwd", None);
-        let text: String = build_status_spans(&app, &v, &theme, true)
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
-        assert!(!text.contains('⎇'));
-
-        let v = fixed_values("cwd", Some(GitBranch::Error));
-        let text: String = build_status_spans(&app, &v, &theme, true)
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
-        assert!(text.contains("⎇?"));
-        assert!(!text.contains(" ⎇?"));
-    }
-
-    // AC-2: openai provider → model segment without loaded icon in compact
-    #[tokio::test]
-    async fn compact_spans_model_no_loaded_icon() {
-        let app = sdd_refine_app().await; // default openai provider
-        let theme = Theme::gh_dark();
-        let v = fixed_values("cwd", None);
-        let spans = build_status_spans(&app, &v, &theme, true);
-        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
-        assert!(text.contains("│model│"));
-        assert!(!text.contains("●"));
-
-        // llamacpp with loaded model: icon present, no spaces.
-        let app = llamacpp_app(Some(true), false).await;
-        let text: String = build_status_spans(&app, &v, &theme, true)
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
-        assert!(text.contains("●coder-27b│"));
-
-        // Vision on: ◉ attached without a space.
-        let mut app = sdd_refine_app().await;
-        app.config.vision = true;
-        let text: String = build_status_spans(&app, &v, &theme, true)
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
-        assert!(text.contains("model◉│"));
-    }
-
-    // AC-1: fit decision at the boundary (R-1)
-    #[tokio::test]
-    async fn choose_status_line_fit_boundary() {
-        let app = sdd_refine_app().await;
-        let theme = Theme::gh_dark();
-        let v = fixed_values("cwd", Some(GitBranch::Ok("branch".to_string())));
-        let normal = Line::from(build_status_spans(&app, &v, &theme, false));
-        let normal_text = line_text(&normal);
-        assert!(normal_text.contains(" │ "), "normal line must keep separators spaced");
-
-        // Exactly fits → normal line.
-        let line = choose_status_line(&app, &v, &theme, normal.width());
-        assert_eq!(line_text(&line), normal_text);
-
-        // One column short → compact line, no truncation needed.
-        let line = choose_status_line(&app, &v, &theme, normal.width() - 1);
-        let compact_text = line_text(&line);
-        assert_eq!(
-            compact_text,
-            "sdd│design│◐ Streaming ◐│⌂cwd│⎇branch│model│12%/131.1k│↑108.1k↓22.3k"
-        );
-        assert!(line.width() < normal.width());
-    }
-
-    // AC-3: shrink loop — longer shrinks first, result fits, both truncated (R-3)
-    #[tokio::test]
-    async fn choose_status_line_shrinks_longer_first() {
-        let app = sdd_refine_app().await;
-        let theme = Theme::gh_dark();
-        let long_cwd = "c".repeat(30);
-        let long_branch = "b".repeat(15);
-        let v = fixed_values(&long_cwd, Some(GitBranch::Ok(long_branch.clone())));
-        let normal = Line::from(build_status_spans(&app, &v, &theme, false));
-        // The compact line trims 19 spaces; a 25-column deficit forces a
-        // 6-column truncation, taken from the longer name (cwd).
-        let width = normal.width() - 25;
+// AC-4: compact line width never exceeds the area after shrinking (R-3)
+#[tokio::test]
+async fn compact_line_never_exceeds_area_above_floor() {
+    let app = sdd_refine_app().await;
+    let theme = Theme::gh_dark();
+    let long_cwd = "d".repeat(40);
+    let long_branch = "e".repeat(20);
+    let v = fixed_values(&long_cwd, Some(GitBranch::Ok(long_branch)));
+    // Sweep widths down to the floor; the line must fit at every width ≥
+    // the floor width.
+    let floor_line = choose_status_line(&app, &v, &theme, 5);
+    for width in 5..=120 {
         let line = choose_status_line(&app, &v, &theme, width);
-        let text = line_text(&line);
-        assert!(line.width() <= width, "compact line must fit");
-        assert!(text.contains("…"), "truncation must kick in");
-        // cwd is longer → it must be more truncated than the branch.
-        let cwd_seg = text
-            .split('⌂')
-            .nth(1)
-            .unwrap()
-            .split('⎇')
-            .next()
-            .unwrap()
-            .trim_end_matches('│');
-        let branch_seg = text.split('⎇').nth(1).unwrap().split('│').next().unwrap();
-        assert!(
-            cwd_seg.chars().count() < 30 - 5,
-            "cwd must shrink by at least the deficit"
-        );
-        assert_eq!(branch_seg, &long_branch, "branch must stay full while cwd is longer");
-    }
-
-    // AC-3: no branch → cwd alone shrinks to the ⌂… floor
-    #[tokio::test]
-    async fn choose_status_line_cwd_floor() {
-        let app = sdd_refine_app().await;
-        let theme = Theme::gh_dark();
-        let long_cwd = "c".repeat(30);
-        let v = fixed_values(&long_cwd, None);
-        let normal = Line::from(build_status_spans(&app, &v, &theme, false));
-        // Narrower than the compact line at the floor → render at the floor.
-        let line = choose_status_line(&app, &v, &theme, 5);
-        let text = line_text(&line);
-        assert!(text.contains("⌂…"), "cwd must reach the ⌂… floor, got {text}");
-        assert!(normal.width() > 5);
-    }
-
-    // AC-5: normal mode byte-identical to the pre-change format (R-5)
-    #[tokio::test]
-    async fn normal_spans_regression_format() {
-        let app = sdd_refine_app().await;
-        let theme = Theme::gh_dark();
-        let v = fixed_values("cwd", Some(GitBranch::Ok("branch".to_string())));
-        let spans = build_status_spans(&app, &v, &theme, false);
-        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(
-            text,
-            "sdd │ design │ ◐ Streaming ◐ │ ⌂ cwd │ ⎇ branch │ model │ 12% / 131.1k │ ↑108.1k ↓22.3k"
-        );
-
-        // Error branch variant.
-        let v = fixed_values("cwd", Some(GitBranch::Error));
-        let text: String = build_status_spans(&app, &v, &theme, false)
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
-        assert!(text.contains(" ⎇? │"));
-
-        // No branch variant.
-        let v = fixed_values("cwd", None);
-        let text: String = build_status_spans(&app, &v, &theme, false)
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
-        assert!(!text.contains('⎇'));
-    }
-
-    // AC-4: compact line width never exceeds the area after shrinking (R-3)
-    #[tokio::test]
-    async fn compact_line_never_exceeds_area_above_floor() {
-        let app = sdd_refine_app().await;
-        let theme = Theme::gh_dark();
-        let long_cwd = "d".repeat(40);
-        let long_branch = "e".repeat(20);
-        let v = fixed_values(&long_cwd, Some(GitBranch::Ok(long_branch)));
-        // Sweep widths down to the floor; the line must fit at every width ≥
-        // the floor width.
-        let floor_line = choose_status_line(&app, &v, &theme, 5);
-        for width in 5..=120 {
-            let line = choose_status_line(&app, &v, &theme, width);
-            if width >= floor_line.width() {
-                assert!(
-                    line.width() <= width,
-                    "line width {} exceeds area {width}",
-                    line.width()
-                );
-            }
+        if width >= floor_line.width() {
+            assert!(
+                line.width() <= width,
+                "line width {} exceeds area {width}",
+                line.width()
+            );
         }
     }
+}

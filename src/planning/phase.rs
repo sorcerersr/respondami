@@ -94,7 +94,7 @@ fn first_phase_with_status(content: &str, status: &str) -> Option<usize> {
         }
         if let Some(n) = phase_num
             && let Some(s) = extract_status(trimmed)
-                && s == status
+            && s == status
         {
             return Some(n);
         }

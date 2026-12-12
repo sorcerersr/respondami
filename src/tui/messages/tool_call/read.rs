@@ -17,9 +17,11 @@ use super::ToolCallRender;
 pub(crate) fn read_range_meta(offset: Option<u64>, limit: Option<u64>) -> Option<String> {
     let limit = limit.filter(|l| *l > 0);
     match (offset, limit) {
-        (Some(offset), Some(limit)) => {
-            Some(format!(" :{}-{}", offset, offset.saturating_add(limit).saturating_sub(1)))
-        }
+        (Some(offset), Some(limit)) => Some(format!(
+            " :{}-{}",
+            offset,
+            offset.saturating_add(limit).saturating_sub(1)
+        )),
         (Some(offset), None) => Some(format!(" :{offset}+")),
         (None, Some(limit)) => Some(format!(" :1-{limit}")),
         (None, None) => None,
@@ -72,12 +74,21 @@ pub struct ReadToolCall {
 impl ReadToolCall {
     /// Parse tool args and result to extract structured data.
     #[must_use]
-    pub fn from_args(result: &str, has_error: bool, cancelled: bool, tool_args: Option<&serde_json::Value>, expanded: bool) -> Self {
+    pub fn from_args(
+        result: &str,
+        has_error: bool,
+        cancelled: bool,
+        tool_args: Option<&serde_json::Value>,
+        expanded: bool,
+    ) -> Self {
         if has_error {
             // Keep the range on the error path: *which* lines failed is exactly
             // what the reader needs to know.
             return Self {
-                path: tool_args.and_then(|a| a.get("path").and_then(|v| v.as_str())).unwrap_or("unknown").to_string(),
+                path: tool_args
+                    .and_then(|a| a.get("path").and_then(|v| v.as_str()))
+                    .unwrap_or("unknown")
+                    .to_string(),
                 offset: tool_args.and_then(|a| a.get("offset").and_then(serde_json::Value::as_u64)),
                 limit: tool_args.and_then(|a| a.get("limit").and_then(serde_json::Value::as_u64)),
                 total_lines: None,
@@ -88,7 +99,10 @@ impl ReadToolCall {
             };
         }
 
-        let path = tool_args.and_then(|a| a.get("path").and_then(|v| v.as_str())).unwrap_or("unknown").to_string();
+        let path = tool_args
+            .and_then(|a| a.get("path").and_then(|v| v.as_str()))
+            .unwrap_or("unknown")
+            .to_string();
         let offset = tool_args.and_then(|a| a.get("offset").and_then(serde_json::Value::as_u64));
         let limit = tool_args.and_then(|a| a.get("limit").and_then(serde_json::Value::as_u64));
 
@@ -140,11 +154,21 @@ impl ReadToolCall {
 impl ToolCallRender for ReadToolCall {
     fn content_lines(&self) -> Vec<String> {
         if self.has_error {
-            return self.content.lines().map(std::string::ToString::to_string).collect();
+            return self
+                .content
+                .lines()
+                .map(std::string::ToString::to_string)
+                .collect();
         }
-        self.content.lines().skip_while(|l| {
-            l.starts_with("Showing lines ") || l.starts_with("Showing first ") || l.ends_with(" lines:")
-        }).map(std::string::ToString::to_string).collect()
+        self.content
+            .lines()
+            .skip_while(|l| {
+                l.starts_with("Showing lines ")
+                    || l.starts_with("Showing first ")
+                    || l.ends_with(" lines:")
+            })
+            .map(std::string::ToString::to_string)
+            .collect()
     }
 
     fn is_expanded(&self) -> bool {

@@ -55,7 +55,10 @@ fn skill_hooks_survive_full_compaction_flow() {
     let mut tui_registry = HookRegistry::new();
 
     let inserted = active_skills.insert(skill.name.clone());
-    assert!(inserted, "first activation should insert into active_skills");
+    assert!(
+        inserted,
+        "first activation should insert into active_skills"
+    );
     if inserted {
         crate::hooks::register_skill_hooks(&mut tui_registry, &skill);
     }

@@ -63,7 +63,10 @@ fn get_or_compute_per_index_is_independent() {
         999
     });
 
-    assert_eq!(calls, 2, "index 0 hit must not recompute; index 1 computed once");
+    assert_eq!(
+        calls, 2,
+        "index 0 hit must not recompute; index 1 computed once"
+    );
 }
 
 #[test]
@@ -129,7 +132,10 @@ fn invalidate_out_of_bounds_is_noop() {
     cache.invalidate(99);
 
     let h = cache.get_or_compute(0, k, || 999);
-    assert_eq!(h, 5, "out-of-bounds invalidate must not affect other entries");
+    assert_eq!(
+        h, 5,
+        "out-of-bounds invalidate must not affect other entries"
+    );
 }
 
 #[test]
@@ -219,9 +225,7 @@ fn total_resizes_to_len_before_summing() {
     cache.get_or_compute(1, k, || 2);
 
     // total with a smaller len truncates and sums only the kept entries.
-    let total = cache.total(1, k, |i| {
-        1000 + i
-    });
+    let total = cache.total(1, k, |i| 1000 + i);
     assert_eq!(total, 1, "only entry 0 kept");
     assert_eq!(cache.entries.len(), 1);
 }

@@ -92,28 +92,30 @@ async fn write_concurrent_same_file_serialized() {
     let cancel = CancelGuard::new();
     let (result1, result2) = tokio::join!(
         async {
-            WriteTool.execute(
-                serde_json::json!({
-                    "path": "shared.txt",
-                    "content": "first"
-                }),
-                &path,
-                None,
-                &cancel,
-            )
-            .await
+            WriteTool
+                .execute(
+                    serde_json::json!({
+                        "path": "shared.txt",
+                        "content": "first"
+                    }),
+                    &path,
+                    None,
+                    &cancel,
+                )
+                .await
         },
         async {
-            WriteTool.execute(
-                serde_json::json!({
-                    "path": "shared.txt",
-                    "content": "second"
-                }),
-                &path,
-                None,
-                &cancel,
-            )
-            .await
+            WriteTool
+                .execute(
+                    serde_json::json!({
+                        "path": "shared.txt",
+                        "content": "second"
+                    }),
+                    &path,
+                    None,
+                    &cancel,
+                )
+                .await
         },
     );
 
@@ -133,11 +135,7 @@ async fn write_concurrent_same_file_serialized() {
 async fn write_missing_path() {
     let dir = TempDir::new().unwrap();
 
-    let result = run_write(
-        dir.path(),
-        serde_json::json!({ "content": "data" }),
-    )
-    .await;
+    let result = run_write(dir.path(), serde_json::json!({ "content": "data" })).await;
 
     assert!(result.is_err());
     let err = result.unwrap_err().to_string();
@@ -148,11 +146,7 @@ async fn write_missing_path() {
 async fn write_missing_content() {
     let dir = TempDir::new().unwrap();
 
-    let result = run_write(
-        dir.path(),
-        serde_json::json!({ "path": "file.txt" }),
-    )
-    .await;
+    let result = run_write(dir.path(), serde_json::json!({ "path": "file.txt" })).await;
 
     assert!(result.is_err());
     let err = result.unwrap_err().to_string();

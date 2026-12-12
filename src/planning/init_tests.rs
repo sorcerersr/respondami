@@ -6,7 +6,7 @@
 use tempfile::TempDir;
 
 use crate::planning::init::{init_session, slugify};
-use crate::planning::state::{planning_root, ACTIVE_PLAN_FILE, PLAN_FILE};
+use crate::planning::state::{ACTIVE_PLAN_FILE, PLAN_FILE, planning_root};
 
 // ---- slugify ----
 
@@ -54,7 +54,10 @@ fn init_session_creates_templates_and_pins() {
     let result = init_session(dir.path(), "My Task").expect("should init");
 
     assert_eq!(result.plan_id, format!("{date}-my-task"));
-    assert_eq!(result.dir, planning_root(dir.path()).join(format!("{date}-my-task")));
+    assert_eq!(
+        result.dir,
+        planning_root(dir.path()).join(format!("{date}-my-task"))
+    );
     assert_eq!(result.note, "");
 
     // The three template files exist.
@@ -77,7 +80,11 @@ fn init_session_dedup_suffix() {
 
     let second = init_session(dir.path(), "Task").expect("second");
     assert_eq!(second.plan_id, format!("{date}-task-2"));
-    assert!(second.note.contains("deduplicated"), "got {:?}", second.note);
+    assert!(
+        second.note.contains("deduplicated"),
+        "got {:?}",
+        second.note
+    );
 }
 
 #[test]
@@ -118,4 +125,3 @@ fn init_session_returns_plan_id() {
     let resolved = crate::planning::state::resolve_plan_dir(dir.path());
     assert_eq!(resolved.map(|p| p.dir), Some(result.dir));
 }
-

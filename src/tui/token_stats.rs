@@ -107,7 +107,10 @@ pub fn compute_project_stats(cwd: &Path) -> Result<ProjectTokenStats, String> {
         let entry = match entry {
             Ok(e) => e,
             Err(e) => {
-                return Err(format!("cannot read entry in {}: {e}", sessions_dir.display()));
+                return Err(format!(
+                    "cannot read entry in {}: {e}",
+                    sessions_dir.display()
+                ));
             }
         };
 

@@ -3,16 +3,17 @@
 
 use super::app::App;
 use super::chat_state::ChatState;
-use super::messages::{ChatMessage, UserMessage, AssistantMessage, SystemMessage};
+use super::messages::{AssistantMessage, ChatMessage, SystemMessage, UserMessage};
+use crate::hooks::HookKind;
 use crate::session::{RequestTokenUsage, Usage};
 use crate::skills::{Skill, SkillHook, SkillSource};
-use crate::hooks::HookKind;
 
 async fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
     let mut app = App::new(
         crate::config::Config::default(),
         std::path::PathBuf::from("."),
-    ).await;
+    )
+    .await;
     // Hermetic: drop any directory hooks loaded from the real config dir so
     // the exact-count assertions below are environment-independent.
     app.config.hook_registry = crate::hooks::HookRegistry::new();
@@ -30,772 +31,829 @@ async fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
     app
 }
 
-    // Scroll behavior tests (pinned scroll, auto-scroll)
-    #[tokio::test]
-    async fn scroll_up_sets_pinned_scroll_and_disables_auto_scroll() {
-        let mut chat = ChatState::new();
-        chat.scroll_offset = 10;
-        chat.auto_scroll = true;
-        chat.pinned_scroll = false;
+// Scroll behavior tests (pinned scroll, auto-scroll)
+#[tokio::test]
+async fn scroll_up_sets_pinned_scroll_and_disables_auto_scroll() {
+    let mut chat = ChatState::new();
+    chat.scroll_offset = 10;
+    chat.auto_scroll = true;
+    chat.pinned_scroll = false;
 
-        chat.scroll_up(5);
+    chat.scroll_up(5);
 
-        assert_eq!(chat.scroll_offset, 5);
-        assert!(!chat.auto_scroll);
-        assert!(chat.pinned_scroll);
-    }
+    assert_eq!(chat.scroll_offset, 5);
+    assert!(!chat.auto_scroll);
+    assert!(chat.pinned_scroll);
+}
 
-    #[tokio::test]
-    async fn scroll_down_resumes_auto_scroll_when_at_bottom() {
-        let mut chat = ChatState::new();
-        chat.scroll_offset = 0;
-        chat.last_total_height = 20;
-        chat.last_viewport_height = 10;
-        chat.pinned_scroll = true;
-        chat.auto_scroll = false;
+#[tokio::test]
+async fn scroll_down_resumes_auto_scroll_when_at_bottom() {
+    let mut chat = ChatState::new();
+    chat.scroll_offset = 0;
+    chat.last_total_height = 20;
+    chat.last_viewport_height = 10;
+    chat.pinned_scroll = true;
+    chat.auto_scroll = false;
 
-        chat.scroll_down(10);
+    chat.scroll_down(10);
 
-        assert!(!chat.pinned_scroll);
-        assert!(chat.auto_scroll);
-    }
+    assert!(!chat.pinned_scroll);
+    assert!(chat.auto_scroll);
+}
 
-    #[tokio::test]
-    async fn scroll_down_does_not_resume_when_not_at_bottom() {
-        let mut chat = ChatState::new();
-        chat.scroll_offset = 0;
-        chat.last_total_height = 100;
-        chat.last_viewport_height = 10;
-        chat.pinned_scroll = true;
-        chat.auto_scroll = false;
+#[tokio::test]
+async fn scroll_down_does_not_resume_when_not_at_bottom() {
+    let mut chat = ChatState::new();
+    chat.scroll_offset = 0;
+    chat.last_total_height = 100;
+    chat.last_viewport_height = 10;
+    chat.pinned_scroll = true;
+    chat.auto_scroll = false;
 
-        chat.scroll_down(5);
+    chat.scroll_down(5);
 
-        assert!(chat.pinned_scroll, "pinned should remain when not at bottom");
-        assert!(!chat.auto_scroll);
-    }
+    assert!(
+        chat.pinned_scroll,
+        "pinned should remain when not at bottom"
+    );
+    assert!(!chat.auto_scroll);
+}
 
-    #[tokio::test]
-    async fn scroll_to_bottom_sets_offset_to_max() {
-        let mut chat = ChatState::new();
-        chat.scroll_offset = 0;
-        chat.last_total_height = 100;
-        chat.last_viewport_height = 10;
+#[tokio::test]
+async fn scroll_to_bottom_sets_offset_to_max() {
+    let mut chat = ChatState::new();
+    chat.scroll_offset = 0;
+    chat.last_total_height = 100;
+    chat.last_viewport_height = 10;
 
-        chat.scroll_to_bottom();
+    chat.scroll_to_bottom();
 
-        assert_eq!(chat.scroll_offset, 90);
-    }
+    assert_eq!(chat.scroll_offset, 90);
+}
 
-    #[tokio::test]
-    async fn is_at_bottom_returns_true_when_no_content() {
-        let chat = ChatState::new();
-        assert!(chat.is_at_bottom(3), "empty chat should be considered at bottom");
-    }
+#[tokio::test]
+async fn is_at_bottom_returns_true_when_no_content() {
+    let chat = ChatState::new();
+    assert!(
+        chat.is_at_bottom(3),
+        "empty chat should be considered at bottom"
+    );
+}
 
-    #[tokio::test]
-    async fn is_at_bottom_returns_true_when_at_exact_bottom() {
-        let chat = ChatState {
-            scroll_offset: 90,
-            last_total_height: 100,
-            last_viewport_height: 10,
-            ..ChatState::new()
-        };
-        assert!(chat.is_at_bottom(0), "exact bottom should return true");
-    }
+#[tokio::test]
+async fn is_at_bottom_returns_true_when_at_exact_bottom() {
+    let chat = ChatState {
+        scroll_offset: 90,
+        last_total_height: 100,
+        last_viewport_height: 10,
+        ..ChatState::new()
+    };
+    assert!(chat.is_at_bottom(0), "exact bottom should return true");
+}
 
-    #[tokio::test]
-    async fn is_at_bottom_returns_false_when_scrolled_up() {
-        let chat = ChatState {
-            scroll_offset: 0,
-            last_total_height: 100,
-            last_viewport_height: 10,
-            ..ChatState::new()
-        };
-        assert!(!chat.is_at_bottom(3), "scrolled to top should not be at bottom");
-    }
+#[tokio::test]
+async fn is_at_bottom_returns_false_when_scrolled_up() {
+    let chat = ChatState {
+        scroll_offset: 0,
+        last_total_height: 100,
+        last_viewport_height: 10,
+        ..ChatState::new()
+    };
+    assert!(
+        !chat.is_at_bottom(3),
+        "scrolled to top should not be at bottom"
+    );
+}
 
-    #[tokio::test]
-    async fn auto_scroll_guarded_by_pinned_scroll() {
-        // When pinned_scroll is true, auto_scroll should NOT be set
-        let pinned_scroll = true;
-        let should_set_auto_scroll = !pinned_scroll;
-        assert!(!should_set_auto_scroll, "auto_scroll should not be set when pinned");
+#[tokio::test]
+async fn auto_scroll_guarded_by_pinned_scroll() {
+    // When pinned_scroll is true, auto_scroll should NOT be set
+    let pinned_scroll = true;
+    let should_set_auto_scroll = !pinned_scroll;
+    assert!(
+        !should_set_auto_scroll,
+        "auto_scroll should not be set when pinned"
+    );
 
-        let pinned_scroll = false;
-        let should_set_auto_scroll = !pinned_scroll;
-        assert!(should_set_auto_scroll, "auto_scroll should be set when not pinned");
-    }
+    let pinned_scroll = false;
+    let should_set_auto_scroll = !pinned_scroll;
+    assert!(
+        should_set_auto_scroll,
+        "auto_scroll should be set when not pinned"
+    );
+}
 
-    // History navigation tests
-    #[tokio::test]
-    async fn get_history_message_returns_user_messages_in_reverse_order() {
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        app.chat.chat_messages.push(ChatMessage::User(UserMessage {
-            content: "first".to_string(),
-        }));
-        app.chat.chat_messages.push(ChatMessage::Assistant(AssistantMessage {
+// History navigation tests
+#[tokio::test]
+async fn get_history_message_returns_user_messages_in_reverse_order() {
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.chat.chat_messages.push(ChatMessage::User(UserMessage {
+        content: "first".to_string(),
+    }));
+    app.chat
+        .chat_messages
+        .push(ChatMessage::Assistant(AssistantMessage {
             content: "response".to_string(),
         }));
-        app.chat.chat_messages.push(ChatMessage::User(UserMessage {
-            content: "second".to_string(),
-        }));
+    app.chat.chat_messages.push(ChatMessage::User(UserMessage {
+        content: "second".to_string(),
+    }));
 
-        assert_eq!(app.get_history_message(0), Some("second"));
-        assert_eq!(app.get_history_message(1), Some("first"));
-        assert_eq!(app.get_history_message(2), None);
-    }
+    assert_eq!(app.get_history_message(0), Some("second"));
+    assert_eq!(app.get_history_message(1), Some("first"));
+    assert_eq!(app.get_history_message(2), None);
+}
 
-    #[tokio::test]
-    async fn get_history_message_skips_non_user_messages() {
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        app.chat.chat_messages.push(ChatMessage::System(SystemMessage {
+#[tokio::test]
+async fn get_history_message_skips_non_user_messages() {
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.chat
+        .chat_messages
+        .push(ChatMessage::System(SystemMessage {
             content: "system".to_string(),
         }));
-        app.chat.chat_messages.push(ChatMessage::User(UserMessage {
-            content: "hello".to_string(),
-        }));
+    app.chat.chat_messages.push(ChatMessage::User(UserMessage {
+        content: "hello".to_string(),
+    }));
 
-        assert_eq!(app.get_history_message(0), Some("hello"));
-        assert_eq!(app.get_history_message(1), None);
-    }
+    assert_eq!(app.get_history_message(0), Some("hello"));
+    assert_eq!(app.get_history_message(1), None);
+}
 
-    #[tokio::test]
-    async fn get_history_message_empty_chat() {
-        let app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        assert_eq!(app.get_history_message(0), None);
-    }
+#[tokio::test]
+async fn get_history_message_empty_chat() {
+    let app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    assert_eq!(app.get_history_message(0), None);
+}
 
-    #[tokio::test]
-    async fn history_message_count() {
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        app.chat.chat_messages.push(ChatMessage::User(UserMessage {
-            content: "a".to_string(),
-        }));
-        app.chat.chat_messages.push(ChatMessage::Assistant(AssistantMessage {
+#[tokio::test]
+async fn history_message_count() {
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.chat.chat_messages.push(ChatMessage::User(UserMessage {
+        content: "a".to_string(),
+    }));
+    app.chat
+        .chat_messages
+        .push(ChatMessage::Assistant(AssistantMessage {
             content: "b".to_string(),
         }));
-        app.chat.chat_messages.push(ChatMessage::User(UserMessage {
-            content: "c".to_string(),
-        }));
+    app.chat.chat_messages.push(ChatMessage::User(UserMessage {
+        content: "c".to_string(),
+    }));
 
-        assert_eq!(app.history_message_count(), 2);
-    }
+    assert_eq!(app.history_message_count(), 2);
+}
 
-    #[tokio::test]
-    async fn reset_history_clears_state() {
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        app.editor.history_index = 3;
-        app.editor.saved_input = Some("test".to_string());
-        app.editor.saved_cursor = 5;
+#[tokio::test]
+async fn reset_history_clears_state() {
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.editor.history_index = 3;
+    app.editor.saved_input = Some("test".to_string());
+    app.editor.saved_cursor = 5;
 
-        app.reset_history();
+    app.reset_history();
 
-        assert_eq!(app.editor.history_index, 0);
-        assert!(app.editor.saved_input.is_none());
-        assert_eq!(app.editor.saved_cursor, 0);
-    }
+    assert_eq!(app.editor.history_index, 0);
+    assert!(app.editor.saved_input.is_none());
+    assert_eq!(app.editor.saved_cursor, 0);
+}
 
-    // Skill activation tests (`/skillname` path: set + hook registry sync)
-    #[tokio::test]
-    async fn activate_skill_registers_hooks_on_new_activation() {
-        let mut app = app_with_skill(            "refine",
-            vec![SkillHook {
-                event: crate::hooks::HookEvent::PreToolUse,
-                command: "sh /skills/refine/scripts/enforce.sh".to_string(),
-                matcher: Some("Read|Write".to_string()),
-                kind: HookKind::Command,
-                native_fn: None,
-                native_args: Vec::new(),
-            }],).await;
+// Skill activation tests (`/skillname` path: set + hook registry sync)
+#[tokio::test]
+async fn activate_skill_registers_hooks_on_new_activation() {
+    let mut app = app_with_skill(
+        "refine",
+        vec![SkillHook {
+            event: crate::hooks::HookEvent::PreToolUse,
+            command: "sh /skills/refine/scripts/enforce.sh".to_string(),
+            matcher: Some("Read|Write".to_string()),
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
+        }],
+    )
+    .await;
 
-        let newly = app.activate_skill("refine");
+    let newly = app.activate_skill("refine");
 
-        assert!(newly);
-        assert!(app.active_skills.contains("refine"));
-        let hooks = app.config.hook_registry.hooks(crate::hooks::HookEvent::PreToolUse);
-        assert_eq!(hooks.len(), 1);
-        assert_eq!(hooks[0].name, "refine:enforce.sh");
-        assert_eq!(hooks[0].skill_name, Some("refine".to_string()));
-    }
+    assert!(newly);
+    assert!(app.active_skills.contains("refine"));
+    let hooks = app
+        .config
+        .hook_registry
+        .hooks(crate::hooks::HookEvent::PreToolUse);
+    assert_eq!(hooks.len(), 1);
+    assert_eq!(hooks[0].name, "refine:enforce.sh");
+    assert_eq!(hooks[0].skill_name, Some("refine".to_string()));
+}
 
-    #[tokio::test]
-    async fn activate_skill_second_activation_no_duplicate_hooks() {
-        let mut app = app_with_skill(            "refine",
-            vec![SkillHook {
-                event: crate::hooks::HookEvent::PreToolUse,
-                command: "sh /skills/refine/scripts/enforce.sh".to_string(),
-                matcher: None,
-                kind: HookKind::Command,
-                native_fn: None,
-                native_args: Vec::new(),
-            }],).await;
+#[tokio::test]
+async fn activate_skill_second_activation_no_duplicate_hooks() {
+    let mut app = app_with_skill(
+        "refine",
+        vec![SkillHook {
+            event: crate::hooks::HookEvent::PreToolUse,
+            command: "sh /skills/refine/scripts/enforce.sh".to_string(),
+            matcher: None,
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
+        }],
+    )
+    .await;
 
-        assert!(app.activate_skill("refine"));
-        assert!(!app.activate_skill("refine"));
+    assert!(app.activate_skill("refine"));
+    assert!(!app.activate_skill("refine"));
 
-        assert_eq!(
-            app.config
-                .hook_registry
-                .hooks(crate::hooks::HookEvent::PreToolUse)
-                .len(),
-            1
-        );
-    }
-
-    #[tokio::test]
-    async fn activate_skill_unknown_name_updates_set_without_hooks() {
-        let mut app = app_with_skill("refine", Vec::new()).await;
-
-        let newly = app.activate_skill("nonexistent");
-
-        assert!(newly);
-        assert!(app.active_skills.contains("nonexistent"));
-        assert_eq!(app.config.hook_registry.total_count(), 0);
-    }
-
-    // Token usage reset tests (session boundary vs turn boundary)
-    #[tokio::test]
-    async fn reset_for_new_session_zeroes_all_usage() {
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        // Simulate a used session
-        app.session.current_request_usage = RequestTokenUsage {
-            input_tokens: 75_000,
-            output_tokens: 12_000,
-            estimated: false,
-        };
-        app.session.cumulative_usage = RequestTokenUsage {
-            input_tokens: 200_000,
-            output_tokens: 40_000,
-            estimated: false,
-        };
-
-        app.session.reset_for_new_session();
-
-        assert_eq!(app.session.current_request_usage.input_tokens, 0);
-        assert_eq!(app.session.current_request_usage.output_tokens, 0);
-        assert_eq!(app.session.cumulative_usage.input_tokens, 0);
-        assert_eq!(app.session.cumulative_usage.output_tokens, 0);
-    }
-
-    #[tokio::test]
-    async fn reset_request_usage_preserves_input_for_delta_accounting() {
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        app.session.current_request_usage = RequestTokenUsage {
-            input_tokens: 50_000,
-            output_tokens: 8_000,
-            estimated: true,
-        };
-
-        app.reset_request_usage();
-
-        // Turn-level reset: input preserved (within-turn delta accounting),
-        // output and estimated flag reset.
-        assert_eq!(app.session.current_request_usage.input_tokens, 50_000);
-        assert_eq!(app.session.current_request_usage.output_tokens, 0);
-        assert!(!app.session.current_request_usage.estimated);
-    }
-
-    #[tokio::test]
-    async fn accumulate_after_full_reset_records_first_usage_without_stale_inflation() {
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        // Stale usage from a previous session
-        app.session.current_request_usage = RequestTokenUsage {
-            input_tokens: 75_000,
-            output_tokens: 0,
-            estimated: false,
-        };
-        app.session.reset_for_new_session();
-
-        // The new session's first request is much smaller than the stale value
-        let usage = Usage {
-            prompt_tokens: 3_000,
-            completion_tokens: 400,
-            total_tokens: 3_400,
-        };
-        app.accumulate_token_usage(&usage);
-
-        // max(0, 3000) == 3000: no stale inflation of the context percentage
-        assert_eq!(app.session.current_request_usage.input_tokens, 3_000);
-        assert_eq!(app.session.current_request_usage.output_tokens, 400);
-        assert_eq!(app.session.cumulative_usage.input_tokens, 3_000);
-        assert_eq!(app.session.cumulative_usage.output_tokens, 400);
-    }
-
-    // Live model state tests (Phase 3: ConfigState vision/loaded/discovered +
-    // live_config injection + switch_model divergence)
-
-    async fn llamacpp_app() -> App {
-        let mut config = crate::config::Config::default();
-        config.provider.settings = crate::provider::ProviderSettings::LlamaCpp(
-            crate::provider::LlamaCppSettings {
-                url: "http://192.168.178.68:8080".to_string(),
-                api_key: "1234".to_string(),
-            },
-        );
-        config.provider.models.clear();
-        config.provider.active_model.clear();
-        App::new(config, std::path::PathBuf::from(".")).await
-    }
-
-    #[tokio::test]
-    async fn app_new_llamacpp_placeholder() {
-        let app = llamacpp_app().await;
-        assert_eq!(app.config.model_name, "…");
-        assert_eq!(app.config.context_window, 32768);
-        assert!(!app.config.vision);
-        assert_eq!(app.config.loaded, None);
-        assert_eq!(app.config.discovered_models.len(), 0);
-    }
-
-    #[tokio::test]
-    async fn app_new_openai_from_config() {
-        let app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        assert_eq!(app.config.model_name, "llama3.2");
-        assert_eq!(app.config.context_window, 32768);
-        assert!(app.config.vision);
-        assert_eq!(app.config.loaded, None);
-    }
-
-    #[tokio::test]
-    async fn live_config_llamacpp_injects_synthetic_entry() {
-        let mut app = llamacpp_app().await;
-        app.config.model_name = "coder-27b".to_string();
-        app.config.context_window = 200192;
-        app.config.vision = false;
-        let live = app.config.live_config();
-        assert_eq!(live.provider.active_model, "coder-27b");
-        assert_eq!(live.provider.active_context_window(), 200192);
-        assert!(!live.provider.active_vision());
-    }
-
-    #[tokio::test]
-    async fn live_config_openai_updates_existing_entry() {
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        // The default config has one model (llama3.2). Change the live values.
-        app.config.model_name = "llama3.2".to_string();
-        app.config.context_window = 12345;
-        app.config.vision = false;
-        let live = app.config.live_config();
-        assert_eq!(live.provider.active_model, "llama3.2");
-        assert_eq!(live.provider.active_context_window(), 12345);
-        assert!(!live.provider.active_vision());
-    }
-
-    #[tokio::test]
-    async fn resolve_discovered_returns_fields() {
-        let mut app = llamacpp_app().await;
-        app.config.discovered_models = vec![crate::provider::DiscoveredModel {
-            name: "coder-27b-vision".to_string(),
-            context_length: Some(161072),
-            loaded: Some(false),
-            vision: Some(true),
-        }];
-        let (ctx, vision, loaded) =
-            app.config.resolve_discovered("coder-27b-vision").unwrap();
-        assert_eq!(ctx, 161072);
-        assert!(vision);
-        assert_eq!(loaded, Some(false));
-    }
-
-    #[tokio::test]
-    async fn resolve_discovered_missing_is_none() {
-        let app = llamacpp_app().await;
-        assert!(app.config.resolve_discovered("nope").is_none());
-    }
-
-    #[tokio::test]
-    async fn resolve_discovered_fallbacks() {
-        // vision None → false, context_length None → 32768, loaded None → None.
-        let mut app = llamacpp_app().await;
-        app.config.discovered_models = vec![crate::provider::DiscoveredModel {
-            name: "mystery".to_string(),
-            context_length: None,
-            loaded: None,
-            vision: None,
-        }];
-        let (ctx, vision, loaded) = app.config.resolve_discovered("mystery").unwrap();
-        assert_eq!(ctx, 32768);
-        assert!(!vision);
-        assert_eq!(loaded, None);
-    }
-
-    #[tokio::test]
-    async fn switch_model_llamacpp_updates_live_no_config_write() {
-        let mut app = llamacpp_app().await;
-        app.config.discovered_models = vec![crate::provider::DiscoveredModel {
-            name: "coder-27b-vision".to_string(),
-            context_length: Some(161072),
-            loaded: Some(false),
-            vision: Some(true),
-        }];
-        app.switch_model("coder-27b-vision");
-        assert_eq!(app.config.model_name, "coder-27b-vision");
-        assert_eq!(app.config.context_window, 161072);
-        assert!(app.config.vision);
-        assert_eq!(app.config.loaded, Some(false));
-        // No config write: the stored provider's active_model stays empty.
-        assert_eq!(app.config.config.provider.active_model, "");
-        assert_eq!(app.config.config.provider.models.len(), 0);
-    }
-
-    #[tokio::test]
-    async fn switch_model_openai_writes_config() {
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        // Add a second model to switch to.
+    assert_eq!(
         app.config
-            .config
-            .provider
-            .models
-            .push(crate::config::ModelConfig {
-                name: "other".to_string(),
-                context_window: 9999,
-                vision: false,
-            });
-        app.switch_model("other");
-        assert_eq!(app.config.model_name, "other");
-        assert_eq!(app.config.context_window, 9999);
-        assert!(!app.config.vision);
-        // Config write: the stored provider's active_model is updated.
-        assert_eq!(app.config.config.provider.active_model, "other");
+            .hook_registry
+            .hooks(crate::hooks::HookEvent::PreToolUse)
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn activate_skill_unknown_name_updates_set_without_hooks() {
+    let mut app = app_with_skill("refine", Vec::new()).await;
+
+    let newly = app.activate_skill("nonexistent");
+
+    assert!(newly);
+    assert!(app.active_skills.contains("nonexistent"));
+    assert_eq!(app.config.hook_registry.total_count(), 0);
+}
+
+// Token usage reset tests (session boundary vs turn boundary)
+#[tokio::test]
+async fn reset_for_new_session_zeroes_all_usage() {
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    // Simulate a used session
+    app.session.current_request_usage = RequestTokenUsage {
+        input_tokens: 75_000,
+        output_tokens: 12_000,
+        estimated: false,
+    };
+    app.session.cumulative_usage = RequestTokenUsage {
+        input_tokens: 200_000,
+        output_tokens: 40_000,
+        estimated: false,
+    };
+
+    app.session.reset_for_new_session();
+
+    assert_eq!(app.session.current_request_usage.input_tokens, 0);
+    assert_eq!(app.session.current_request_usage.output_tokens, 0);
+    assert_eq!(app.session.cumulative_usage.input_tokens, 0);
+    assert_eq!(app.session.cumulative_usage.output_tokens, 0);
+}
+
+#[tokio::test]
+async fn reset_request_usage_preserves_input_for_delta_accounting() {
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.session.current_request_usage = RequestTokenUsage {
+        input_tokens: 50_000,
+        output_tokens: 8_000,
+        estimated: true,
+    };
+
+    app.reset_request_usage();
+
+    // Turn-level reset: input preserved (within-turn delta accounting),
+    // output and estimated flag reset.
+    assert_eq!(app.session.current_request_usage.input_tokens, 50_000);
+    assert_eq!(app.session.current_request_usage.output_tokens, 0);
+    assert!(!app.session.current_request_usage.estimated);
+}
+
+#[tokio::test]
+async fn accumulate_after_full_reset_records_first_usage_without_stale_inflation() {
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    // Stale usage from a previous session
+    app.session.current_request_usage = RequestTokenUsage {
+        input_tokens: 75_000,
+        output_tokens: 0,
+        estimated: false,
+    };
+    app.session.reset_for_new_session();
+
+    // The new session's first request is much smaller than the stale value
+    let usage = Usage {
+        prompt_tokens: 3_000,
+        completion_tokens: 400,
+        total_tokens: 3_400,
+    };
+    app.accumulate_token_usage(&usage);
+
+    // max(0, 3000) == 3000: no stale inflation of the context percentage
+    assert_eq!(app.session.current_request_usage.input_tokens, 3_000);
+    assert_eq!(app.session.current_request_usage.output_tokens, 400);
+    assert_eq!(app.session.cumulative_usage.input_tokens, 3_000);
+    assert_eq!(app.session.cumulative_usage.output_tokens, 400);
+}
+
+// Live model state tests (Phase 3: ConfigState vision/loaded/discovered +
+// live_config injection + switch_model divergence)
+
+async fn llamacpp_app() -> App {
+    let mut config = crate::config::Config::default();
+    config.provider.settings =
+        crate::provider::ProviderSettings::LlamaCpp(crate::provider::LlamaCppSettings {
+            url: "http://192.168.178.68:8080".to_string(),
+            api_key: "1234".to_string(),
+        });
+    config.provider.models.clear();
+    config.provider.active_model.clear();
+    App::new(config, std::path::PathBuf::from(".")).await
+}
+
+#[tokio::test]
+async fn app_new_llamacpp_placeholder() {
+    let app = llamacpp_app().await;
+    assert_eq!(app.config.model_name, "…");
+    assert_eq!(app.config.context_window, 32768);
+    assert!(!app.config.vision);
+    assert_eq!(app.config.loaded, None);
+    assert_eq!(app.config.discovered_models.len(), 0);
+}
+
+#[tokio::test]
+async fn app_new_openai_from_config() {
+    let app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    assert_eq!(app.config.model_name, "llama3.2");
+    assert_eq!(app.config.context_window, 32768);
+    assert!(app.config.vision);
+    assert_eq!(app.config.loaded, None);
+}
+
+#[tokio::test]
+async fn live_config_llamacpp_injects_synthetic_entry() {
+    let mut app = llamacpp_app().await;
+    app.config.model_name = "coder-27b".to_string();
+    app.config.context_window = 200192;
+    app.config.vision = false;
+    let live = app.config.live_config();
+    assert_eq!(live.provider.active_model, "coder-27b");
+    assert_eq!(live.provider.active_context_window(), 200192);
+    assert!(!live.provider.active_vision());
+}
+
+#[tokio::test]
+async fn live_config_openai_updates_existing_entry() {
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    // The default config has one model (llama3.2). Change the live values.
+    app.config.model_name = "llama3.2".to_string();
+    app.config.context_window = 12345;
+    app.config.vision = false;
+    let live = app.config.live_config();
+    assert_eq!(live.provider.active_model, "llama3.2");
+    assert_eq!(live.provider.active_context_window(), 12345);
+    assert!(!live.provider.active_vision());
+}
+
+#[tokio::test]
+async fn resolve_discovered_returns_fields() {
+    let mut app = llamacpp_app().await;
+    app.config.discovered_models = vec![crate::provider::DiscoveredModel {
+        name: "coder-27b-vision".to_string(),
+        context_length: Some(161072),
+        loaded: Some(false),
+        vision: Some(true),
+    }];
+    let (ctx, vision, loaded) = app.config.resolve_discovered("coder-27b-vision").unwrap();
+    assert_eq!(ctx, 161072);
+    assert!(vision);
+    assert_eq!(loaded, Some(false));
+}
+
+#[tokio::test]
+async fn resolve_discovered_missing_is_none() {
+    let app = llamacpp_app().await;
+    assert!(app.config.resolve_discovered("nope").is_none());
+}
+
+#[tokio::test]
+async fn resolve_discovered_fallbacks() {
+    // vision None → false, context_length None → 32768, loaded None → None.
+    let mut app = llamacpp_app().await;
+    app.config.discovered_models = vec![crate::provider::DiscoveredModel {
+        name: "mystery".to_string(),
+        context_length: None,
+        loaded: None,
+        vision: None,
+    }];
+    let (ctx, vision, loaded) = app.config.resolve_discovered("mystery").unwrap();
+    assert_eq!(ctx, 32768);
+    assert!(!vision);
+    assert_eq!(loaded, None);
+}
+
+#[tokio::test]
+async fn switch_model_llamacpp_updates_live_no_config_write() {
+    let mut app = llamacpp_app().await;
+    app.config.discovered_models = vec![crate::provider::DiscoveredModel {
+        name: "coder-27b-vision".to_string(),
+        context_length: Some(161072),
+        loaded: Some(false),
+        vision: Some(true),
+    }];
+    app.switch_model("coder-27b-vision");
+    assert_eq!(app.config.model_name, "coder-27b-vision");
+    assert_eq!(app.config.context_window, 161072);
+    assert!(app.config.vision);
+    assert_eq!(app.config.loaded, Some(false));
+    // No config write: the stored provider's active_model stays empty.
+    assert_eq!(app.config.config.provider.active_model, "");
+    assert_eq!(app.config.config.provider.models.len(), 0);
+}
+
+#[tokio::test]
+async fn switch_model_openai_writes_config() {
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    // Add a second model to switch to.
+    app.config
+        .config
+        .provider
+        .models
+        .push(crate::config::ModelConfig {
+            name: "other".to_string(),
+            context_window: 9999,
+            vision: false,
+        });
+    app.switch_model("other");
+    assert_eq!(app.config.model_name, "other");
+    assert_eq!(app.config.context_window, 9999);
+    assert!(!app.config.vision);
+    // Config write: the stored provider's active_model is updated.
+    assert_eq!(app.config.config.provider.active_model, "other");
+}
+
+// Phase 4: startup/refresh model fetch application
+
+fn discovered(
+    name: &str,
+    ctx: Option<u32>,
+    loaded: Option<bool>,
+    vision: Option<bool>,
+) -> crate::provider::DiscoveredModel {
+    crate::provider::DiscoveredModel {
+        name: name.to_string(),
+        context_length: ctx,
+        loaded,
+        vision,
     }
+}
 
-    // Phase 4: startup/refresh model fetch application
+#[tokio::test]
+async fn apply_fetched_models_startup_prefers_loaded() {
+    let mut app = llamacpp_app().await;
+    app.apply_fetched_models(
+        vec![
+            discovered("a", Some(1000), Some(false), None),
+            discovered("b", Some(2000), Some(true), Some(true)),
+            discovered("c", Some(3000), Some(false), None),
+        ],
+        false,
+    );
+    assert_eq!(app.config.model_name, "b");
+    assert_eq!(app.config.context_window, 2000);
+    assert!(app.config.vision);
+    assert_eq!(app.config.loaded, Some(true));
+    assert_eq!(app.config.discovered_models.len(), 3);
+}
 
-    fn discovered(name: &str, ctx: Option<u32>, loaded: Option<bool>, vision: Option<bool>) -> crate::provider::DiscoveredModel {
-        crate::provider::DiscoveredModel {
-            name: name.to_string(),
-            context_length: ctx,
-            loaded,
-            vision,
-        }
-    }
+#[tokio::test]
+async fn apply_fetched_models_startup_falls_back_to_unknown() {
+    let mut app = llamacpp_app().await;
+    app.apply_fetched_models(
+        vec![
+            discovered("a", Some(1000), Some(false), None),
+            discovered("b", None, None, None),
+        ],
+        false,
+    );
+    // No loaded model; first unknown (b) is chosen over the first loaded=false (a).
+    assert_eq!(app.config.model_name, "b");
+    assert_eq!(app.config.context_window, 32768); // None → default
+}
 
-    #[tokio::test]
-    async fn apply_fetched_models_startup_prefers_loaded() {
-        let mut app = llamacpp_app().await;
-        app.apply_fetched_models(
-            vec![
-                discovered("a", Some(1000), Some(false), None),
-                discovered("b", Some(2000), Some(true), Some(true)),
-                discovered("c", Some(3000), Some(false), None),
-            ],
-            false,
-        );
-        assert_eq!(app.config.model_name, "b");
-        assert_eq!(app.config.context_window, 2000);
-        assert!(app.config.vision);
-        assert_eq!(app.config.loaded, Some(true));
-        assert_eq!(app.config.discovered_models.len(), 3);
-    }
+#[tokio::test]
+async fn apply_fetched_models_startup_falls_back_to_first() {
+    let mut app = llamacpp_app().await;
+    app.apply_fetched_models(
+        vec![
+            discovered("a", Some(1000), Some(false), None),
+            discovered("b", Some(2000), Some(false), None),
+        ],
+        false,
+    );
+    // No loaded, no unknown → first.
+    assert_eq!(app.config.model_name, "a");
+    assert_eq!(app.config.context_window, 1000);
+}
 
-    #[tokio::test]
-    async fn apply_fetched_models_startup_falls_back_to_unknown() {
-        let mut app = llamacpp_app().await;
-        app.apply_fetched_models(
-            vec![
-                discovered("a", Some(1000), Some(false), None),
-                discovered("b", None, None, None),
-            ],
-            false,
-        );
-        // No loaded model; first unknown (b) is chosen over the first loaded=false (a).
-        assert_eq!(app.config.model_name, "b");
-        assert_eq!(app.config.context_window, 32768); // None → default
-    }
+#[tokio::test]
+async fn apply_fetched_models_refresh_keeps_current() {
+    let mut app = llamacpp_app().await;
+    app.config.model_name = "b".to_string();
+    app.apply_fetched_models(
+        vec![
+            discovered("a", Some(1000), Some(true), None),
+            discovered("b", Some(2000), Some(true), Some(true)),
+        ],
+        true,
+    );
+    // keep_current: stays on b, re-resolves its attributes.
+    assert_eq!(app.config.model_name, "b");
+    assert_eq!(app.config.context_window, 2000);
+    assert!(app.config.vision);
+    assert_eq!(app.config.loaded, Some(true));
+}
 
-    #[tokio::test]
-    async fn apply_fetched_models_startup_falls_back_to_first() {
-        let mut app = llamacpp_app().await;
-        app.apply_fetched_models(
-            vec![discovered("a", Some(1000), Some(false), None), discovered("b", Some(2000), Some(false), None)],
-            false,
-        );
-        // No loaded, no unknown → first.
-        assert_eq!(app.config.model_name, "a");
-        assert_eq!(app.config.context_window, 1000);
-    }
+#[tokio::test]
+async fn apply_fetched_models_empty_keeps_state() {
+    let mut app = llamacpp_app().await;
+    app.config.model_name = "keepme".to_string();
+    app.config.context_window = 4242;
+    app.apply_fetched_models(vec![], false);
+    assert_eq!(app.config.model_name, "keepme");
+    assert_eq!(app.config.context_window, 4242);
+    assert_eq!(app.config.discovered_models.len(), 0);
+}
 
-    #[tokio::test]
-    async fn apply_fetched_models_refresh_keeps_current() {
-        let mut app = llamacpp_app().await;
-        app.config.model_name = "b".to_string();
-        app.apply_fetched_models(
-            vec![
-                discovered("a", Some(1000), Some(true), None),
-                discovered("b", Some(2000), Some(true), Some(true)),
-            ],
-            true,
-        );
-        // keep_current: stays on b, re-resolves its attributes.
-        assert_eq!(app.config.model_name, "b");
-        assert_eq!(app.config.context_window, 2000);
-        assert!(app.config.vision);
-        assert_eq!(app.config.loaded, Some(true));
-    }
+// mark_model_loaded: turn-start loaded-state update (status bar + picker)
 
-    #[tokio::test]
-    async fn apply_fetched_models_empty_keeps_state() {
-        let mut app = llamacpp_app().await;
-        app.config.model_name = "keepme".to_string();
-        app.config.context_window = 4242;
-        app.apply_fetched_models(vec![], false);
-        assert_eq!(app.config.model_name, "keepme");
-        assert_eq!(app.config.context_window, 4242);
-        assert_eq!(app.config.discovered_models.len(), 0);
-    }
+#[tokio::test]
+async fn mark_model_loaded_llamacpp_sets_both() {
+    let mut app = llamacpp_app().await;
+    app.config.model_name = "coder-27b".to_string();
+    app.config.discovered_models = vec![discovered("coder-27b", Some(1000), Some(false), None)];
+    app.start_streaming("hi");
+    assert_eq!(app.config.loaded, Some(true));
+    assert_eq!(app.config.discovered_models[0].loaded, Some(true));
+}
 
-    // mark_model_loaded: turn-start loaded-state update (status bar + picker)
+#[tokio::test]
+async fn mark_model_loaded_openai_noop() {
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.start_streaming("hi");
+    assert_eq!(app.config.loaded, None);
+}
 
-    #[tokio::test]
-    async fn mark_model_loaded_llamacpp_sets_both() {
-        let mut app = llamacpp_app().await;
-        app.config.model_name = "coder-27b".to_string();
-        app.config.discovered_models = vec![discovered("coder-27b", Some(1000), Some(false), None)];
-        app.start_streaming("hi");
-        assert_eq!(app.config.loaded, Some(true));
-        assert_eq!(app.config.discovered_models[0].loaded, Some(true));
-    }
+#[tokio::test]
+async fn mark_model_loaded_missing_entry_only_config() {
+    let mut app = llamacpp_app().await;
+    app.config.model_name = "not-in-list".to_string();
+    app.config.discovered_models = vec![discovered("other", Some(1000), Some(false), None)];
+    app.start_streaming("hi");
+    // `config.loaded` is set; the picker entry is untouched (no match).
+    assert_eq!(app.config.loaded, Some(true));
+    assert_eq!(app.config.discovered_models[0].loaded, Some(false));
+}
 
-    #[tokio::test]
-    async fn mark_model_loaded_openai_noop() {
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        app.start_streaming("hi");
-        assert_eq!(app.config.loaded, None);
-    }
+#[tokio::test]
+async fn spawn_model_fetch_noop_for_openai() {
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.spawn_model_fetch(false);
+    assert!(app.model_fetch.is_none());
+}
 
-    #[tokio::test]
-    async fn mark_model_loaded_missing_entry_only_config() {
-        let mut app = llamacpp_app().await;
-        app.config.model_name = "not-in-list".to_string();
-        app.config.discovered_models = vec![discovered("other", Some(1000), Some(false), None)];
-        app.start_streaming("hi");
-        // `config.loaded` is set; the picker entry is untouched (no match).
-        assert_eq!(app.config.loaded, Some(true));
-        assert_eq!(app.config.discovered_models[0].loaded, Some(false));
-    }
+#[tokio::test]
+async fn spawn_model_fetch_sets_receiver_for_llamacpp() {
+    let mut app = llamacpp_app().await;
+    app.spawn_model_fetch(false);
+    assert!(app.model_fetch.is_some());
+    // Let the task run a bit; the receiver should be present (or the
+    // result already delivered). Either way the field is managed.
+    drop(app.model_fetch.take());
+}
 
-    #[tokio::test]
-    async fn spawn_model_fetch_noop_for_openai() {
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        app.spawn_model_fetch(false);
-        assert!(app.model_fetch.is_none());
-    }
+#[tokio::test]
+async fn spawn_model_fetch_sends_err_when_server_down() {
+    // Point at a closed localhost port: `list_models` fails with a network
+    // error, and the fetch surfaces it as `Err` (the llamacpp reachability
+    // signal, since the startup ping is skipped).
+    let mut config = crate::config::Config::default();
+    config.provider.settings =
+        crate::provider::ProviderSettings::LlamaCpp(crate::provider::LlamaCppSettings {
+            url: "http://127.0.0.1:9".to_string(),
+            api_key: String::new(),
+        });
+    config.provider.models.clear();
+    config.provider.active_model.clear();
+    let mut app = App::new(config, std::path::PathBuf::from(".")).await;
+    app.spawn_model_fetch(false);
+    let Some((rx, _)) = app.model_fetch.take() else {
+        panic!("expected an in-flight model fetch");
+    };
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), rx).await;
+    assert!(result.is_ok(), "fetch did not complete in time");
+    let recv = result.unwrap();
+    assert!(recv.is_ok(), "receiver closed without a result");
+    let inner = recv.unwrap();
+    let count = match &inner {
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    };
+    assert!(
+        inner.is_err(),
+        "expected Err for a down server, got Ok with {count} models"
+    );
+}
 
-    #[tokio::test]
-    async fn spawn_model_fetch_sets_receiver_for_llamacpp() {
-        let mut app = llamacpp_app().await;
-        app.spawn_model_fetch(false);
-        assert!(app.model_fetch.is_some());
-        // Let the task run a bit; the receiver should be present (or the
-        // result already delivered). Either way the field is managed.
-        drop(app.model_fetch.take());
-    }
+// WorkMode tests (serde round-trip, toggle_mode, config default)
 
-    #[tokio::test]
-    async fn spawn_model_fetch_sends_err_when_server_down() {
-        // Point at a closed localhost port: `list_models` fails with a network
-        // error, and the fetch surfaces it as `Err` (the llamacpp reachability
-        // signal, since the startup ping is skipped).
-        let mut config = crate::config::Config::default();
-        config.provider.settings = crate::provider::ProviderSettings::LlamaCpp(
-            crate::provider::LlamaCppSettings {
-                url: "http://127.0.0.1:9".to_string(),
-                api_key: String::new(),
-            },
-        );
-        config.provider.models.clear();
-        config.provider.active_model.clear();
-        let mut app = App::new(config, std::path::PathBuf::from(".")).await;
-        app.spawn_model_fetch(false);
-        let Some((rx, _)) = app.model_fetch.take() else {
-            panic!("expected an in-flight model fetch");
-        };
-        let result = tokio::time::timeout(std::time::Duration::from_secs(10), rx).await;
-        assert!(result.is_ok(), "fetch did not complete in time");
-        let recv = result.unwrap();
-        assert!(recv.is_ok(), "receiver closed without a result");
-        let inner = recv.unwrap();
-        let count = match &inner {
-            Ok(m) => m.len(),
-            Err(_) => 0,
-        };
-        assert!(
-            inner.is_err(),
-            "expected Err for a down server, got Ok with {count} models"
-        );
-    }
+#[tokio::test]
+async fn work_mode_serde_roundtrip() {
+    let sdd = crate::tui::WorkMode::Sdd;
+    let normal = crate::tui::WorkMode::Normal;
+    assert_eq!(serde_json::to_string(&sdd).unwrap(), "\"sdd\"");
+    assert_eq!(serde_json::to_string(&normal).unwrap(), "\"normal\"");
+    assert_eq!(
+        serde_json::from_str::<crate::tui::WorkMode>("\"sdd\"").unwrap(),
+        sdd
+    );
+    assert_eq!(
+        serde_json::from_str::<crate::tui::WorkMode>("\"normal\"").unwrap(),
+        normal
+    );
+}
 
-    // WorkMode tests (serde round-trip, toggle_mode, config default)
+#[tokio::test]
+async fn work_mode_invalid_deserializes_to_sdd() {
+    // An invalid value deserializes to the default (Sdd).
+    let mode: crate::tui::WorkMode = serde_json::from_str("\"bogus\"").unwrap_or_default();
+    assert_eq!(mode, crate::tui::WorkMode::Sdd);
+}
 
-    #[tokio::test]
-    async fn work_mode_serde_roundtrip() {
-        let sdd = crate::tui::WorkMode::Sdd;
-        let normal = crate::tui::WorkMode::Normal;
-        assert_eq!(serde_json::to_string(&sdd).unwrap(), "\"sdd\"");
-        assert_eq!(serde_json::to_string(&normal).unwrap(), "\"normal\"");
-        assert_eq!(serde_json::from_str::<crate::tui::WorkMode>("\"sdd\"").unwrap(), sdd);
-        assert_eq!(
-            serde_json::from_str::<crate::tui::WorkMode>("\"normal\"").unwrap(),
-            normal
-        );
-    }
+#[tokio::test]
+async fn work_mode_default_is_sdd() {
+    assert_eq!(crate::tui::WorkMode::default(), crate::tui::WorkMode::Sdd);
+}
 
-    #[tokio::test]
-    async fn work_mode_invalid_deserializes_to_sdd() {
-        // An invalid value deserializes to the default (Sdd).
-        let mode: crate::tui::WorkMode =
-            serde_json::from_str("\"bogus\"").unwrap_or_default();
-        assert_eq!(mode, crate::tui::WorkMode::Sdd);
-    }
+#[tokio::test]
+async fn work_mode_label_and_toggled() {
+    assert_eq!(crate::tui::WorkMode::Sdd.label(), "sdd");
+    assert_eq!(crate::tui::WorkMode::Normal.label(), "normal");
+    assert_eq!(
+        crate::tui::WorkMode::Sdd.toggled(),
+        crate::tui::WorkMode::Normal
+    );
+    assert_eq!(
+        crate::tui::WorkMode::Normal.toggled(),
+        crate::tui::WorkMode::Sdd
+    );
+}
 
-    #[tokio::test]
-    async fn work_mode_default_is_sdd() {
-        assert_eq!(
-            crate::tui::WorkMode::default(),
-            crate::tui::WorkMode::Sdd
-        );
-    }
+#[tokio::test]
+async fn config_default_mode_is_sdd() {
+    let config = crate::config::Config::default();
+    assert_eq!(config.mode, crate::tui::WorkMode::Sdd);
+}
 
-    #[tokio::test]
-    async fn work_mode_label_and_toggled() {
-        assert_eq!(crate::tui::WorkMode::Sdd.label(), "sdd");
-        assert_eq!(crate::tui::WorkMode::Normal.label(), "normal");
-        assert_eq!(crate::tui::WorkMode::Sdd.toggled(), crate::tui::WorkMode::Normal);
-        assert_eq!(crate::tui::WorkMode::Normal.toggled(), crate::tui::WorkMode::Sdd);
-    }
+#[tokio::test]
+async fn toggle_mode_flips_and_mirrors() {
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    assert_eq!(app.mode, crate::tui::WorkMode::Sdd);
+    app.toggle_mode();
+    assert_eq!(app.mode, crate::tui::WorkMode::Normal);
+    assert_eq!(app.config.config.mode, crate::tui::WorkMode::Normal);
+    app.toggle_mode();
+    assert_eq!(app.mode, crate::tui::WorkMode::Sdd);
+    assert_eq!(app.config.config.mode, crate::tui::WorkMode::Sdd);
+}
 
-    #[tokio::test]
-    async fn config_default_mode_is_sdd() {
-        let config = crate::config::Config::default();
-        assert_eq!(config.mode, crate::tui::WorkMode::Sdd);
-    }
+// ---------------------------------------------------------------------------
+// push_token — empty token guard
+// ---------------------------------------------------------------------------
 
-    #[tokio::test]
-    async fn toggle_mode_flips_and_mirrors() {
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        assert_eq!(app.mode, crate::tui::WorkMode::Sdd);
-        app.toggle_mode();
-        assert_eq!(app.mode, crate::tui::WorkMode::Normal);
-        assert_eq!(app.config.config.mode, crate::tui::WorkMode::Normal);
-        app.toggle_mode();
-        assert_eq!(app.mode, crate::tui::WorkMode::Sdd);
-        assert_eq!(app.config.config.mode, crate::tui::WorkMode::Sdd);
-    }
+#[tokio::test]
+async fn push_token_empty_creates_no_message() {
+    // A fresh app whose last message is a user message: push_token("")
+    // must not create an empty Assistant message.
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.add_user_message("hello");
+    let before = app.chat.chat_messages.len();
 
-    // ---------------------------------------------------------------------------
-    // push_token — empty token guard
-    // ---------------------------------------------------------------------------
+    app.push_token("");
 
-    #[tokio::test]
-    async fn push_token_empty_creates_no_message() {
-        // A fresh app whose last message is a user message: push_token("")
-        // must not create an empty Assistant message.
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        app.add_user_message("hello");
-        let before = app.chat.chat_messages.len();
+    assert_eq!(app.chat.chat_messages.len(), before, "no new message");
+    assert!(
+        matches!(app.chat.chat_messages.last(), Some(ChatMessage::User(_))),
+        "last message is still the user message"
+    );
+    assert_eq!(app.agent.streaming_content, "");
+}
 
-        app.push_token("");
+#[tokio::test]
+async fn push_token_empty_after_assistant_is_noop() {
+    // After a real assistant message exists, push_token("") must not
+    // append to it.
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.add_user_message("hello");
+    app.push_token("world");
+    assert!(
+        matches!(app.chat.chat_messages.last(), Some(ChatMessage::Assistant(m)) if m.content == "world"),
+        "assistant message created with 'world'"
+    );
 
-        assert_eq!(app.chat.chat_messages.len(), before, "no new message");
-        assert!(
-            matches!(app.chat.chat_messages.last(), Some(ChatMessage::User(_))),
-            "last message is still the user message"
-        );
-        assert_eq!(app.agent.streaming_content, "");
-    }
+    app.push_token("");
 
-    #[tokio::test]
-    async fn push_token_empty_after_assistant_is_noop() {
-        // After a real assistant message exists, push_token("") must not
-        // append to it.
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        app.add_user_message("hello");
-        app.push_token("world");
-        assert!(
-            matches!(app.chat.chat_messages.last(), Some(ChatMessage::Assistant(m)) if m.content == "world"),
-            "assistant message created with 'world'"
-        );
+    assert!(
+        matches!(app.chat.chat_messages.last(), Some(ChatMessage::Assistant(m)) if m.content == "world"),
+        "assistant content unchanged after empty token"
+    );
+}
 
-        app.push_token("");
+#[tokio::test]
+async fn clear_chat_invalidates_height_cache() {
+    // H-6 regression: clearing the chat must drop cached heights, or a
+    // same-length content replacement would render stale heights.
+    let mut app = App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.add_user_message("hello");
+    let key = crate::tui::height_cache::CacheKey::new(
+        80,
+        crate::tui::thinking_display::ThinkingDisplay::Expanded,
+        5,
+        crate::tui::hook_display::HookDisplay::default(),
+    );
+    app.chat.heights.get_or_compute(0, key, || 7);
+    assert_eq!(app.chat.heights.entries.len(), 1, "cache populated");
 
-        assert!(
-            matches!(app.chat.chat_messages.last(), Some(ChatMessage::Assistant(m)) if m.content == "world"),
-            "assistant content unchanged after empty token"
-        );
-    }
+    app.clear_chat();
 
-    #[tokio::test]
-    async fn clear_chat_invalidates_height_cache() {
-        // H-6 regression: clearing the chat must drop cached heights, or a
-        // same-length content replacement would render stale heights.
-        let mut app = App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        app.add_user_message("hello");
-        let key = crate::tui::height_cache::CacheKey::new(
-            80,
-            crate::tui::thinking_display::ThinkingDisplay::Expanded,
-            5,
-            crate::tui::hook_display::HookDisplay::default(),
-        );
-        app.chat.heights.get_or_compute(0, key, || 7);
-        assert_eq!(app.chat.heights.entries.len(), 1, "cache populated");
-
-        app.clear_chat();
-
-        assert!(app.chat.chat_messages.is_empty());
-        assert!(
-            app.chat.heights.entries.is_empty(),
-            "height cache must be empty after clear_chat"
-        );
-    }
+    assert!(app.chat.chat_messages.is_empty());
+    assert!(
+        app.chat.heights.entries.is_empty(),
+        "height cache must be empty after clear_chat"
+    );
+}

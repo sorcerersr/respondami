@@ -9,8 +9,8 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Paragraph, Widget};
-use unicode_width::UnicodeWidthStr;
 use unicode_width::UnicodeWidthChar;
+use unicode_width::UnicodeWidthStr;
 
 use super::panel_overlay::PANEL_BORDER;
 
@@ -111,8 +111,7 @@ impl AutocompletePopup {
 
     /// Number of displayable items (styled items win over plain items).
     fn item_count(&self) -> usize {
-        self
-            .styled_items
+        self.styled_items
             .as_ref()
             .map(Vec::len)
             .unwrap_or(self.items.len())
@@ -240,8 +239,7 @@ impl AutocompletePopup {
             .map(|item| item.len())
             .max()
             .unwrap_or(self.min_width);
-        let popup_width = (longest + 2)
-            .clamp(self.min_width, self.max_width) as u16;
+        let popup_width = (longest + 2).clamp(self.min_width, self.max_width) as u16;
 
         // Horizontal positioning near the anchor column
         let mut popup_x = self.anchor_col;
@@ -339,11 +337,12 @@ impl AutocompletePopup {
                 let is_selected = (offset + i) == self.selected;
                 let arrow = if is_selected { "→ " } else { "  " };
 
-                let display_item = if self.truncate_front && item.width() > inner_width.saturating_sub(2) {
-                    Self::truncate_front_str(item, inner_width.saturating_sub(2))
-                } else {
-                    item.clone()
-                };
+                let display_item =
+                    if self.truncate_front && item.width() > inner_width.saturating_sub(2) {
+                        Self::truncate_front_str(item, inner_width.saturating_sub(2))
+                    } else {
+                        item.clone()
+                    };
 
                 let display = format!("{}{}", arrow, display_item);
 
@@ -373,7 +372,9 @@ impl AutocompletePopup {
             let divider_chars = "─".repeat(inner_width);
             lines.push(Line::from(Span::styled(
                 divider_chars,
-                Style::default().fg(self.border_style.fg.unwrap_or(self.text_color)).bg(self.content_bg),
+                Style::default()
+                    .fg(self.border_style.fg.unwrap_or(self.text_color))
+                    .bg(self.content_bg),
             )));
             lines.push(self.footer.clone().unwrap());
         }
@@ -459,7 +460,10 @@ mod tests {
         let popup = AutocompletePopup::new()
             .items(vec!["file1.rs".into(), "file2.rs".into()])
             .selected(0)
-            .footer(Line::from(Span::styled("toggle hidden", Style::default().fg(ratatui::style::Color::DarkGray))));
+            .footer(Line::from(Span::styled(
+                "toggle hidden",
+                Style::default().fg(ratatui::style::Color::DarkGray),
+            )));
         let area = Rect::new(0, 0, 20, 6); // 2 items + 2 borders + 2 footer = 6
         let mut buf = Buffer::empty(area);
         popup.render_into(area, &mut buf);
@@ -505,8 +509,14 @@ mod tests {
         // Should have arrow and ellipsis
         assert_eq!(buf[(1, 1)].symbol(), "→");
         // Content should contain ellipsis
-        let row_text: String = (0..24).map(|x| buf.cell((x, 1)).map(|c| c.symbol()).unwrap_or("")) .collect();
-        assert!(row_text.contains("…"), "Expected ellipsis in rendered row, got: {}", row_text);
+        let row_text: String = (0..24)
+            .map(|x| buf.cell((x, 1)).map(|c| c.symbol()).unwrap_or(""))
+            .collect();
+        assert!(
+            row_text.contains("…"),
+            "Expected ellipsis in rendered row, got: {}",
+            row_text
+        );
     }
 
     #[test]
@@ -515,7 +525,10 @@ mod tests {
         let styled = vec![
             Line::from(vec![
                 Span::styled("  ● ", Style::default().fg(ratatui::style::Color::Green)),
-                Span::styled("coder-27b", Style::default().fg(ratatui::style::Color::White)),
+                Span::styled(
+                    "coder-27b",
+                    Style::default().fg(ratatui::style::Color::White),
+                ),
             ]),
             Line::from(vec![
                 Span::styled("  ○ ", Style::default().fg(ratatui::style::Color::Yellow)),
@@ -537,7 +550,11 @@ mod tests {
         assert_eq!(buf.cell((3, 2)).map(|c| c.symbol()), Some("○"));
         // The vision icon `◉` should be present somewhere in row 2.
         let row2: String = (0..20)
-            .map(|x| buf.cell((x, 2)).map(|c| c.symbol().to_string()).unwrap_or_default())
+            .map(|x| {
+                buf.cell((x, 2))
+                    .map(|c| c.symbol().to_string())
+                    .unwrap_or_default()
+            })
             .collect();
         assert!(row2.contains('◉'), "expected ◉ in row 2, got: {row2}");
     }

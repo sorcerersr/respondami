@@ -14,19 +14,19 @@
 //! Rust guideline compliant 2026-02-21
 
 mod input;
-mod navigation;
-mod transitions;
 mod modal;
+mod navigation;
 pub mod streaming_ui;
+mod transitions;
 
 #[doc(inline)]
-pub use input::{InputLayer, InputConfig};
+pub use input::{InputConfig, InputLayer};
+#[doc(inline)]
+pub use modal::ModalLayer;
 #[doc(inline)]
 pub use navigation::NavigationLayer;
 #[doc(inline)]
 pub use transitions::{StateTransitionLayer, TransitionAction};
-#[doc(inline)]
-pub use modal::ModalLayer;
 
 #[cfg(test)]
 mod input_tests;

@@ -89,7 +89,9 @@ pub async fn execute_hook(hook: &Hook, context: &HookContext) -> HookResult {
     // (allow) so a native hook never crashes the agent loop.
     if hook.kind == super::HookKind::Native {
         let outcome = std::panic::catch_unwind(|| dispatch_native(hook, context));
-        let outcome = if let Ok(o) = outcome { o } else {
+        let outcome = if let Ok(o) = outcome {
+            o
+        } else {
             tracing::warn!("Native hook '{}' panicked - treating as allow", hook.name);
             crate::planning::HookOutcome::Allow
         };
@@ -266,8 +268,7 @@ pub async fn execute_hook(hook: &Hook, context: &HookContext) -> HookResult {
     #[cfg(unix)]
     let (child_pid_from_pipe, stale_read_fd) = read_child_pid(pid_pipe);
     #[cfg(unix)]
-    let child_pid =
-        child_pid_from_pipe.or_else(|| child.id().map(|pid| pid as libc::pid_t));
+    let child_pid = child_pid_from_pipe.or_else(|| child.id().map(|pid| pid as libc::pid_t));
 
     // Linux pidfd (review pass 10, M-1): pin the child process with a pidfd
     // so the cleanup path's kill can never target a recycled pid — the child
@@ -432,10 +433,7 @@ fn looks_like_bash_syntax_error(stderr: &str) -> bool {
         return false;
     };
     let prefix = &lower[..colon_pos];
-    if prefix.is_empty()
-        || prefix == "bash"
-        || prefix.starts_with("bash:")
-    {
+    if prefix.is_empty() || prefix == "bash" || prefix.starts_with("bash:") {
         // ok: `bash: line N: ...`, `bash: -c: line N: ...`, or `<path>: line N: ...`
     } else if !prefix.contains('/') && !prefix.contains('.') && !prefix.contains('_') {
         // A bare word that is not a plausible script path — reject.
@@ -443,7 +441,10 @@ fn looks_like_bash_syntax_error(stderr: &str) -> bool {
     }
 
     let after_colon = &lower[colon_pos + 7..]; // skip ": line "
-    let digits: String = after_colon.chars().take_while(char::is_ascii_digit).collect();
+    let digits: String = after_colon
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
     if digits.is_empty() {
         return false;
     }
@@ -519,7 +520,11 @@ fn read_child_pid(fds: Option<[i32; 2]>) -> (Option<libc::pid_t>, Option<libc::c
         // Bounded wait for the child's 4-byte pid write. POLLIN fires when
         // data is available or the write end closed (EOF); a 0 return means
         // the deadline expired with neither.
-        let mut pfd = libc::pollfd { fd: read_fd, events: libc::POLLIN, revents: 0 };
+        let mut pfd = libc::pollfd {
+            fd: read_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
         let pr = libc::poll(std::ptr::addr_of_mut!(pfd), 1, PID_READ_DEADLINE_MS);
         if pr <= 0 {
             // Timeout (or poll error): leave the read end open for the guard
@@ -529,7 +534,10 @@ fn read_child_pid(fds: Option<[i32; 2]>) -> (Option<libc::pid_t>, Option<libc::c
         let mut buf = [0u8; 4];
         let n = libc::read(read_fd, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len());
         libc::close(read_fd);
-        ((n == 4).then(|| u32::from_ne_bytes(buf) as libc::pid_t), None)
+        (
+            (n == 4).then(|| u32::from_ne_bytes(buf) as libc::pid_t),
+            None,
+        )
     }
 }
 
@@ -581,7 +589,8 @@ impl ChildGuard {
 
     /// Take ownership of the child: the guard will not act on drop.
     fn mark_handled(&self) {
-        self.handled.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.handled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Kill the direct child and its process group.

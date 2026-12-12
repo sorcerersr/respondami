@@ -1,13 +1,13 @@
 use super::welcome_screen::WelcomeScreen;
 use crate::config::Config;
-use crate::hooks::{Hook, HookEvent, HookKind, HookSource, HookRegistry, ToolMatcher};
+use crate::hooks::{Hook, HookEvent, HookKind, HookRegistry, HookSource, ToolMatcher};
 use crate::skills::{Skill, SkillSource};
 use crate::tui::App;
 use crate::tui::theme::Theme;
+use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
-use ratatui::Terminal;
 
 const DIM_COLOR: Color = Color::Rgb(0x65, 0x6c, 0x76);
 
@@ -63,7 +63,7 @@ fn make_hook(event: HookEvent, name: &str, source: HookSource) -> Hook {
         skill_name: None,
         skill_dir: None,
         matcher: ToolMatcher::All,
-kind: HookKind::Command,
+        kind: HookKind::Command,
         native_fn: None,
         native_args: Vec::new(),
     }

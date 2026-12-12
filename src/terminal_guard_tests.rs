@@ -6,7 +6,10 @@ use std::rc::Rc;
 use crate::terminal_guard::{TeardownStep, TerminalGuard};
 
 /// A sink that records every step it receives.
-fn recording_sink() -> (crate::terminal_guard::TeardownSink, Rc<RefCell<Vec<TeardownStep>>>) {
+fn recording_sink() -> (
+    crate::terminal_guard::TeardownSink,
+    Rc<RefCell<Vec<TeardownStep>>>,
+) {
     let recorded: Rc<RefCell<Vec<TeardownStep>>> = Rc::new(RefCell::new(Vec::new()));
     let sink_recorded = Rc::clone(&recorded);
     let sink = Box::new(move |step: TeardownStep| {
@@ -53,9 +56,7 @@ fn error_propagation_restores_terminal() {
     // The guard dropped during the `?` propagation; the recording sink is
     // gone with the frame, so re-run the same shape with an outer recorder.
     let outer: Rc<RefCell<Vec<TeardownStep>>> = Rc::new(RefCell::new(Vec::new()));
-    fn setup_with_outer(
-        outer: &Rc<RefCell<Vec<TeardownStep>>>,
-    ) -> Result<(), String> {
+    fn setup_with_outer(outer: &Rc<RefCell<Vec<TeardownStep>>>) -> Result<(), String> {
         let recorded = Rc::clone(outer);
         let sink: crate::terminal_guard::TeardownSink =
             Box::new(move |step: TeardownStep| recorded.borrow_mut().push(step));

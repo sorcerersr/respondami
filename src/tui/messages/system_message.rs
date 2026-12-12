@@ -9,8 +9,8 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Paragraph, Widget, Wrap};
 
-use ratatui_md::HeightAware;
 use crate::tui::theme::Theme;
+use ratatui_md::HeightAware;
 
 /// A system message (info, errors, status).
 #[derive(Debug, Clone)]
@@ -25,9 +25,11 @@ impl HeightAware for SystemMessage {
         }
         // Count rows needed: each line() is one row, long lines wrap with
         // ratatui's word-aware Wrap { trim: true } (M-27).
-        let rows: usize = self.content.lines().map(|line| {
-            ratatui_widgets::wrap::wrapped_line_count(line, width as u16, true)
-        }).sum();
+        let rows: usize = self
+            .content
+            .lines()
+            .map(|line| ratatui_widgets::wrap::wrapped_line_count(line, width as u16, true))
+            .sum();
         rows.max(1) + 1
     }
 }
@@ -43,9 +45,11 @@ impl SystemMessage {
         let bg = Block::new().style(Style::default().bg(theme.bg));
         bg.render(area, buf);
 
-        let lines: Vec<Line<'static>> = self.content.lines().map(|line| {
-            Line::from(Span::styled(line.to_string(), theme.text_dim_style()))
-        }).collect();
+        let lines: Vec<Line<'static>> = self
+            .content
+            .lines()
+            .map(|line| Line::from(Span::styled(line.to_string(), theme.text_dim_style())))
+            .collect();
         let text = Text::from(lines);
         let para = Paragraph::new(text)
             .style(Style::default().bg(theme.bg))

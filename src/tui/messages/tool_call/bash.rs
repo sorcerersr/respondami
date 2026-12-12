@@ -19,7 +19,14 @@ pub struct BashToolCall {
 
 impl BashToolCall {
     #[must_use]
-    pub fn from_args(result: &str, has_error: bool, cancelled: bool, tool_args: Option<&serde_json::Value>, rtk_original: Option<String>, expanded: bool) -> Self {
+    pub fn from_args(
+        result: &str,
+        has_error: bool,
+        cancelled: bool,
+        tool_args: Option<&serde_json::Value>,
+        rtk_original: Option<String>,
+        expanded: bool,
+    ) -> Self {
         let command = tool_args
             .and_then(|a| a.get("command"))
             .and_then(|v| v.as_str())
@@ -40,12 +47,19 @@ impl BashToolCall {
 impl ToolCallRender for BashToolCall {
     fn content_lines(&self) -> Vec<String> {
         if self.has_error {
-            return self.output.lines().map(std::string::ToString::to_string).collect();
+            return self
+                .output
+                .lines()
+                .map(std::string::ToString::to_string)
+                .collect();
         }
         if self.output.is_empty() {
             return vec![];
         }
-        self.output.lines().map(std::string::ToString::to_string).collect()
+        self.output
+            .lines()
+            .map(std::string::ToString::to_string)
+            .collect()
     }
 
     fn is_expanded(&self) -> bool {

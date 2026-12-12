@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::planning::state::{planning_root, ACTIVE_PLAN_FILE, PLAN_FILE};
+use crate::planning::state::{ACTIVE_PLAN_FILE, PLAN_FILE, planning_root};
 
 /// The three template bodies, embedded at compile time.
 const TASK_PLAN_TEMPLATE: &str = include_str!("templates/task_plan.md");
@@ -81,10 +81,7 @@ pub fn init_session(cwd: &Path, name: &str) -> Result<InitResult, String> {
 
     let dir = root.join(&plan_id);
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        return Err(format!(
-            "Could not create plan dir {}: {e}",
-            dir.display()
-        ));
+        return Err(format!("Could not create plan dir {}: {e}", dir.display()));
     }
 
     // Write the three template files only if missing.
@@ -109,11 +106,7 @@ pub fn init_session(cwd: &Path, name: &str) -> Result<InitResult, String> {
         String::new()
     };
 
-    Ok(InitResult {
-        plan_id,
-        dir,
-        note,
-    })
+    Ok(InitResult { plan_id, dir, note })
 }
 
 /// Write `content` to `path` only if the file does not already exist.

@@ -7,9 +7,9 @@
 use std::path::PathBuf;
 
 use crate::hooks::{
-    execute_hook, Hook, HookContext, HookEvent, HookKind, HookSource, NativeHookFn, ToolMatcher,
+    Hook, HookContext, HookEvent, HookKind, HookSource, NativeHookFn, ToolMatcher, execute_hook,
 };
-use crate::planning::state::{planning_root, ACTIVE_PLAN_FILE, PLAN_FILE};
+use crate::planning::state::{ACTIVE_PLAN_FILE, PLAN_FILE, planning_root};
 use tempfile::TempDir;
 
 /// Build a native hook.
@@ -49,8 +49,7 @@ fn context(cwd: PathBuf) -> HookContext {
 async fn native_gate_stop_no_plan_allows() {
     let dir = TempDir::new().unwrap();
     let hook = native_hook(HookEvent::Stop, NativeHookFn::GateStop, vec![]);
-    let result = execute_hook(&hook, &context(dir.path().to_path_buf()))
-        .await;
+    let result = execute_hook(&hook, &context(dir.path().to_path_buf())).await;
     assert_eq!(result.exit_code, 0);
     assert!(result.success());
 }
@@ -71,8 +70,7 @@ async fn native_gate_stop_incomplete_blocks() {
     std::fs::write(root.join(ACTIVE_PLAN_FILE), "2026-11-29-x\n").unwrap();
 
     let hook = native_hook(HookEvent::Stop, NativeHookFn::GateStop, vec![]);
-    let result = execute_hook(&hook, &context(dir.path().to_path_buf()))
-        .await;
+    let result = execute_hook(&hook, &context(dir.path().to_path_buf())).await;
     assert_eq!(result.exit_code, 2);
     assert!(result.blocked());
     assert!(result.stderr.contains("Plan incomplete"));
@@ -98,8 +96,7 @@ async fn native_inject_plan_emits_to_stdout() {
         NativeHookFn::InjectPlan,
         vec!["precompact"],
     );
-    let result = execute_hook(&hook, &context(dir.path().to_path_buf()))
-        .await;
+    let result = execute_hook(&hook, &context(dir.path().to_path_buf())).await;
     assert_eq!(result.exit_code, 0);
     assert!(result.stdout.contains("===BEGIN PLAN DATA==="));
     assert!(result.stdout.contains("===END PLAN DATA==="));
@@ -124,8 +121,7 @@ async fn native_hook_no_fn_allows() {
         native_fn: None,
         native_args: Vec::new(),
     };
-    let result = execute_hook(&hook, &context(dir.path().to_path_buf()))
-        .await;
+    let result = execute_hook(&hook, &context(dir.path().to_path_buf())).await;
     assert_eq!(result.exit_code, 0);
 }
 
@@ -196,8 +192,3 @@ hooks:
     assert_eq!(hooks[0].kind, HookKind::Command);
     assert_eq!(hooks[0].command, "echo hi");
 }
-
-
-
-
-

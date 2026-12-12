@@ -17,7 +17,8 @@ async fn make_app() -> App {
     App::new(
         crate::config::Config::default(),
         std::path::PathBuf::from("."),
-    ).await
+    )
+    .await
 }
 
 #[tokio::test]
@@ -149,14 +150,16 @@ async fn ctrl_o_toggles_even_when_config_save_fails() {
     // Point the config save at a path whose parent is a regular file, so
     // `create_dir_all` fails and the write cannot happen.
     let blocker = tempfile::NamedTempFile::new().expect("temp blocker file");
-    app.config.config.config_path_override =
-        Some(blocker.path().join("config.json"));
+    app.config.config.config_path_override = Some(blocker.path().join("config.json"));
     app.config.thinking_display = ThinkingDisplay::Collapsed;
 
     let key = make_key(KeyCode::Char('o'), KeyModifiers::CONTROL);
     let handled = handle_ui_shortcuts(&mut app, &key).unwrap();
 
-    assert!(handled, "toggle must be handled even when persistence fails");
+    assert!(
+        handled,
+        "toggle must be handled even when persistence fails"
+    );
     assert_eq!(
         app.config.thinking_display,
         ThinkingDisplay::Expanded,
@@ -169,8 +172,7 @@ async fn ctrl_o_toggles_even_when_config_save_fails() {
 async fn ctrl_t_toggles_even_when_config_save_fails() {
     let mut app = make_app().await;
     let blocker = tempfile::NamedTempFile::new().expect("temp blocker file");
-    app.config.config.config_path_override =
-        Some(blocker.path().join("config.json"));
+    app.config.config.config_path_override = Some(blocker.path().join("config.json"));
     let before = app.config.tool_output_expanded;
 
     let key = make_key(KeyCode::Char('t'), KeyModifiers::CONTROL);

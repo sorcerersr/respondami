@@ -18,10 +18,19 @@ pub struct WriteToolCall {
 
 impl WriteToolCall {
     #[must_use]
-    pub fn from_args(_result: &str, has_error: bool, cancelled: bool, tool_args: Option<&serde_json::Value>, expanded: bool) -> Self {
+    pub fn from_args(
+        _result: &str,
+        has_error: bool,
+        cancelled: bool,
+        tool_args: Option<&serde_json::Value>,
+        expanded: bool,
+    ) -> Self {
         if has_error {
             return Self {
-                path: tool_args.and_then(|a| a.get("path").and_then(|v| v.as_str())).unwrap_or("unknown").to_string(),
+                path: tool_args
+                    .and_then(|a| a.get("path").and_then(|v| v.as_str()))
+                    .unwrap_or("unknown")
+                    .to_string(),
                 content: String::new(),
                 has_error: true,
                 cancelled,
@@ -29,14 +38,23 @@ impl WriteToolCall {
             };
         }
 
-        let path = tool_args.and_then(|a| a.get("path").and_then(|v| v.as_str())).unwrap_or("unknown").to_string();
+        let path = tool_args
+            .and_then(|a| a.get("path").and_then(|v| v.as_str()))
+            .unwrap_or("unknown")
+            .to_string();
         let content = tool_args
             .and_then(|a| a.get("content"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
 
-        Self { path, content, has_error: false, cancelled, expanded }
+        Self {
+            path,
+            content,
+            has_error: false,
+            cancelled,
+            expanded,
+        }
     }
 }
 
@@ -48,7 +66,10 @@ impl ToolCallRender for WriteToolCall {
         if self.content.is_empty() {
             return vec![];
         }
-        self.content.lines().map(std::string::ToString::to_string).collect()
+        self.content
+            .lines()
+            .map(std::string::ToString::to_string)
+            .collect()
     }
 
     fn is_expanded(&self) -> bool {

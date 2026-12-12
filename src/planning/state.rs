@@ -131,12 +131,12 @@ fn max_file_mtime(dir: &Path) -> i128 {
                     .modified()
                     .ok()
                     .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-                {
-                    let nanos = t.as_nanos() as i128;
-                    if nanos > max {
-                        max = nanos;
-                    }
+            {
+                let nanos = t.as_nanos() as i128;
+                if nanos > max {
+                    max = nanos;
                 }
+            }
         }
     }
     max
@@ -199,16 +199,14 @@ pub fn resolve_plan_dir(cwd: &Path) -> Option<ResolvedPlan> {
                 continue;
             }
             let sub_root = planning_root(&dir);
-            if !sub_root.join(PLAN_FILE).exists()
-                && newest_plan_dir(&sub_root).is_none()
-            {
+            if !sub_root.join(PLAN_FILE).exists() && newest_plan_dir(&sub_root).is_none() {
                 continue;
             }
             let mtime = newest_plan_dir(&sub_root)
                 .map(|d| max_file_mtime(&d))
                 .unwrap_or(0);
-            let is_candidate = sub_root.join(PLAN_FILE).exists()
-                || newest_plan_dir(&sub_root).is_some();
+            let is_candidate =
+                sub_root.join(PLAN_FILE).exists() || newest_plan_dir(&sub_root).is_some();
             if !is_candidate {
                 continue;
             }
@@ -224,7 +222,10 @@ pub fn resolve_plan_dir(cwd: &Path) -> Option<ResolvedPlan> {
         if let Some((_, _, dir)) = best {
             let sub_root = planning_root(&dir);
             if let Some(plan_dir) = newest_plan_dir(&sub_root) {
-                return Some(ResolvedPlan { dir: plan_dir, scoped: true });
+                return Some(ResolvedPlan {
+                    dir: plan_dir,
+                    scoped: true,
+                });
             }
         }
     }
@@ -281,7 +282,9 @@ pub fn read_attestation(plan: &ResolvedPlan) -> Option<String> {
 /// Write the attestation hash atomically (tmp + rename).
 pub fn write_attestation(plan: &ResolvedPlan, hash: &str) -> std::io::Result<()> {
     let target = plan.attestation_file();
-    let tmp = plan.dir.join(format!(".attestation.tmp.{}", std::process::id()));
+    let tmp = plan
+        .dir
+        .join(format!(".attestation.tmp.{}", std::process::id()));
     std::fs::write(&tmp, format!("{hash}\n"))?;
     std::fs::rename(&tmp, target)?;
     Ok(())
@@ -300,15 +303,11 @@ pub fn sha256_file(path: &Path) -> Option<String> {
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     let result = hasher.finalize();
-    Some(
-        result
-            .iter()
-            .fold(String::new(), |mut acc, b| {
-                use std::fmt::Write as _;
-                let _ = write!(acc, "{b:02x}");
-                acc
-            }),
-    )
+    Some(result.iter().fold(String::new(), |mut acc, b| {
+        use std::fmt::Write as _;
+        let _ = write!(acc, "{b:02x}");
+        acc
+    }))
 }
 
 /// A stable, cheap hash of a string (for cache keys).

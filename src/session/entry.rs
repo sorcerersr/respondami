@@ -253,7 +253,13 @@ impl TokenRateEntry {
 impl SessionEntry {
     /// Create a new session header entry.
     #[must_use]
-    pub fn new_session(id: String, timestamp: String, cwd: String, model: String, context_window: u32) -> Self {
+    pub fn new_session(
+        id: String,
+        timestamp: String,
+        cwd: String,
+        model: String,
+        context_window: u32,
+    ) -> Self {
         SessionEntry::Session {
             version: SESSION_FORMAT_VERSION,
             id,
@@ -413,9 +419,8 @@ impl SessionEntry {
     #[must_use]
     pub fn subagent_id(&self) -> Option<&str> {
         match self {
-            SessionEntry::Message { subagent_id, .. } | SessionEntry::Compaction { subagent_id, .. } => {
-                subagent_id.as_deref()
-            }
+            SessionEntry::Message { subagent_id, .. }
+            | SessionEntry::Compaction { subagent_id, .. } => subagent_id.as_deref(),
             SessionEntry::Session { .. }
             | SessionEntry::ModelChange { .. }
             | SessionEntry::Custom { .. }
@@ -448,10 +453,17 @@ impl AgentMessage {
     /// Converts `content`/`reasoning`/`tool_calls` into `Vec<ContentBlock>`.
     /// Thinking blocks come before text blocks to match streaming order.
     #[must_use]
-    pub fn assistant(content: String, reasoning: String, tool_calls: Vec<ToolCall>, usage: Option<Usage>) -> Self {
+    pub fn assistant(
+        content: String,
+        reasoning: String,
+        tool_calls: Vec<ToolCall>,
+        usage: Option<Usage>,
+    ) -> Self {
         let mut blocks = Vec::new();
         if !reasoning.is_empty() {
-            blocks.push(ContentBlock::Thinking { thinking: reasoning });
+            blocks.push(ContentBlock::Thinking {
+                thinking: reasoning,
+            });
         }
         if !content.is_empty() {
             blocks.push(ContentBlock::Text { text: content });
@@ -459,7 +471,10 @@ impl AgentMessage {
         for tc in tool_calls {
             blocks.push(ContentBlock::ToolCall { tool_call: tc });
         }
-        AgentMessage::Assistant { content: blocks, usage }
+        AgentMessage::Assistant {
+            content: blocks,
+            usage,
+        }
     }
 
     /// Create a tool result message.
@@ -488,7 +503,10 @@ impl AgentMessage {
     /// live context keeps using [`Self::tool`] so its serialization (and
     /// `HistoryGuard` digests) stay byte-identical.
     #[must_use]
-    #[expect(clippy::too_many_arguments, reason = "mirrors the Tool variant's full field set")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the Tool variant's full field set"
+    )]
     pub fn tool_with_flags(
         tool_call_id: String,
         tool_name: String,
@@ -519,16 +537,21 @@ impl AgentMessage {
             AgentMessage::System { content } => content,
             AgentMessage::User { content, .. } => content,
             AgentMessage::Tool { result, .. } => result,
-            AgentMessage::Assistant { content: blocks, .. } => {
+            AgentMessage::Assistant {
+                content: blocks, ..
+            } => {
                 // Return first text block's content, or empty string
                 static EMPTY: &str = "";
-                blocks.iter().find_map(|b| {
-                    if let ContentBlock::Text { text } = b {
-                        Some(text.as_str())
-                    } else {
-                        None
-                    }
-                }).unwrap_or(EMPTY)
+                blocks
+                    .iter()
+                    .find_map(|b| {
+                        if let ContentBlock::Text { text } = b {
+                            Some(text.as_str())
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(EMPTY)
             }
         }
     }
@@ -537,19 +560,22 @@ impl AgentMessage {
     #[must_use]
     pub fn text(&self) -> String {
         match self {
-            AgentMessage::Assistant { content: blocks, .. } => {
-                blocks.iter()
-                    .filter_map(|b| {
-                        if let ContentBlock::Text { text } = b {
-                            Some(text.as_str())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
+            AgentMessage::Assistant {
+                content: blocks, ..
+            } => blocks
+                .iter()
+                .filter_map(|b| {
+                    if let ContentBlock::Text { text } = b {
+                        Some(text.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            AgentMessage::System { content } | AgentMessage::User { content, .. } => {
+                content.clone()
             }
-            AgentMessage::System { content } | AgentMessage::User { content, .. } => content.clone(),
             AgentMessage::Tool { result, .. } => result.clone(),
         }
     }
@@ -558,18 +584,19 @@ impl AgentMessage {
     #[must_use]
     pub fn thinking(&self) -> String {
         match self {
-            AgentMessage::Assistant { content: blocks, .. } => {
-                blocks.iter()
-                    .filter_map(|b| {
-                        if let ContentBlock::Thinking { thinking } = b {
-                            Some(thinking.as_str())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            }
+            AgentMessage::Assistant {
+                content: blocks, ..
+            } => blocks
+                .iter()
+                .filter_map(|b| {
+                    if let ContentBlock::Thinking { thinking } = b {
+                        Some(thinking.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
             _ => String::new(),
         }
     }
@@ -578,17 +605,18 @@ impl AgentMessage {
     #[must_use]
     pub fn tool_calls(&self) -> Vec<&ToolCall> {
         match self {
-            AgentMessage::Assistant { content: blocks, .. } => {
-                blocks.iter()
-                    .filter_map(|b| {
-                        if let ContentBlock::ToolCall { tool_call } = b {
-                            Some(tool_call)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect()
-            }
+            AgentMessage::Assistant {
+                content: blocks, ..
+            } => blocks
+                .iter()
+                .filter_map(|b| {
+                    if let ContentBlock::ToolCall { tool_call } = b {
+                        Some(tool_call)
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -597,9 +625,11 @@ impl AgentMessage {
     #[must_use]
     pub fn has_thinking(&self) -> bool {
         match self {
-            AgentMessage::Assistant { content: blocks, .. } => {
-                blocks.iter().any(|b| matches!(b, ContentBlock::Thinking { .. }))
-            }
+            AgentMessage::Assistant {
+                content: blocks, ..
+            } => blocks
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Thinking { .. })),
             _ => false,
         }
     }
@@ -608,9 +638,11 @@ impl AgentMessage {
     #[must_use]
     pub fn has_tool_calls(&self) -> bool {
         match self {
-            AgentMessage::Assistant { content: blocks, .. } => {
-                blocks.iter().any(|b| matches!(b, ContentBlock::ToolCall { .. }))
-            }
+            AgentMessage::Assistant {
+                content: blocks, ..
+            } => blocks
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolCall { .. })),
             _ => false,
         }
     }

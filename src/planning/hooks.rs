@@ -8,10 +8,8 @@
 
 use std::path::Path;
 
-use crate::planning::check::{check_complete, extract_status, StatusCounts};
-use crate::planning::state::{
-    read_hook_state, resolve_plan_dir, write_hook_state, ResolvedPlan,
-};
+use crate::planning::check::{StatusCounts, check_complete, extract_status};
+use crate::planning::state::{ResolvedPlan, read_hook_state, resolve_plan_dir, write_hook_state};
 
 /// The outcome of a native hook.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,18 +98,10 @@ pub fn enforce_2action(
         return HookOutcome::Allow;
     }
     // 4. Threshold check → block with a concrete reason + plan smart head.
-    if state.read_count >= N_READ
-        || state.write_count >= N_WRITE
-        || state.bash_count >= N_BASH
-    {
+    if state.read_count >= N_READ || state.write_count >= N_WRITE || state.bash_count >= N_BASH {
         let reason = format!(
             "2-Action Rule: persist your findings to findings.md and update task_plan.md/progress.md before continuing. (read_count={}/{} , write_count={}/{} , bash_count={}/{})",
-            state.read_count,
-            N_READ,
-            state.write_count,
-            N_WRITE,
-            state.bash_count,
-            N_BASH
+            state.read_count, N_READ, state.write_count, N_WRITE, state.bash_count, N_BASH
         );
         let head = smart_head(cwd);
         let message = if head.is_empty() {
@@ -216,9 +206,15 @@ fn cmd_writes_planning(cmd: &str) -> bool {
 
 /// True when the command invokes a skill management script.
 fn is_skill_script(cmd: &str) -> bool {
-    ["init-session", "resolve-plan-dir", "set-active-plan", "check-complete", "attest-plan"]
-        .iter()
-        .any(|name| cmd.contains(&format!("{name}.sh")))
+    [
+        "init-session",
+        "resolve-plan-dir",
+        "set-active-plan",
+        "check-complete",
+        "attest-plan",
+    ]
+    .iter()
+    .any(|name| cmd.contains(&format!("{name}.sh")))
 }
 
 /// `gate_stop`: the Stop completion gate.
@@ -235,10 +231,7 @@ pub fn gate_stop(cwd: &Path) -> HookOutcome {
     }
     let reason = format!(
         "Plan incomplete: {}/{} phases complete ({} in progress, {} pending). Finish the current phase, update task_plan.md and progress.md, then stop. If you are waiting on the user's answer, mark the current phase blocked and stop.",
-        counts.complete,
-        counts.total,
-        counts.in_progress,
-        counts.pending
+        counts.complete, counts.total, counts.in_progress, counts.pending
     );
     let head = smart_head(cwd);
     let message = if head.is_empty() {
@@ -264,12 +257,13 @@ pub fn inject_plan(cwd: &Path, context: &str) -> HookOutcome {
     // Attestation check.
     if let Some(attest) = crate::planning::state::read_attestation(&plan)
         && let Some(actual) = crate::planning::state::sha256_file(&plan.plan_file())
-            && attest != actual {
-                let ctx = format!(
-                    "[planning-with-files] [PLAN TAMPERED — injection blocked]\nexpected={attest}\nactual=  {actual}\nRun sh scripts/attest-plan.sh to re-approve current contents, or restore the file from git."
-                );
-                return HookOutcome::Inject { context: ctx };
-            }
+        && attest != actual
+    {
+        let ctx = format!(
+            "[planning-with-files] [PLAN TAMPERED — injection blocked]\nexpected={attest}\nactual=  {actual}\nRun sh scripts/attest-plan.sh to re-approve current contents, or restore the file from git."
+        );
+        return HookOutcome::Inject { context: ctx };
+    }
 
     if context == "pretool" {
         let head = build_smart_head(&plan, &content);
@@ -289,13 +283,14 @@ pub fn inject_plan(cwd: &Path, context: &str) -> HookOutcome {
     ctx.push_str(&content);
     let findings_path = plan.dir.join("findings.md");
     if findings_path.exists()
-        && let Ok(findings) = std::fs::read_to_string(&findings_path) {
-            let head: String = findings.lines().take(40).collect::<Vec<_>>().join("\n");
-            ctx.push('\n');
-            ctx.push_str("--- findings.md (head) ---\n");
-            ctx.push_str(&head);
-            ctx.push('\n');
-        }
+        && let Ok(findings) = std::fs::read_to_string(&findings_path)
+    {
+        let head: String = findings.lines().take(40).collect::<Vec<_>>().join("\n");
+        ctx.push('\n');
+        ctx.push_str("--- findings.md (head) ---\n");
+        ctx.push_str(&head);
+        ctx.push('\n');
+    }
     ctx.push_str("===END PLAN DATA===\n");
     HookOutcome::Inject { context: ctx }
 }
@@ -303,8 +298,7 @@ pub fn inject_plan(cwd: &Path, context: &str) -> HookOutcome {
 /// Build the smart head (pretool context) for a plan.
 fn build_smart_head(plan: &ResolvedPlan, content: &str) -> String {
     if !content.lines().any(|l| {
-        l.trim_start()
-            .starts_with("### Phase ")
+        l.trim_start().starts_with("### Phase ")
             && l.trim_start()["### Phase ".len()..]
                 .chars()
                 .next()
@@ -369,12 +363,13 @@ fn build_smart_head(plan: &ResolvedPlan, content: &str) -> String {
         out.push_str("\n\n");
     }
     if let Some(sel) = sel
-        && let Some(phase) = phase_list.get(sel - 1) {
-            out.push_str(&format!(
-                "## Current Phase {}: {}\n{}",
-                phase.num, phase.title, phase.section
-            ));
-        }
+        && let Some(phase) = phase_list.get(sel - 1)
+    {
+        out.push_str(&format!(
+            "## Current Phase {}: {}\n{}",
+            phase.num, phase.title, phase.section
+        ));
+    }
 
     out.push_str("===END PLAN DATA===\n");
     out
@@ -471,57 +466,59 @@ fn select_current_phase(
         .collect();
 
     if let Some(fn_) = field_num
-        && let Some(&fi) = idx.get(&fn_) {
-            let status = &phase_list[fi - 1].status;
-            if status == "in_progress" || status == "blocked" {
-                return (Some(fi), None);
-            }
-            if let Some(ip) = first_ip {
-                return (
-                    Some(ip),
-                    Some(format!(
-                        "WARNING: Current Phase field says {fn_}, but Phase {} is in_progress — using {} . Update the field.",
-                        phase_list[ip - 1].num,
-                        phase_list[ip - 1].num
-                    )),
-                );
-            }
-            if status == "pending"
-                && let Some(pd) = first_pd {
-                    if pd != fi {
-                        return (
-                            Some(pd),
-                            Some(format!(
-                                "WARNING: Current Phase field says {fn_}, but first pending is Phase {} — using {} . Update the field.",
-                                phase_list[pd - 1].num,
-                                phase_list[pd - 1].num
-                            )),
-                        );
-                    }
-                    return (Some(pd), None);
-                }
-            if let Some(bl) = first_bl {
-                return (
-                    Some(bl),
-                    Some(format!(
-                        "WARNING: Current Phase field says {fn_}, but Phase {} is {status} — using Phase {} (first blocked). Update the field.",
-                        phase_list[fi - 1].num,
-                        phase_list[bl - 1].num
-                    )),
-                );
-            }
-            if let Some(pd) = first_pd {
+        && let Some(&fi) = idx.get(&fn_)
+    {
+        let status = &phase_list[fi - 1].status;
+        if status == "in_progress" || status == "blocked" {
+            return (Some(fi), None);
+        }
+        if let Some(ip) = first_ip {
+            return (
+                Some(ip),
+                Some(format!(
+                    "WARNING: Current Phase field says {fn_}, but Phase {} is in_progress — using {} . Update the field.",
+                    phase_list[ip - 1].num,
+                    phase_list[ip - 1].num
+                )),
+            );
+        }
+        if status == "pending"
+            && let Some(pd) = first_pd
+        {
+            if pd != fi {
                 return (
                     Some(pd),
                     Some(format!(
-                        "WARNING: Current Phase field says {fn_}, but Phase {} is {status} — using Phase {} (first pending). Update the field.",
-                        phase_list[fi - 1].num,
+                        "WARNING: Current Phase field says {fn_}, but first pending is Phase {} — using {} . Update the field.",
+                        phase_list[pd - 1].num,
                         phase_list[pd - 1].num
                     )),
                 );
             }
-            return (Some(fi), None);
+            return (Some(pd), None);
         }
+        if let Some(bl) = first_bl {
+            return (
+                Some(bl),
+                Some(format!(
+                    "WARNING: Current Phase field says {fn_}, but Phase {} is {status} — using Phase {} (first blocked). Update the field.",
+                    phase_list[fi - 1].num,
+                    phase_list[bl - 1].num
+                )),
+            );
+        }
+        if let Some(pd) = first_pd {
+            return (
+                Some(pd),
+                Some(format!(
+                    "WARNING: Current Phase field says {fn_}, but Phase {} is {status} — using Phase {} (first pending). Update the field.",
+                    phase_list[fi - 1].num,
+                    phase_list[pd - 1].num
+                )),
+            );
+        }
+        return (Some(fi), None);
+    }
     // Field missing/invalid.
     if let Some(ip) = first_ip {
         return (

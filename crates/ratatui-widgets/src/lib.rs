@@ -11,22 +11,22 @@
 //! - [`CommandPaletteOverlay`] — A command palette with search input and command list.
 //! - [`AutocompletePopup`] — A dropdown list positioned near a cursor column.
 
+mod autocomplete_popup;
+mod command_palette_overlay;
 mod filled_header_bar;
 mod panel_overlay;
-mod command_palette_overlay;
-mod autocomplete_popup;
 pub mod wrap;
 
 #[doc(inline)]
 pub use wrap::wrapped_line_count;
 
 #[doc(inline)]
-pub use filled_header_bar::FilledHeaderBar;
-#[doc(inline)]
-pub use panel_overlay::PanelOverlay;
-#[doc(inline)]
-pub use panel_overlay::PANEL_BORDER;
+pub use autocomplete_popup::AutocompletePopup;
 #[doc(inline)]
 pub use command_palette_overlay::CommandPaletteOverlay;
 #[doc(inline)]
-pub use autocomplete_popup::AutocompletePopup;
+pub use filled_header_bar::FilledHeaderBar;
+#[doc(inline)]
+pub use panel_overlay::PANEL_BORDER;
+#[doc(inline)]
+pub use panel_overlay::PanelOverlay;

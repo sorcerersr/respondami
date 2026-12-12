@@ -71,7 +71,8 @@ pub struct PendingTurn {
 pub async fn start_turn<B: Backend>(
     app: &mut App,
     terminal: &mut Terminal<B>,
-) -> anyhow::Result<bool> where
+) -> anyhow::Result<bool>
+where
     B::Error: std::error::Error + Send + Sync + 'static,
 {
     // In-progress guard: compaction is running — keep the typed text in the
@@ -128,19 +129,14 @@ pub async fn start_turn<B: Backend>(
             // (review M-2/pass-5) and must be surfaced, not swallowed.
             if app.session.session_store.has_active_session() {
                 tracing::warn!(error = %e, "Failed to persist refine skill activation");
-                app.add_system_message("Warning: could not persist the refine skill activation to the session.");
+                app.add_system_message(
+                    "Warning: could not persist the refine skill activation to the session.",
+                );
             } else {
                 tracing::debug!(error = %e, "Skill activation deferred (no session header yet)");
             }
         }
-        return run_turn_with_input(
-            app,
-            user_input,
-            Some(input),
-            pre_turn_skills,
-            terminal,
-        )
-        .await;
+        return run_turn_with_input(app, user_input, Some(input), pre_turn_skills, terminal).await;
     }
 
     let pre_turn_skills = app.active_skills.clone();
@@ -156,7 +152,10 @@ fn is_first_prompt(app: &App) -> bool {
     if !store.has_active_session() {
         return true;
     }
-    !store.entries().iter().any(|e| matches!(e, crate::session::SessionEntry::Message { .. }))
+    !store
+        .entries()
+        .iter()
+        .any(|e| matches!(e, crate::session::SessionEntry::Message { .. }))
 }
 
 /// Parse a slash command from input. Returns (`command_id`, args) if matched.
@@ -200,7 +199,8 @@ async fn handle_skill_activation<B: Backend>(
     app: &mut App,
     input: &str,
     terminal: &mut Terminal<B>,
-) -> Option<bool> where
+) -> Option<bool>
+where
     B::Error: std::error::Error + Send + Sync + 'static,
 {
     let trimmed = input.trim();
@@ -325,7 +325,8 @@ pub async fn run_turn_with_input<B: Backend>(
     display_text: Option<String>,
     pre_turn_skills: HashSet<String>,
     terminal: &mut Terminal<B>,
-) -> anyhow::Result<bool> where
+) -> anyhow::Result<bool>
+where
     B::Error: std::error::Error + Send + Sync + 'static,
 {
     // @path references are sent literally to the model.
@@ -596,10 +597,7 @@ pub(crate) struct RestartedAgent {
 /// Owns: `start_streaming`, tracker start, `reset_request_usage`, the
 /// SSE-debug guard, `build_context_with_system` + AGENTS.md warning,
 /// `append_message`, channel setup, the state clones, and the `spawn`.
-pub(crate) fn restart_agent(
-    app: &mut App,
-    user_msg: String,
-) -> RestartedAgent {
+pub(crate) fn restart_agent(app: &mut App, user_msg: String) -> RestartedAgent {
     app.start_streaming(&user_msg);
     app.agent
         .tracker
@@ -628,11 +626,10 @@ pub(crate) fn restart_agent(
     // Save user message to session (session_store stays in app).
     if app.session.session_store.has_active_session() {
         let parent_id = app.session.session_store.last_entry_id();
-        if let Err(e) = app
-            .session
-            .session_store
-            .append_message(parent_id, crate::session::AgentMessage::user(user_msg.clone()))
-        {
+        if let Err(e) = app.session.session_store.append_message(
+            parent_id,
+            crate::session::AgentMessage::user(user_msg.clone()),
+        ) {
             tracing::error!("Failed to save user message: {e}");
         }
     }
@@ -688,7 +685,8 @@ pub async fn launch_agent_turn<B: Backend>(
     app: &mut App,
     user_msg: String,
     terminal: &mut Terminal<B>,
-) -> anyhow::Result<bool> where
+) -> anyhow::Result<bool>
+where
     B::Error: std::error::Error + Send + Sync + 'static,
 {
     // A genuine user message starts a fresh task: reset the loop-recovery

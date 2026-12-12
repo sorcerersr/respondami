@@ -11,15 +11,21 @@ pub mod entry;
 pub mod manager;
 
 #[doc(inline)]
-pub use compaction::{CompactionEngine, CompactionPlan, CompactionSettings, CompactionStrategy, LlmCompaction, VccCompaction};
+pub use compaction::{
+    CompactionEngine, CompactionPlan, CompactionSettings, CompactionStrategy, LlmCompaction,
+    VccCompaction,
+};
 #[doc(inline)]
 pub use display_adapter::SessionDisplayAdapter;
 #[doc(inline)]
-pub use entry::{AgentMessage, ContentBlock, DisplayKind, RequestTokenUsage, SessionEntry, TokenRateEntry, ToolCall, Usage, UsageSnapshot};
+pub use entry::{
+    AgentMessage, ContentBlock, DisplayKind, RequestTokenUsage, SessionEntry, TokenRateEntry,
+    ToolCall, Usage, UsageSnapshot,
+};
 #[doc(inline)]
 pub use manager::{
-    build_context_from_entries, find_loop_cut_index, find_text_loop_cut_index, SessionLoadError,
-    SessionMeta, SessionStore,
+    SessionLoadError, SessionMeta, SessionStore, build_context_from_entries, find_loop_cut_index,
+    find_text_loop_cut_index,
 };
 
 #[cfg(test)]

@@ -159,14 +159,11 @@ pub fn collapse_skill_text(text: &str) -> String {
 /// error with `Command timed out after N seconds` and no exit code.
 #[must_use]
 pub fn parse_exit_code(result: &str) -> Option<i32> {
-    result
-        .lines()
-        .rev()
-        .find_map(|line| {
-            line.trim()
-                .strip_prefix("Exit code: ")
-                .and_then(|n| n.parse::<i32>().ok())
-        })
+    result.lines().rev().find_map(|line| {
+        line.trim()
+            .strip_prefix("Exit code: ")
+            .and_then(|n| n.parse::<i32>().ok())
+    })
 }
 
 /// Normalize a single `AgentMessage`, pushing blocks into `out`.
@@ -188,7 +185,9 @@ fn normalize_message(
                 out.push(VccBlock::User { text });
             }
         }
-        AgentMessage::Assistant { content: blocks, .. } => {
+        AgentMessage::Assistant {
+            content: blocks, ..
+        } => {
             for block in blocks {
                 match block {
                     ContentBlock::Text { text } => {
@@ -277,7 +276,12 @@ pub fn normalize_entries(entries: &[SessionEntry]) -> Vec<VccBlock> {
     let mut out = Vec::new();
     let mut pending_bash: HashMap<String, usize> = HashMap::new();
     for entry in entries {
-        if let SessionEntry::Message { message, subagent_id: None, .. } = entry {
+        if let SessionEntry::Message {
+            message,
+            subagent_id: None,
+            ..
+        } = entry
+        {
             normalize_message(message, &mut out, &mut pending_bash);
         }
     }

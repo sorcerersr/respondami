@@ -5,7 +5,9 @@
 //!
 //! Rust guideline compliant 2026-12-06
 
-use super::subagent::{NestedToolCall, SubagentStatus, SubagentToolCall, TranscriptEntry, outcome_token};
+use super::subagent::{
+    NestedToolCall, SubagentStatus, SubagentToolCall, TranscriptEntry, outcome_token,
+};
 use crate::tui::theme::Theme;
 
 // ---------------------------------------------------------------------------
@@ -78,26 +80,47 @@ fn subagent_header_color() {
 /// The four `(has_error, cancelled)` combos map to terminal statuses.
 #[test]
 fn subagent_status_from_outcome() {
-    assert_eq!(SubagentStatus::from_outcome(true, true), SubagentStatus::Error);
-    assert_eq!(SubagentStatus::from_outcome(true, false), SubagentStatus::Error);
-    assert_eq!(SubagentStatus::from_outcome(false, true), SubagentStatus::Cancelled);
-    assert_eq!(SubagentStatus::from_outcome(false, false), SubagentStatus::Done);
+    assert_eq!(
+        SubagentStatus::from_outcome(true, true),
+        SubagentStatus::Error
+    );
+    assert_eq!(
+        SubagentStatus::from_outcome(true, false),
+        SubagentStatus::Error
+    );
+    assert_eq!(
+        SubagentStatus::from_outcome(false, true),
+        SubagentStatus::Cancelled
+    );
+    assert_eq!(
+        SubagentStatus::from_outcome(false, false),
+        SubagentStatus::Done
+    );
 }
 
 /// `NestedToolCall::from_args` picks the right arg per tool and starts pending.
 #[test]
 fn nested_tool_call_from_args() {
-    let bash = NestedToolCall::from_args("call-1", "bash", &serde_json::json!({"command": "ls -la"}));
+    let bash =
+        NestedToolCall::from_args("call-1", "bash", &serde_json::json!({"command": "ls -la"}));
     assert_eq!(bash.name, "bash");
     assert_eq!(bash.target, "ls -la");
     assert!(bash.pending);
     assert!(!bash.has_error);
     assert!(bash.outcome.is_none());
 
-    let read = NestedToolCall::from_args("call-1", "read", &serde_json::json!({"path": "src/main.rs"}));
+    let read = NestedToolCall::from_args(
+        "call-1",
+        "read",
+        &serde_json::json!({"path": "src/main.rs"}),
+    );
     assert_eq!(read.target, "src/main.rs");
 
-    let skill = NestedToolCall::from_args("call-1", "activate_skill", &serde_json::json!({"name": "review"}));
+    let skill = NestedToolCall::from_args(
+        "call-1",
+        "activate_skill",
+        &serde_json::json!({"name": "review"}),
+    );
     assert_eq!(skill.target, "review");
 
     let unknown = NestedToolCall::from_args("call-1", "frobnicate", &serde_json::json!({}));
@@ -116,12 +139,48 @@ fn outcome_token_table() {
         ("bash", "hi\nExit code: 0", false, false, "exit 0"),
         ("bash", "boom\nExit code: 127", false, false, "exit 127"),
         // No `Exit code:` trailer (the timeout path) → line-count fallback.
-        ("bash", "timed out after 30s\ntry again", false, false, "2 lines"),
-        ("read", "Showing lines 100-149 of 400:\ncontent", false, false, "50 lines"),
-        ("read", "Showing lines 1-1 of 9:\ncontent", false, false, "1 line"),
-        ("write", "Successfully wrote 412 bytes to a.rs", false, false, "412 bytes"),
-        ("edit", "Successfully replaced 1 block(s) in a.rs.", false, false, "1 edit"),
-        ("edit", "Successfully replaced 3 block(s) in a.rs.", false, false, "3 edits"),
+        (
+            "bash",
+            "timed out after 30s\ntry again",
+            false,
+            false,
+            "2 lines",
+        ),
+        (
+            "read",
+            "Showing lines 100-149 of 400:\ncontent",
+            false,
+            false,
+            "50 lines",
+        ),
+        (
+            "read",
+            "Showing lines 1-1 of 9:\ncontent",
+            false,
+            false,
+            "1 line",
+        ),
+        (
+            "write",
+            "Successfully wrote 412 bytes to a.rs",
+            false,
+            false,
+            "412 bytes",
+        ),
+        (
+            "edit",
+            "Successfully replaced 1 block(s) in a.rs.",
+            false,
+            false,
+            "1 edit",
+        ),
+        (
+            "edit",
+            "Successfully replaced 3 block(s) in a.rs.",
+            false,
+            false,
+            "3 edits",
+        ),
         // Unknown tool → line-count fallback.
         ("frobnicate", "one\ntwo\nthree", false, false, "3 lines"),
         // Degenerate inputs.
@@ -140,10 +199,19 @@ fn outcome_token_table() {
 /// `has_error` and `cancelled` outrank any parsed token.
 #[test]
 fn outcome_token_error_wins_over_parsed() {
-    assert_eq!(outcome_token("bash", "hi\nExit code: 0", true, false), "error");
-    assert_eq!(outcome_token("bash", "hi\nExit code: 0", false, true), "cancelled");
+    assert_eq!(
+        outcome_token("bash", "hi\nExit code: 0", true, false),
+        "error"
+    );
+    assert_eq!(
+        outcome_token("bash", "hi\nExit code: 0", false, true),
+        "cancelled"
+    );
     // Cancellation outranks an error flag.
-    assert_eq!(outcome_token("read", "Showing lines 1-9 of 9:", true, true), "cancelled");
+    assert_eq!(
+        outcome_token("read", "Showing lines 1-9 of 9:", true, true),
+        "cancelled"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -157,7 +225,9 @@ fn push_text_merges_consecutive_chunks() {
     card.push_text("Hello, ");
     card.push_text("world");
     assert_eq!(card.transcript.len(), 1);
-    assert!(matches!(&card.transcript[0], TranscriptEntry::Text { text } if text == "Hello, world"));
+    assert!(
+        matches!(&card.transcript[0], TranscriptEntry::Text { text } if text == "Hello, world")
+    );
 }
 
 /// Reasoning chunks merge the same way, and stay separate from prose.
@@ -168,7 +238,9 @@ fn push_reasoning_merges_and_separates_from_text() {
     card.push_reasoning("more");
     card.push_text("answer");
     assert_eq!(card.transcript.len(), 2);
-    assert!(matches!(&card.transcript[0], TranscriptEntry::Reasoning { text } if text == "think more"));
+    assert!(
+        matches!(&card.transcript[0], TranscriptEntry::Reasoning { text } if text == "think more")
+    );
     assert!(matches!(&card.transcript[1], TranscriptEntry::Text { text } if text == "answer"));
 }
 
@@ -247,7 +319,11 @@ fn finish_tool_without_pending_is_noop() {
     let Some(TranscriptEntry::Tool(call)) = card.transcript.first() else {
         panic!("expected a tool entry");
     };
-    assert_eq!(call.outcome.as_deref(), Some("exit 0"), "the first outcome wins");
+    assert_eq!(
+        call.outcome.as_deref(),
+        Some("exit 0"),
+        "the first outcome wins"
+    );
 }
 
 /// Outcomes are attributed by `tool_call_id`, not by position (review pass 3,
@@ -257,7 +333,11 @@ fn finish_tool_without_pending_is_noop() {
 #[test]
 fn finish_tool_matches_by_id_not_position() {
     let mut card = SubagentToolCall::new("id", "research", "task", 1000);
-    card.push_tool("call-a", "bash", &serde_json::json!({"command": "cargo build"}));
+    card.push_tool(
+        "call-a",
+        "bash",
+        &serde_json::json!({"command": "cargo build"}),
+    );
     card.push_tool("call-b", "read", &serde_json::json!({"path": "b.rs"}));
 
     // Resolve the *first* call while the second is still open — the exact
@@ -333,7 +413,10 @@ fn empty_reasoning_chunk_does_not_open_a_row() {
         .iter()
         .filter(|e| matches!(e, TranscriptEntry::Reasoning { .. }))
         .count();
-    assert_eq!(rows, 1, "the empty delta merged instead of opening a second row");
+    assert_eq!(
+        rows, 1,
+        "the empty delta merged instead of opening a second row"
+    );
 }
 
 /// The line-count fallback singularizes, matching `read_lines_token` and

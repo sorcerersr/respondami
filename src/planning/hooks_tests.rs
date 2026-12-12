@@ -10,8 +10,8 @@ use std::path::Path;
 use serde_json::json;
 use tempfile::TempDir;
 
-use crate::planning::hooks::{enforce_2action, gate_stop, inject_plan, HookOutcome};
-use crate::planning::state::{planning_root, write_attestation, ACTIVE_PLAN_FILE, PLAN_FILE};
+use crate::planning::hooks::{HookOutcome, enforce_2action, gate_stop, inject_plan};
+use crate::planning::state::{ACTIVE_PLAN_FILE, PLAN_FILE, planning_root, write_attestation};
 
 /// Create a plan with the given content and pin it as active.
 fn make_active_plan(dir: &Path, id: &str, content: &str) {
@@ -146,7 +146,10 @@ fn enforce_2action_block_message_rollup_shows_statuses() {
         message.contains("Phase 2: pending"),
         "missing Phase 2 status: {message}"
     );
-    assert!(!message.contains("unknown"), "rollup contains unknown: {message}");
+    assert!(
+        !message.contains("unknown"),
+        "rollup contains unknown: {message}"
+    );
 }
 
 // ---- enforce_2action: management-script exemption ----
@@ -221,7 +224,10 @@ fn inject_plan_precompact_markers() {
 #[test]
 fn inject_plan_no_plan_allows() {
     let dir = TempDir::new().unwrap();
-    assert!(matches!(inject_plan(dir.path(), "precompact"), HookOutcome::Allow));
+    assert!(matches!(
+        inject_plan(dir.path(), "precompact"),
+        HookOutcome::Allow
+    ));
 }
 
 // ---- inject_plan: pretool current-phase fallback (regression) ----
@@ -272,13 +278,25 @@ fn inject_plan_tamper_block() {
 #[test]
 fn hook_outcome_accessors() {
     assert_eq!(HookOutcome::Allow.exit_code(), 0);
-    assert_eq!(HookOutcome::Block { message: "m".into() }.exit_code(), 2);
     assert_eq!(
-        HookOutcome::Inject { context: "c".into() }.stdout(),
+        HookOutcome::Block {
+            message: "m".into()
+        }
+        .exit_code(),
+        2
+    );
+    assert_eq!(
+        HookOutcome::Inject {
+            context: "c".into()
+        }
+        .stdout(),
         "c"
     );
     assert_eq!(
-        HookOutcome::Block { message: "m".into() }.stderr(),
+        HookOutcome::Block {
+            message: "m".into()
+        }
+        .stderr(),
         "m"
     );
 }

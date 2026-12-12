@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 
 use super::entry::{
-    AgentMessage, ContentBlock, DisplayKind, SessionEntry, TokenRateEntry, UsageSnapshot,
-    SESSION_FORMAT_VERSION,
+    AgentMessage, ContentBlock, DisplayKind, SESSION_FORMAT_VERSION, SessionEntry, TokenRateEntry,
+    UsageSnapshot,
 };
-use crate::agent::token_estimation::{estimate_tokens_from_messages, TokenEstimator};
+use crate::agent::token_estimation::{TokenEstimator, estimate_tokens_from_messages};
 
 /// The minimum session file format version this build can load.
 ///
@@ -101,19 +101,36 @@ pub struct SessionStore {
 /// returned. If there is no user message at all, the cut is entry 1 (just
 /// after the session header) so the header is always preserved.
 #[must_use]
-pub fn find_loop_cut_index(entries: &[SessionEntry], tool_name: &str, canonical_args: &str) -> usize {
+pub fn find_loop_cut_index(
+    entries: &[SessionEntry],
+    tool_name: &str,
+    canonical_args: &str,
+) -> usize {
     // Floor: the last user message, if any. Subagent-tagged messages are
     // display-only and must never anchor a main-thread cut (review M-2).
     let floor = entries
         .iter()
-        .rposition(|e| matches!(e, SessionEntry::Message { message: AgentMessage::User { .. }, subagent_id: None, .. }))
+        .rposition(|e| {
+            matches!(
+                e,
+                SessionEntry::Message {
+                    message: AgentMessage::User { .. },
+                    subagent_id: None,
+                    ..
+                }
+            )
+        })
         .unwrap_or(1);
 
     // Scan forward from the floor for the first assistant message carrying the
     // repeated call. The entry at the cut is an assistant message by
     // construction, so the assistant→tool alternation stays intact.
     for (i, entry) in entries.iter().enumerate().skip(floor) {
-        if let SessionEntry::Message { message: AgentMessage::Assistant { content, .. }, subagent_id: None, .. } = entry
+        if let SessionEntry::Message {
+            message: AgentMessage::Assistant { content, .. },
+            subagent_id: None,
+            ..
+        } = entry
             && content.iter().any(|block| {
                 matches!(
                     block,
@@ -187,14 +204,27 @@ pub fn find_text_loop_cut_index(
     }
     entries
         .iter()
-        .rposition(|e| matches!(e, SessionEntry::Message { message: AgentMessage::User { .. }, subagent_id: None, .. }))
+        .rposition(|e| {
+            matches!(
+                e,
+                SessionEntry::Message {
+                    message: AgentMessage::User { .. },
+                    subagent_id: None,
+                    ..
+                }
+            )
+        })
         .unwrap_or(1)
 }
 
 /// Scan `[from, ..)` for the first assistant message matching the repeated
 /// text; return the cut index (the preceding user message, or the assistant
 /// message itself). `None` when no match exists in the range.
-fn find_text_cut_from(entries: &[SessionEntry], normalized_text: &str, from: usize) -> Option<usize> {
+fn find_text_cut_from(
+    entries: &[SessionEntry],
+    normalized_text: &str,
+    from: usize,
+) -> Option<usize> {
     for (i, entry) in entries.iter().enumerate().skip(from) {
         if let SessionEntry::Message {
             message: AgentMessage::Assistant { content, .. },
@@ -212,7 +242,11 @@ fn find_text_cut_from(entries: &[SessionEntry], normalized_text: &str, from: usi
                     .rposition(|e| {
                         matches!(
                             e,
-                            SessionEntry::Message { message: AgentMessage::User { .. }, subagent_id: None, .. }
+                            SessionEntry::Message {
+                                message: AgentMessage::User { .. },
+                                subagent_id: None,
+                                ..
+                            }
                         )
                     })
                     .unwrap_or(i),
@@ -263,7 +297,11 @@ pub fn build_context_from_entries(entries: &[SessionEntry]) -> Vec<AgentMessage>
         }
         match entry {
             SessionEntry::Session { .. } => continue,
-            SessionEntry::Message { message, subagent_id, .. } => {
+            SessionEntry::Message {
+                message,
+                subagent_id,
+                ..
+            } => {
                 // Subagent transcripts are display-only: they are never part
                 // of the main LLM context (the subagent's result already lives
                 // in the main conversation as the `agent` tool result).
@@ -300,7 +338,10 @@ pub fn build_context_from_entries(entries: &[SessionEntry]) -> Vec<AgentMessage>
                 };
             }
             // Subagent compaction: display-only, never part of the main context.
-            SessionEntry::Compaction { subagent_id: Some(..), .. } => {}
+            SessionEntry::Compaction {
+                subagent_id: Some(..),
+                ..
+            } => {}
             SessionEntry::ModelChange { .. } => {
                 // Model changes are tracked but don't add messages
             }
@@ -358,7 +399,12 @@ impl SessionStore {
     /// # Errors
     ///
     /// - File I/O errors when writing the session header to disk.
-    pub fn create_session(&mut self, model: String, context_window: u32, cwd: String) -> anyhow::Result<String> {
+    pub fn create_session(
+        &mut self,
+        model: String,
+        context_window: u32,
+        cwd: String,
+    ) -> anyhow::Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
         let filename = format!("{id}.jsonl");
         let path = self.sessions_dir.join(&filename);
@@ -404,7 +450,10 @@ impl SessionStore {
     /// `create_session`/resume, both of which set the path), the skill is
     /// recorded in memory only and `Ok(())` is returned (review L-1/pass-7).
     pub fn add_activated_skill(&mut self, skill_name: &str) -> anyhow::Result<()> {
-        let Some(SessionEntry::Session { activated_skills, .. }) = self.entries.first_mut() else {
+        let Some(SessionEntry::Session {
+            activated_skills, ..
+        }) = self.entries.first_mut()
+        else {
             return Err(anyhow::anyhow!(
                 "No session header — skill '{skill_name}' not persisted"
             ));
@@ -424,7 +473,10 @@ impl SessionStore {
     /// Get the list of activated skills from the current session.
     #[must_use]
     pub fn get_activated_skills(&self) -> Vec<String> {
-        if let Some(SessionEntry::Session { activated_skills, .. }) = self.entries.first() {
+        if let Some(SessionEntry::Session {
+            activated_skills, ..
+        }) = self.entries.first()
+        {
             activated_skills.clone()
         } else {
             Vec::new()
@@ -433,7 +485,10 @@ impl SessionStore {
 
     /// Set the activated skills list (used during session resume).
     pub fn set_activated_skills(&mut self, skills: Vec<String>) {
-        if let Some(SessionEntry::Session { activated_skills, .. }) = self.entries.first_mut() {
+        if let Some(SessionEntry::Session {
+            activated_skills, ..
+        }) = self.entries.first_mut()
+        {
             *activated_skills = skills;
         }
     }
@@ -467,7 +522,12 @@ impl SessionStore {
                     self.entries.push(entry);
                 }
                 Err(e) => {
-                    tracing::warn!("Skipping corrupted line {} in {}: {}", i + 1, path.display(), e);
+                    tracing::warn!(
+                        "Skipping corrupted line {} in {}: {}",
+                        i + 1,
+                        path.display(),
+                        e
+                    );
                 }
             }
         }
@@ -516,7 +576,11 @@ impl SessionStore {
     /// # Errors
     ///
     /// - File I/O errors when appending to the session file on disk.
-    pub fn append_message(&mut self, parent_id: Option<String>, message: AgentMessage) -> anyhow::Result<String> {
+    pub fn append_message(
+        &mut self,
+        parent_id: Option<String>,
+        message: AgentMessage,
+    ) -> anyhow::Result<String> {
         let entry = SessionEntry::new_message(parent_id, message);
         let id = entry.id();
         self.entries.push(entry.clone());
@@ -545,7 +609,11 @@ impl SessionStore {
     /// # Errors
     ///
     /// - File I/O errors when appending to the session file on disk.
-    pub fn append_display(&mut self, parent_id: Option<String>, kind: DisplayKind) -> anyhow::Result<String> {
+    pub fn append_display(
+        &mut self,
+        parent_id: Option<String>,
+        kind: DisplayKind,
+    ) -> anyhow::Result<String> {
         let entry = SessionEntry::new_display(parent_id, kind);
         let id = entry.id();
         self.entries.push(entry.clone());
@@ -676,7 +744,10 @@ impl SessionStore {
         self.cached_system_tokens = self
             .cached_estimator
             .estimate_tokens("system")
-            .saturating_add(self.cached_estimator.estimate_tokens(&self.cached_system_prompt));
+            .saturating_add(
+                self.cached_estimator
+                    .estimate_tokens(&self.cached_system_prompt),
+            );
     }
 
     /// System prompt tokens, building and caching the prompt on first use.
@@ -817,10 +888,7 @@ impl SessionStore {
         let mut input: u32 = 0;
         let mut output: u32 = 0;
         for entry in &self.entries {
-            if let SessionEntry::Message {
-                message,
-                ..
-            } = entry
+            if let SessionEntry::Message { message, .. } = entry
                 && let AgentMessage::Assistant { usage, .. } = message
                 && let Some(u) = usage.as_ref()
             {
@@ -874,9 +942,23 @@ impl SessionStore {
                 None => continue,
             };
             let header: SessionEntry = match serde_json::from_str(header_line) {
-                Ok(SessionEntry::Session { version, id, timestamp, cwd, model, context_window, activated_skills }) => {
-                    SessionEntry::Session { version, id, timestamp, cwd, model, context_window, activated_skills }
-                }
+                Ok(SessionEntry::Session {
+                    version,
+                    id,
+                    timestamp,
+                    cwd,
+                    model,
+                    context_window,
+                    activated_skills,
+                }) => SessionEntry::Session {
+                    version,
+                    id,
+                    timestamp,
+                    cwd,
+                    model,
+                    context_window,
+                    activated_skills,
+                },
                 _ => continue,
             };
 
@@ -931,10 +1013,7 @@ impl SessionStore {
     /// Append a serialized entry to the session file with fsync.
     fn append_entry_to_disk(&self, entry: &SessionEntry, path: &Path) -> io::Result<()> {
         let json = serde_json::to_string(entry)?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?;
+        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
         file.write_all(json.as_bytes())?;
         file.write_all(b"\n")?;
         file.sync_all()?;
@@ -1091,7 +1170,12 @@ impl SessionStore {
         // guard already filters them (review L-3).
         for entry in self.entries.iter().skip(cut_index) {
             let mut entry = entry.clone();
-            if let SessionEntry::Message { message: AgentMessage::Assistant { usage, .. }, subagent_id: None, .. } = &mut entry {
+            if let SessionEntry::Message {
+                message: AgentMessage::Assistant { usage, .. },
+                subagent_id: None,
+                ..
+            } = &mut entry
+            {
                 *usage = None;
             }
             new_entries.push(entry);
@@ -1111,10 +1195,8 @@ impl SessionStore {
         // number as the live one (`tokens_before - tokens_after`), not the
         // raw pre-compaction count. Match the entry by id — older compaction
         // entries may sit in the kept tail.
-        if let Some(SessionEntry::Compaction { tokens_saved, .. }) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.id() == compaction_id)
+        if let Some(SessionEntry::Compaction { tokens_saved, .. }) =
+            self.entries.iter_mut().find(|e| e.id() == compaction_id)
         {
             *tokens_saved = tokens_before.saturating_sub(tokens_after);
         }
@@ -1164,7 +1246,10 @@ impl SessionStore {
         // caller passing 0 is caught in tests and safe in production. The
         // upper bound guards against a stale/larger-than-entries index
         // (review L-4/pass-6) — slicing beyond the list would panic.
-        debug_assert!(cut_index >= 1, "loop cut must never drop the session header");
+        debug_assert!(
+            cut_index >= 1,
+            "loop cut must never drop the session header"
+        );
         let cut_index = cut_index.clamp(1, self.entries.len().max(1));
         let messages_before = self
             .entries
@@ -1177,12 +1262,16 @@ impl SessionStore {
         // prompt_tokens from skewing `estimate_context_tokens` after the cut
         // (mirrors `apply_compaction`; review L-18). Subagent-tagged messages
         // are excluded — their usage is real cost the guard already filters.
-        let mut new_entries: Vec<SessionEntry> = self
-            .entries[..cut_index]
+        let mut new_entries: Vec<SessionEntry> = self.entries[..cut_index]
             .iter()
             .cloned()
             .map(|mut entry| {
-                if let SessionEntry::Message { message: AgentMessage::Assistant { usage, .. }, subagent_id: None, .. } = &mut entry {
+                if let SessionEntry::Message {
+                    message: AgentMessage::Assistant { usage, .. },
+                    subagent_id: None,
+                    ..
+                } = &mut entry
+                {
                     *usage = None;
                 }
                 entry
@@ -1230,7 +1319,12 @@ impl SessionStore {
             let SessionEntry::Message { message, .. } = entry else {
                 continue;
             };
-            let AgentMessage::Tool { tool_call_id, images, .. } = message else {
+            let AgentMessage::Tool {
+                tool_call_id,
+                images,
+                ..
+            } = message
+            else {
                 continue;
             };
             if !images.is_empty() && tool_call_ids.iter().any(|id| id == tool_call_id) {
@@ -1248,7 +1342,6 @@ impl SessionStore {
             Ok(())
         }
     }
-
 
     /// Apply a subagent-transcript compaction: insert a tagged compaction
     /// entry at the cut point, keeping the subagent's complete history.
@@ -1292,7 +1385,10 @@ impl SessionStore {
 
         // Parent = the entry immediately before the subagent block (the main
         // entry preceding the transcript), keeping the id chain valid.
-        let parent_id = self.entries.get(start.saturating_sub(1)).map(SessionEntry::id);
+        let parent_id = self
+            .entries
+            .get(start.saturating_sub(1))
+            .map(SessionEntry::id);
         let compaction_entry = SessionEntry::new_subagent_compaction(
             subagent_id.to_string(),
             parent_id,
@@ -1324,9 +1420,11 @@ impl SessionStore {
                 }
             })
             .collect();
-        let tokens_after = estimate_tokens_from_messages(&tail_messages, &TokenEstimator::default());
+        let tokens_after =
+            estimate_tokens_from_messages(&tail_messages, &TokenEstimator::default());
 
-        let mut new_entries = Vec::with_capacity(start + kept.len() + (self.entries.len().saturating_sub(end)));
+        let mut new_entries =
+            Vec::with_capacity(start + kept.len() + (self.entries.len().saturating_sub(end)));
         new_entries.extend_from_slice(&self.entries[..start]);
         new_entries.extend(kept);
         new_entries.extend_from_slice(&self.entries[end..]);

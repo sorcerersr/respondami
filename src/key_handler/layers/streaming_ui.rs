@@ -36,8 +36,7 @@ pub fn handle_ui_shortcuts(app: &mut App, key: &KeyEvent) -> anyhow::Result<bool
     }
 
     // Ctrl+O or Ctrl+/: toggle reasoning visibility
-    let is_reasoning_toggle = (key.code == KeyCode::Char('o')
-        || key.code == KeyCode::Char('/'))
+    let is_reasoning_toggle = (key.code == KeyCode::Char('o') || key.code == KeyCode::Char('/'))
         && key.modifiers.contains(KeyModifiers::CONTROL);
     if is_reasoning_toggle {
         app.config.thinking_display = app.config.thinking_display.toggle();
@@ -51,8 +50,8 @@ pub fn handle_ui_shortcuts(app: &mut App, key: &KeyEvent) -> anyhow::Result<bool
     }
 
     // Ctrl+T: toggle all tool call output expand/collapse
-    let is_expand_toggle = key.code == KeyCode::Char('t')
-        && key.modifiers.contains(KeyModifiers::CONTROL);
+    let is_expand_toggle =
+        key.code == KeyCode::Char('t') && key.modifiers.contains(KeyModifiers::CONTROL);
     if is_expand_toggle {
         app.toggle_all_tool_output();
         if let Err(e) = app.save_config() {
@@ -63,8 +62,8 @@ pub fn handle_ui_shortcuts(app: &mut App, key: &KeyEvent) -> anyhow::Result<bool
 
     // Ctrl+M: toggle work mode (sdd ⇄ normal). A policy for future turns only;
     // it never touches the currently-active skill. `toggle_mode` persists.
-    let is_mode_toggle = key.code == KeyCode::Char('m')
-        && key.modifiers.contains(KeyModifiers::CONTROL);
+    let is_mode_toggle =
+        key.code == KeyCode::Char('m') && key.modifiers.contains(KeyModifiers::CONTROL);
     if is_mode_toggle {
         app.toggle_mode();
         return Ok(true);

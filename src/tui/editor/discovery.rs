@@ -23,11 +23,7 @@ impl FileMatch {
     /// Emoji icon for the entry type.
     #[must_use]
     pub fn icon(&self) -> &'static str {
-        if self.is_directory {
-            "📁"
-        } else {
-            "📄"
-        }
+        if self.is_directory { "📁" } else { "📄" }
     }
 
     /// Display string: icon + space + path.
@@ -77,7 +73,9 @@ impl FileMatch {
     /// A path is hidden if any of its components starts with `.`.
     #[must_use]
     pub fn is_hidden(&self) -> bool {
-        self.path.split('/').any(|component| component.starts_with('.'))
+        self.path
+            .split('/')
+            .any(|component| component.starts_with('.'))
     }
 }
 
@@ -95,7 +93,13 @@ impl FileDiscovery {
     /// is bypassed for paths matching `always_visible` patterns.
     #[must_use]
     pub fn discover_entries(cwd: &Path, always_visible: &[String]) -> Vec<FileMatch> {
-        let excluded_dirs = [".git", "node_modules", "target", ".respondami", "__pycache__"];
+        let excluded_dirs = [
+            ".git",
+            "node_modules",
+            "target",
+            ".respondami",
+            "__pycache__",
+        ];
         let mut entries = Vec::new();
 
         // Build gitignore filter and the always-visible override
@@ -119,12 +123,14 @@ impl FileDiscovery {
             };
 
             // Skip gitignored paths unless force-included by the always-visible list
-            let is_ignored = gitignore
-                .as_ref()
-                .is_some_and(|gi| gi.matched_path_or_any_parents(rel, entry.file_type().is_dir()).is_ignore());
-            let force_included = force_include
-                .as_ref()
-                .is_some_and(|fi| fi.matched_path_or_any_parents(rel, entry.file_type().is_dir()).is_ignore());
+            let is_ignored = gitignore.as_ref().is_some_and(|gi| {
+                gi.matched_path_or_any_parents(rel, entry.file_type().is_dir())
+                    .is_ignore()
+            });
+            let force_included = force_include.as_ref().is_some_and(|fi| {
+                fi.matched_path_or_any_parents(rel, entry.file_type().is_dir())
+                    .is_ignore()
+            });
             if is_ignored && !force_included {
                 continue;
             }
@@ -168,7 +174,10 @@ impl FileDiscovery {
     }
 
     /// Build the always-visible (force-include) pattern matcher.
-    fn build_force_include(cwd: &Path, patterns: &[String]) -> Option<ignore::gitignore::Gitignore> {
+    fn build_force_include(
+        cwd: &Path,
+        patterns: &[String],
+    ) -> Option<ignore::gitignore::Gitignore> {
         let mut builder = ignore::gitignore::GitignoreBuilder::new(cwd);
         for line in patterns {
             builder.add_line(None, line).ok();
@@ -184,7 +193,12 @@ impl FileDiscovery {
     ///
     /// When `show_hidden` is `false`, entries with any path component
     /// starting with `.` are filtered out.
-    pub fn fuzzy_match(entries: &[FileMatch], query: &str, max_results: usize, show_hidden: bool) -> Vec<FileMatch> {
+    pub fn fuzzy_match(
+        entries: &[FileMatch],
+        query: &str,
+        max_results: usize,
+        show_hidden: bool,
+    ) -> Vec<FileMatch> {
         let filtered = if show_hidden {
             entries.to_vec()
         } else {
@@ -192,7 +206,11 @@ impl FileDiscovery {
         };
 
         if query.is_empty() {
-            let mut results = filtered.iter().take(max_results).cloned().collect::<Vec<FileMatch>>();
+            let mut results = filtered
+                .iter()
+                .take(max_results)
+                .cloned()
+                .collect::<Vec<FileMatch>>();
             results.sort_by(|a, b| a.path.cmp(&b.path));
             return results;
         }
@@ -205,7 +223,11 @@ impl FileDiscovery {
         }
         scored.sort_by_key(|a| std::cmp::Reverse(a.0));
         let num_scored = scored.len();
-        let results: Vec<FileMatch> = scored.into_iter().take(max_results).map(|(_, e)| e).collect();
+        let results: Vec<FileMatch> = scored
+            .into_iter()
+            .take(max_results)
+            .map(|(_, e)| e)
+            .collect();
         tracing::debug!(
             query = ?query,
             entries = entries.len(),

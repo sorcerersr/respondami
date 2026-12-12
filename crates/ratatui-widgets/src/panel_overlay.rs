@@ -152,10 +152,13 @@ impl<'a> PanelOverlay<'a> {
                     self.content_style
                 };
                 Line::from(
-                    line.spans.iter().map(|span| {
-                        // Preserve span's fg, inject bg from content/selected style
-                        Span::styled(span.content.clone(), base_style.patch(span.style))
-                    }).collect::<Vec<_>>(),
+                    line.spans
+                        .iter()
+                        .map(|span| {
+                            // Preserve span's fg, inject bg from content/selected style
+                            Span::styled(span.content.clone(), base_style.patch(span.style))
+                        })
+                        .collect::<Vec<_>>(),
                 )
             })
             .collect();
@@ -215,23 +218,21 @@ mod tests {
 
     #[test]
     fn height_with_content() {
-        let overlay = PanelOverlay::new(" Test ")
-            .content(vec![Line::from("line 1"), Line::from("line 2")]);
+        let overlay =
+            PanelOverlay::new(" Test ").content(vec![Line::from("line 1"), Line::from("line 2")]);
         assert_eq!(overlay.height(80), 4); // 2 content + 2 borders
     }
 
     #[test]
     fn height_counts_wrapped_content() {
         // M-39 regression: a 20-cell line wraps to 2 rows at inner width 10.
-        let overlay = PanelOverlay::new(" Test ")
-            .content(vec![Line::from("aaaaaaaaaaaaaaaaaaaa")]);
+        let overlay = PanelOverlay::new(" Test ").content(vec![Line::from("aaaaaaaaaaaaaaaaaaaa")]);
         assert_eq!(overlay.height(12), 4); // 2 wrapped rows + 2 borders
     }
 
     #[test]
     fn render_basic() {
-        let overlay = PanelOverlay::new(" Title ")
-            .content(vec![Line::from("Content")]);
+        let overlay = PanelOverlay::new(" Title ").content(vec![Line::from("Content")]);
         let mut buf = Buffer::empty(Rect::new(0, 0, 10, 3));
         overlay.render_into(Rect::new(0, 0, 10, 3), &mut buf);
         // Title should be present in first row

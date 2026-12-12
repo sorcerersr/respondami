@@ -150,7 +150,7 @@ fn register_skill_hooks_idempotent_double_register() {
                 event: HookEvent::PreToolUse,
                 command: "sh /skills/planning/scripts/a.sh".to_string(),
                 matcher: None,
-kind: HookKind::Command,
+                kind: HookKind::Command,
                 native_fn: None,
                 native_args: Vec::new(),
             },
@@ -158,7 +158,7 @@ kind: HookKind::Command,
                 event: HookEvent::Stop,
                 command: "sh /skills/planning/scripts/b.sh".to_string(),
                 matcher: None,
-kind: HookKind::Command,
+                kind: HookKind::Command,
                 native_fn: None,
                 native_args: Vec::new(),
             },
@@ -223,14 +223,18 @@ fn register_skill_hooks_re_register_does_not_touch_other_skills() {
     register_skill_hooks(&mut registry, &b);
     register_skill_hooks(&mut registry, &a);
     assert_eq!(registry.total_count(), 2);
-    assert!(registry
-        .hooks(HookEvent::Stop)
-        .iter()
-        .any(|h| h.name == "a:echo a"));
-    assert!(registry
-        .hooks(HookEvent::Stop)
-        .iter()
-        .any(|h| h.name == "b:echo b"));
+    assert!(
+        registry
+            .hooks(HookEvent::Stop)
+            .iter()
+            .any(|h| h.name == "a:echo a")
+    );
+    assert!(
+        registry
+            .hooks(HookEvent::Stop)
+            .iter()
+            .any(|h| h.name == "b:echo b")
+    );
 }
 
 // ---------------------------------------------------------------------------

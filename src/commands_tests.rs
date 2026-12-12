@@ -6,7 +6,10 @@ fn palette_command_new_shows_welcome_screen() {
     // The "new" command clears chat_messages, which triggers the welcome screen
     // (no system message is added, so messages.is_empty() renders welcome)
     let messages_empty = true;
-    assert!(messages_empty, "new must leave messages empty for welcome screen");
+    assert!(
+        messages_empty,
+        "new must leave messages empty for welcome screen"
+    );
 }
 
 #[test]
@@ -40,7 +43,9 @@ fn palette_command_model_shows_model_info() {
 #[test]
 fn palette_command_clear_clears_chat() {
     // "clear" calls app.clear_chat()
-    let commands = ["new", "resume", "quit", "compact", "help", "model", "clear", "init"];
+    let commands = [
+        "new", "resume", "quit", "compact", "help", "model", "clear", "init",
+    ];
     assert!(commands.contains(&"clear"));
 }
 
@@ -105,7 +110,8 @@ async fn palette_quit_command_returns_quit_signal() {
     let mut app = crate::tui::App::new(
         crate::config::Config::default(),
         std::path::PathBuf::from("."),
-    ).await;
+    )
+    .await;
     let mut terminal = ratatui::Terminal::with_options(
         ratatui::backend::TestBackend::new(80, 24),
         ratatui::TerminalOptions {
@@ -133,10 +139,16 @@ async fn compact_without_session_returns_early_without_state_change() {
     let mut app = crate::tui::App::new(
         crate::config::Config::default(),
         std::path::PathBuf::from("."),
-    ).await;
+    )
+    .await;
     let before = app.modal.state.clone();
-    crate::commands::execute_compact(&mut app, None).await.unwrap();
-    assert_eq!(app.modal.state, before, "no phantom Compacting state on early return");
+    crate::commands::execute_compact(&mut app, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        app.modal.state, before,
+        "no phantom Compacting state on early return"
+    );
     assert!(
         !app.chat.chat_messages.iter().any(|m| matches!(
             m,

@@ -9,8 +9,8 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Paragraph, Widget, Wrap};
 
-use ratatui_md::HeightAware;
 use crate::tui::theme::Theme;
+use ratatui_md::HeightAware;
 
 /// A user input message.
 #[derive(Debug, Clone)]
@@ -46,9 +46,10 @@ impl UserMessage {
         lines.push(Line::default());
         // Content in accent blue, no indent
         for line in self.content.lines() {
-            lines.push(Line::from(vec![
-                Span::styled(line.to_string(), theme.accent_bold_style()),
-            ]));
+            lines.push(Line::from(vec![Span::styled(
+                line.to_string(),
+                theme.accent_bold_style(),
+            )]));
         }
         // 1 blank line for bottom spacing
         lines.push(Line::default());

@@ -15,9 +15,9 @@ use std::fmt;
 
 use crate::agent::build_provider;
 use crate::session::{CompactionEngine, CompactionPlan, SessionEntry};
-use crate::tui::{AbortReason, AgentEvent, App, AppState, CompactionReason, Theme};
 use crate::tui::messages::tool_call::{SubagentStatus, SubagentToolCall};
 use crate::tui::messages::{ChatMessage, ToolCallMessage, ToolCallVariant};
+use crate::tui::{AbortReason, AgentEvent, App, AppState, CompactionReason, Theme};
 
 /// Pending auto-compaction task and associated metadata.
 ///
@@ -59,7 +59,8 @@ pub async fn process_agent_events<B: Backend>(
     mut cancel_tx: tokio::sync::watch::Sender<bool>,
     mut rx: tokio::sync::mpsc::Receiver<AgentEvent>,
     terminal: &mut Terminal<B>,
-) -> bool where
+) -> bool
+where
     B::Error: std::error::Error + Send + Sync + 'static,
 {
     let mut done = false;
@@ -142,9 +143,7 @@ pub async fn process_agent_events<B: Backend>(
                 // Transition from ToolExec/Subagent back to Streaming when the
                 // next response phase begins (after tool calls, the model
                 // streams again before deciding whether to call more tools).
-                if app.modal.state == AppState::ToolExec
-                    || app.modal.state == AppState::Subagent
-                {
+                if app.modal.state == AppState::ToolExec || app.modal.state == AppState::Subagent {
                     app.modal.state = AppState::Streaming;
                 }
                 app.agent.tracker.record(token.len());
@@ -154,9 +153,7 @@ pub async fn process_agent_events<B: Backend>(
             Ok(Some(AgentEvent::ThinkingStart)) => {
                 // Transition from ToolExec/Subagent back to Streaming — thinking
                 // is part of the streaming response phase.
-                if app.modal.state == AppState::ToolExec
-                    || app.modal.state == AppState::Subagent
-                {
+                if app.modal.state == AppState::ToolExec || app.modal.state == AppState::Subagent {
                     app.modal.state = AppState::Streaming;
                 }
                 app.add_thinking_message();
@@ -197,14 +194,16 @@ pub async fn process_agent_events<B: Backend>(
                         .unwrap_or("")
                         .to_string();
                     let card_index = app.chat.chat_messages.len();
-                    app.chat.chat_messages.push(ChatMessage::ToolCall(ToolCallMessage {
-                        variant: ToolCallVariant::Subagent(SubagentToolCall::new(
-                            &tool_call_id,
-                            &name,
-                            &task,
-                            app.config.context_window,
-                        )),
-                    }));
+                    app.chat
+                        .chat_messages
+                        .push(ChatMessage::ToolCall(ToolCallMessage {
+                            variant: ToolCallVariant::Subagent(SubagentToolCall::new(
+                                &tool_call_id,
+                                &name,
+                                &task,
+                                app.config.context_window,
+                            )),
+                        }));
                     app.maybe_auto_scroll();
                     // Register the active subagent with the child's cancel
                     // channel (carried on the event). Esc routes to the child;
@@ -249,7 +248,12 @@ pub async fn process_agent_events<B: Backend>(
                             ChatMessage::ToolCall(ToolCallMessage { variant: ToolCallVariant::Subagent(card) }) if card.id == tool_call_id
                         )
                     });
-                if app.subagent.active.as_ref().is_some_and(|a| a.id == tool_call_id) {
+                if app
+                    .subagent
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.id == tool_call_id)
+                {
                     // Still active (the `Subagent{Done}` hasn't arrived yet —
                     // rare ordering); finalize fully here.
                     if let Some(card) = app.subagent_card_mut() {
@@ -611,7 +615,8 @@ pub async fn process_agent_events<B: Backend>(
                         tracing::info!("Subagent {id} finished");
                         let card_index = app.subagent.active.as_ref().map(|a| a.card_index);
                         if let Some(idx) = card_index
-                            && let Some(ChatMessage::ToolCall(msg)) = app.chat.chat_messages.get_mut(idx)
+                            && let Some(ChatMessage::ToolCall(msg)) =
+                                app.chat.chat_messages.get_mut(idx)
                             && let ToolCallVariant::Subagent(card) = &mut msg.variant
                         {
                             card.status = SubagentStatus::Done;
@@ -638,7 +643,8 @@ pub async fn process_agent_events<B: Backend>(
                         let cancelled = matches!(&reason, AbortReason::UserCancelled);
                         let card_index = app.subagent.active.as_ref().map(|a| a.card_index);
                         if let Some(idx) = card_index
-                            && let Some(ChatMessage::ToolCall(msg)) = app.chat.chat_messages.get_mut(idx)
+                            && let Some(ChatMessage::ToolCall(msg)) =
+                                app.chat.chat_messages.get_mut(idx)
                             && let ToolCallVariant::Subagent(card) = &mut msg.variant
                         {
                             card.status = SubagentStatus::from_outcome(!cancelled, cancelled);
@@ -655,10 +661,7 @@ pub async fn process_agent_events<B: Backend>(
                         // Child self-recovered: render a visible note mirroring
                         // the parent's loop-recovery system message.
                         let n = {
-                            let entry = app
-                                .subagent_loop_recoveries
-                                .entry(id.clone())
-                                .or_insert(0);
+                            let entry = app.subagent_loop_recoveries.entry(id.clone()).or_insert(0);
                             *entry += 1;
                             *entry
                         };
@@ -794,7 +797,9 @@ pub async fn process_agent_events<B: Backend>(
                 if let Some(snap) = app.agent.tracker.finalize_turn() {
                     app.session.session_store.save_token_rate(snap);
                 }
-                app.session.session_store.append_usage_snapshot(usage_snapshot(&app.session));
+                app.session
+                    .session_store
+                    .append_usage_snapshot(usage_snapshot(&app.session));
 
                 // Text-echo loop check before the Stop hook: a text-only turn
                 // that repeats the same final response is a degenerate loop
@@ -919,7 +924,9 @@ pub async fn process_agent_events<B: Backend>(
                 if let Some(snap) = app.agent.tracker.finalize_turn() {
                     app.session.session_store.save_token_rate(snap);
                 }
-                app.session.session_store.append_usage_snapshot(usage_snapshot(&app.session));
+                app.session
+                    .session_store
+                    .append_usage_snapshot(usage_snapshot(&app.session));
                 app.add_system_message("Cancelled.");
                 // Consume the tool-activity flag: a cancelled tool-bearing
                 // turn must not leak the flag into the next turn's Done(Ok)
@@ -934,7 +941,9 @@ pub async fn process_agent_events<B: Backend>(
                 if let Some(snap) = app.agent.tracker.finalize_turn() {
                     app.session.session_store.save_token_rate(snap);
                 }
-                app.session.session_store.append_usage_snapshot(usage_snapshot(&app.session));
+                app.session
+                    .session_store
+                    .append_usage_snapshot(usage_snapshot(&app.session));
                 app.add_system_message("Cancelled.");
                 app.agent.tool_activity_this_turn = false;
                 app.maybe_auto_scroll();
@@ -949,7 +958,9 @@ pub async fn process_agent_events<B: Backend>(
                 if let Some(snap) = app.agent.tracker.finalize_turn() {
                     app.session.session_store.save_token_rate(snap);
                 }
-                app.session.session_store.append_usage_snapshot(usage_snapshot(&app.session));
+                app.session
+                    .session_store
+                    .append_usage_snapshot(usage_snapshot(&app.session));
                 app.add_system_message(&format!("Agent error: {e}"));
                 // Consume the tool-activity flag: an errored tool-bearing
                 // turn must not leak the flag into the next turn's Done(Ok)
@@ -1181,7 +1192,9 @@ pub async fn process_agent_events<B: Backend>(
 ///
 /// Captures the exact state the status bar shows, so resume restores it
 /// without a recompute.
-pub(crate) fn usage_snapshot(session: &crate::tui::session_state::SessionState) -> crate::session::UsageSnapshot {
+pub(crate) fn usage_snapshot(
+    session: &crate::tui::session_state::SessionState,
+) -> crate::session::UsageSnapshot {
     crate::session::UsageSnapshot {
         cumulative_input: session.cumulative_usage.input_tokens,
         cumulative_output: session.cumulative_usage.output_tokens,
@@ -1253,10 +1266,10 @@ pub(crate) fn handle_subagent_compaction_applied(
     cut_index: usize,
     tokens_before: u32,
 ) {
-    if let Err(e) = app
-        .session
-        .session_store
-        .apply_subagent_compaction(id, summary, cut_index, tokens_before)
+    if let Err(e) =
+        app.session
+            .session_store
+            .apply_subagent_compaction(id, summary, cut_index, tokens_before)
     {
         tracing::error!("Subagent {id} compaction failed to apply: {e}");
         app.add_system_message(&format!("Subagent compaction failed: {e}"));
@@ -1320,26 +1333,23 @@ pub(crate) fn decide_loop_recovery(
     // instruction are preserved.
     let entries = app.session.session_store.entries().to_vec();
     let cut_index = match report.kind {
-        crate::agent::LoopKind::ToolCall => crate::session::find_loop_cut_index(
-            &entries,
-            &report.tool_name,
-            &report.canonical_args,
-        ),
-        crate::agent::LoopKind::TextEcho => {
-            crate::session::find_text_loop_cut_index(
-                &entries,
-                &report.canonical_args,
-                report.window_start,
-            )
+        crate::agent::LoopKind::ToolCall => {
+            crate::session::find_loop_cut_index(&entries, &report.tool_name, &report.canonical_args)
         }
+        crate::agent::LoopKind::TextEcho => crate::session::find_text_loop_cut_index(
+            &entries,
+            &report.canonical_args,
+            report.window_start,
+        ),
     };
     let mut removed = 0u32;
     if app.session.session_store.has_active_session() {
-        match app
-            .session
-            .session_store
-            .apply_loop_cut(cut_index, &report.tool_name, &report.args_preview, report.count)
-        {
+        match app.session.session_store.apply_loop_cut(
+            cut_index,
+            &report.tool_name,
+            &report.args_preview,
+            report.count,
+        ) {
             Ok(n) => removed = n,
             Err(e) => return LoopRecoveryDecision::Failed(e.to_string()),
         }
@@ -1393,10 +1403,7 @@ fn apply_loop_recovery(
             app.maybe_auto_scroll();
             None
         }
-        LoopRecoveryDecision::Recover {
-            prompt,
-            removed,
-        } => {
+        LoopRecoveryDecision::Recover { prompt, removed } => {
             // The cut rewrote the entry list: the text-loop detector's stamped
             // absolute entry indices are stale (review M-1/pass-8). Reset the
             // window so the next detection re-stamps fresh indices — this is

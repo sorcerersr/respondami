@@ -16,9 +16,9 @@
 //! HelpPopup-specific:
 //! - Esc dismisses the help popup
 
-use crossterm::event::KeyEvent;
-use crate::tui::App;
 use super::super::KeyEventResult;
+use crate::tui::App;
+use crossterm::event::KeyEvent;
 
 /// Modal layer that handles global shortcuts with modal awareness.
 #[derive(Debug, Default)]
@@ -35,7 +35,9 @@ impl ModalLayer {
     pub fn handle(&self, app: &mut App, key: &KeyEvent) -> anyhow::Result<KeyEventResult> {
         // Ctrl+D — always quit, even in modals
         if key.code == crossterm::event::KeyCode::Char('d')
-            && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
+            && key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL)
         {
             return Ok(KeyEventResult::Quit);
         }

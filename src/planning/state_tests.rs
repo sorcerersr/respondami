@@ -10,9 +10,9 @@ use std::path::Path;
 use tempfile::TempDir;
 
 use crate::planning::state::{
-    clear_attestation, hash_string, is_valid_plan_id, planning_root, read_attestation,
-    read_hook_state, resolve_plan_dir, sha256_file, write_attestation, write_hook_state,
-    HookState, ResolvedPlan, ACTIVE_PLAN_FILE, HOOK_STATE_FILE, PLAN_FILE,
+    ACTIVE_PLAN_FILE, HOOK_STATE_FILE, HookState, PLAN_FILE, ResolvedPlan, clear_attestation,
+    hash_string, is_valid_plan_id, planning_root, read_attestation, read_hook_state,
+    resolve_plan_dir, sha256_file, write_attestation, write_hook_state,
 };
 
 /// A plan dir with a `task_plan.md` so it counts as a plan.
@@ -219,10 +219,7 @@ fn sha256_file_known_value() {
     // SHA-256("abc") is a well-known constant.
     assert_eq!(
         sha256_file(&path),
-        Some(
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-                .to_string()
-        )
+        Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_string())
     );
 }
 

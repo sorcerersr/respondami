@@ -26,10 +26,19 @@ pub struct EditToolCall {
 
 impl EditToolCall {
     #[must_use]
-    pub fn from_args(result: &str, has_error: bool, cancelled: bool, tool_args: Option<&serde_json::Value>, expanded: bool) -> Self {
+    pub fn from_args(
+        result: &str,
+        has_error: bool,
+        cancelled: bool,
+        tool_args: Option<&serde_json::Value>,
+        expanded: bool,
+    ) -> Self {
         if has_error {
             return Self {
-                path: tool_args.and_then(|a| a.get("path").and_then(|v| v.as_str())).unwrap_or("unknown").to_string(),
+                path: tool_args
+                    .and_then(|a| a.get("path").and_then(|v| v.as_str()))
+                    .unwrap_or("unknown")
+                    .to_string(),
                 edits: Vec::new(),
                 has_error: true,
                 error_message: Some(result.to_string()),
@@ -38,7 +47,10 @@ impl EditToolCall {
             };
         }
 
-        let path = tool_args.and_then(|a| a.get("path").and_then(|v| v.as_str())).unwrap_or("unknown").to_string();
+        let path = tool_args
+            .and_then(|a| a.get("path").and_then(|v| v.as_str()))
+            .unwrap_or("unknown")
+            .to_string();
         let edits = tool_args
             .and_then(|a| a.get("edits"))
             .and_then(|v| v.as_array())
@@ -53,7 +65,14 @@ impl EditToolCall {
             })
             .unwrap_or_default();
 
-        Self { path, edits, has_error, error_message: None, cancelled, expanded }
+        Self {
+            path,
+            edits,
+            has_error,
+            error_message: None,
+            cancelled,
+            expanded,
+        }
     }
 }
 

@@ -49,8 +49,14 @@ fn provider_config_llamacpp_autodetect() {
 }"#;
     let config: ProviderConfig = serde_json::from_str(json).unwrap();
     assert_eq!(config.provider_type(), "llamacpp");
-    assert!(config.models.is_empty(), "llamacpp has no configured models");
-    assert_eq!(config.active_model, "", "llamacpp active model resolved at startup");
+    assert!(
+        config.models.is_empty(),
+        "llamacpp has no configured models"
+    );
+    assert_eq!(
+        config.active_model, "",
+        "llamacpp active model resolved at startup"
+    );
     let ProviderSettings::LlamaCpp(s) = &config.settings else {
         panic!("expected LlamaCpp settings");
     };
@@ -72,8 +78,14 @@ fn provider_config_llamacpp_roundtrip_skips_models() {
     };
     let json = serde_json::to_string(&config).unwrap();
     assert!(json.contains("\"type\":\"llamacpp\""), "{json}");
-    assert!(!json.contains("\"models\""), "llamacpp must not serialize models: {json}");
-    assert!(!json.contains("\"active_model\""), "llamacpp must not serialize active_model: {json}");
+    assert!(
+        !json.contains("\"models\""),
+        "llamacpp must not serialize models: {json}"
+    );
+    assert!(
+        !json.contains("\"active_model\""),
+        "llamacpp must not serialize active_model: {json}"
+    );
     let decoded: ProviderConfig = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded.provider_type(), "llamacpp");
     assert_eq!(decoded.models.len(), 0);
@@ -272,11 +284,10 @@ fn config_validate_https_url_ok() {
 fn config_validate_llamacpp_no_models_ok() {
     // `llamacpp` requires only a valid URL; no models needed.
     let mut config = Config::default();
-    config.provider.settings =
-        ProviderSettings::LlamaCpp(crate::provider::LlamaCppSettings {
-            url: "http://192.168.178.68:8080".to_string(),
-            api_key: "1234".to_string(),
-        });
+    config.provider.settings = ProviderSettings::LlamaCpp(crate::provider::LlamaCppSettings {
+        url: "http://192.168.178.68:8080".to_string(),
+        api_key: "1234".to_string(),
+    });
     config.provider.models.clear();
     config.provider.active_model.clear();
     config.validate().unwrap();
@@ -285,11 +296,10 @@ fn config_validate_llamacpp_no_models_ok() {
 #[test]
 fn config_validate_llamacpp_bad_url_rejects() {
     let mut config = Config::default();
-    config.provider.settings =
-        ProviderSettings::LlamaCpp(crate::provider::LlamaCppSettings {
-            url: "not-a-url".to_string(),
-            api_key: String::new(),
-        });
+    config.provider.settings = ProviderSettings::LlamaCpp(crate::provider::LlamaCppSettings {
+        url: "not-a-url".to_string(),
+        api_key: String::new(),
+    });
     assert!(config.validate().is_err());
 }
 
@@ -421,7 +431,16 @@ fn config_default_ui() {
     assert!(config.ui.file_show_hidden);
     assert_eq!(
         config.ui.file_always_visible,
-        vec!["docs/plans/", "docs/reviews/", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.jsonl"]
+        vec![
+            "docs/plans/",
+            "docs/reviews/",
+            "*.png",
+            "*.jpg",
+            "*.jpeg",
+            "*.gif",
+            "*.webp",
+            "*.jsonl"
+        ]
     );
 }
 
@@ -460,7 +479,19 @@ fn config_full_roundtrip_with_ui() {
 fn ui_config_file_always_visible_serde_default() {
     let json = r"{}";
     let ui: UiConfig = serde_json::from_str(json).unwrap();
-    assert_eq!(ui.file_always_visible, vec!["docs/plans/", "docs/reviews/", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.jsonl"]);
+    assert_eq!(
+        ui.file_always_visible,
+        vec![
+            "docs/plans/",
+            "docs/reviews/",
+            "*.png",
+            "*.jpg",
+            "*.jpeg",
+            "*.gif",
+            "*.webp",
+            "*.jsonl"
+        ]
+    );
 }
 
 #[test]
@@ -599,7 +630,10 @@ fn config_full_roundtrip_with_loop_detection() {
     let json = serde_json::to_string(&config).unwrap();
     let decoded: Config = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded.loop_detection.window, config.loop_detection.window);
-    assert_eq!(decoded.loop_detection.threshold, config.loop_detection.threshold);
+    assert_eq!(
+        decoded.loop_detection.threshold,
+        config.loop_detection.threshold
+    );
     assert_eq!(
         decoded.loop_detection.max_recoveries,
         config.loop_detection.max_recoveries
@@ -608,7 +642,10 @@ fn config_full_roundtrip_with_loop_detection() {
         decoded.loop_detection.reset_after_calls,
         config.loop_detection.reset_after_calls
     );
-    assert_eq!(decoded.loop_detection.text_window, config.loop_detection.text_window);
+    assert_eq!(
+        decoded.loop_detection.text_window,
+        config.loop_detection.text_window
+    );
     assert_eq!(
         decoded.loop_detection.text_threshold,
         config.loop_detection.text_threshold
@@ -651,8 +688,7 @@ fn mode_deserialization() {
     let mode: crate::tui::WorkMode = serde_json::from_str(r#""normal""#).unwrap();
     assert_eq!(mode, crate::tui::WorkMode::Normal);
     // invalid → Sdd (default via unwrap_or_default)
-    let mode: crate::tui::WorkMode =
-        serde_json::from_str(r#""bogus""#).unwrap_or_default();
+    let mode: crate::tui::WorkMode = serde_json::from_str(r#""bogus""#).unwrap_or_default();
     assert_eq!(mode, crate::tui::WorkMode::Sdd);
 }
 
@@ -665,7 +701,10 @@ fn invalid_mode_rejects_config() {
 
 #[test]
 fn config_default_max_thinking_tokens_is_30000() {
-    assert_eq!(crate::config::RetryConfig::default().max_thinking_tokens, 30_000);
+    assert_eq!(
+        crate::config::RetryConfig::default().max_thinking_tokens,
+        30_000
+    );
 }
 
 #[test]

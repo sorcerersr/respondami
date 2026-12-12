@@ -117,7 +117,12 @@ pub struct CompactionEngine {
 #[must_use]
 pub fn last_main_compaction_summary(entries: &[SessionEntry]) -> Option<String> {
     entries.iter().rev().find_map(|e| {
-        if let SessionEntry::Compaction { summary, subagent_id: None, .. } = e {
+        if let SessionEntry::Compaction {
+            summary,
+            subagent_id: None,
+            ..
+        } = e
+        {
             Some(summary.clone())
         } else {
             None

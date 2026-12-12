@@ -62,7 +62,10 @@ fn preview_args_truncates_long() {
     let long = format!("{{\"command\":\"{}\"}}", "x".repeat(200));
     let preview = preview_args(&long);
     assert!(preview.chars().count() <= 81, "preview must be truncated");
-    assert!(preview.ends_with('…'), "truncated preview ends with ellipsis");
+    assert!(
+        preview.ends_with('…'),
+        "truncated preview ends with ellipsis"
+    );
 }
 
 #[test]
@@ -122,7 +125,10 @@ fn detect_tool_alternation_still_trips_on_same_key() {
         det.record("bash", &json!({"command": "grep -n foo"}));
         det.record("read", &json!({"path": "src/lib.rs"}));
     }
-    assert!(det.detect().is_some(), "10 identical calls in a 20-window trips");
+    assert!(
+        det.detect().is_some(),
+        "10 identical calls in a 20-window trips"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -176,9 +182,7 @@ fn detect_interleaved_housekeeping_still_trips() {
         }
         det.record("edit", &edit);
     }
-    let report = det
-        .detect()
-        .expect("interleaved identical calls must trip");
+    let report = det.detect().expect("interleaved identical calls must trip");
     assert_eq!(report.tool_name, "bash");
     assert!(report.count >= 8, "the grep call must be the reported loop");
 }
@@ -221,7 +225,10 @@ fn detector_zero_window_and_threshold_clamped() {
 fn recovery_prompt_names_call_and_budget() {
     let prompt = loop_recovery_prompt("bash", "grep -n foo", 12, 1, 3);
     assert!(prompt.contains("bash"), "must name the tool");
-    assert!(prompt.contains("grep -n foo"), "must name the repeated call");
+    assert!(
+        prompt.contains("grep -n foo"),
+        "must name the repeated call"
+    );
     assert!(prompt.contains("12"), "must state the count");
     assert!(prompt.contains("1 of 3"), "must show the recovery budget");
     // It must steer toward a different action, not a repeat.
@@ -258,7 +265,10 @@ fn regression_55b9a55e_interleaved_housekeeping_trips() {
         det.record("bash", &json!({"command": GREP}));
         iterations += 1;
         if i % 16 == 15 {
-            det.record("edit", &json!({"path": "progress.md", "oldText": "a", "newText": "b"}));
+            det.record(
+                "edit",
+                &json!({"path": "progress.md", "oldText": "a", "newText": "b"}),
+            );
         }
         if tripped_at.is_none() && det.detect().is_some() {
             tripped_at = Some(iterations);
@@ -268,7 +278,10 @@ fn regression_55b9a55e_interleaved_housekeeping_trips() {
     let tripped_at = tripped_at.expect("the interleaved loop must trip the detector");
     // It trips well before the ~100 iterations the real session ran to, and
     // the report names the grep, not the interleaved edit.
-    assert!(tripped_at <= 20, "must trip within the window, got {tripped_at}");
+    assert!(
+        tripped_at <= 20,
+        "must trip within the window, got {tripped_at}"
+    );
     let report = det.detect().expect("detector must be tripped");
     assert_eq!(report.tool_name, "bash");
     assert!(report.canonical_args.contains("input_system_is_enabled"));
@@ -308,9 +321,18 @@ fn text_detector() -> TextLoopDetector {
 #[test]
 fn text_detect_below_threshold_none() {
     let mut det = text_detector();
-    assert!(det.record("same text", 0).is_none(), "1 < threshold 3 must not trip");
-    assert!(det.record("same text", 0).is_none(), "2 < threshold 3 must not trip");
-    assert!(det.record("same text", 0).is_some(), "3 == threshold must trip");
+    assert!(
+        det.record("same text", 0).is_none(),
+        "1 < threshold 3 must not trip"
+    );
+    assert!(
+        det.record("same text", 0).is_none(),
+        "2 < threshold 3 must not trip"
+    );
+    assert!(
+        det.record("same text", 0).is_some(),
+        "3 == threshold must trip"
+    );
 }
 
 #[test]
@@ -318,7 +340,9 @@ fn text_detect_at_threshold_some() {
     let mut det = text_detector();
     let _ = det.record("same text", 0);
     let _ = det.record("same text", 0);
-    let report = det.record("same text", 0).expect("3 == threshold must trip");
+    let report = det
+        .record("same text", 0)
+        .expect("3 == threshold must trip");
     assert_eq!(report.kind, LoopKind::TextEcho);
     assert_eq!(report.tool_name, "response");
     assert_eq!(report.count, 3);
@@ -359,7 +383,9 @@ fn text_detect_normalized_before_comparison() {
     let mut det = text_detector();
     let _ = det.record("a  b", 0);
     let _ = det.record("a\n\nb", 0);
-    let report = det.record(" a b ", 0).expect("normalized variants must trip");
+    let report = det
+        .record(" a b ", 0)
+        .expect("normalized variants must trip");
     assert_eq!(report.count, 3);
 }
 
@@ -489,7 +515,10 @@ fn text_reset_after_recovery_allows_different_response() {
 #[test]
 fn text_detector_zero_window_and_threshold_clamped() {
     let mut det = TextLoopDetector::new(0, 0);
-    assert!(det.record("x", 0).is_some(), "threshold 0 → 1: a single response trips");
+    assert!(
+        det.record("x", 0).is_some(),
+        "threshold 0 → 1: a single response trips"
+    );
 }
 
 #[test]
@@ -536,13 +565,19 @@ fn summary_text_echo_names_response() {
         removed: None,
         window_start: None,
     };
-    assert_eq!(report.summary(), "repeated response \"I need to investigate\"");
+    assert_eq!(
+        report.summary(),
+        "repeated response \"I need to investigate\""
+    );
 }
 
 #[test]
 fn text_recovery_prompt_names_text_and_budget() {
     let prompt = text_loop_recovery_prompt("I need to investigate…", 603, 1, 3);
-    assert!(prompt.contains("I need to investigate…"), "must name the repeated text");
+    assert!(
+        prompt.contains("I need to investigate…"),
+        "must name the repeated text"
+    );
     assert!(prompt.contains("603"), "must state the count");
     assert!(prompt.contains("1 of 3"), "must show the recovery budget");
     // It must steer toward a different action, not a repeat.
@@ -583,7 +618,10 @@ fn regression_5b6b68d3_text_echo_trips_at_third() {
     }
 
     let tripped_at = tripped_at.expect("the text-echo loop must trip the detector");
-    assert_eq!(tripped_at, 3, "must trip at exactly the 3rd identical response");
+    assert_eq!(
+        tripped_at, 3,
+        "must trip at exactly the 3rd identical response"
+    );
     let report = det.detect().expect("detector must be tripped");
     assert_eq!(report.kind, LoopKind::TextEcho);
     assert!(report.canonical_args.contains("update_snapshot"));

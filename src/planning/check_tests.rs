@@ -5,8 +5,8 @@
 
 use tempfile::TempDir;
 
-use crate::planning::check::{check_complete, parse_status_counts, status_summary, StatusCounts};
-use crate::planning::state::{planning_root, ResolvedPlan, PLAN_FILE};
+use crate::planning::check::{StatusCounts, check_complete, parse_status_counts, status_summary};
+use crate::planning::state::{PLAN_FILE, ResolvedPlan, planning_root};
 
 // ---- parse_status_counts: **Status:** lines ----
 

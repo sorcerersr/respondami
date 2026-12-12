@@ -199,7 +199,12 @@ fn session_with_subagent_compaction() -> Vec<SessionEntry> {
     ));
     entries.push(SessionEntry::new_message(
         None,
-        AgentMessage::assistant("reply after subagent".to_string(), String::new(), vec![], None),
+        AgentMessage::assistant(
+            "reply after subagent".to_string(),
+            String::new(),
+            vec![],
+            None,
+        ),
     ));
     entries
 }

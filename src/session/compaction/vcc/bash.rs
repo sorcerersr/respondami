@@ -33,8 +33,7 @@ fn is_trivial_line(line: &str) -> bool {
 
 /// Pipe-tail formatting commands to strip.
 const PIPE_TAIL: &[&str] = &[
-    "head", "tail", "sort", "wc", "column", "tr", "cut", "awk", "uniq", "python3",
-    "node", "bun",
+    "head", "tail", "sort", "wc", "column", "tr", "cut", "awk", "uniq", "python3", "node", "bun",
 ];
 
 /// Strip a trailing `| <cmd> ...` pipe tail (up to 3 levels).

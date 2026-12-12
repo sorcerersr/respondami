@@ -155,7 +155,8 @@ impl HistoryGuard {
         // The previous projection must be a prefix of the current one; pure
         // appends are fine, so the walk stops early when the previous list is
         // exhausted.
-        for (i, (prev_digest, curr_digest)) in self.previous.iter().zip(current.iter()).enumerate() {
+        for (i, (prev_digest, curr_digest)) in self.previous.iter().zip(current.iter()).enumerate()
+        {
             if prev_digest != curr_digest {
                 return Some(HistoryViolation {
                     index: i,

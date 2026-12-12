@@ -37,13 +37,13 @@ mod commands_tests;
 #[cfg(test)]
 mod config_tests;
 #[cfg(test)]
+mod embedded_skills_tests;
+#[cfg(test)]
 mod event_loop_tests;
 #[cfg(test)]
 mod history_guard_tests;
 #[cfg(test)]
 mod image_tests;
-#[cfg(test)]
-mod embedded_skills_tests;
 #[cfg(test)]
 mod logging_tests;
 #[cfg(test)]
@@ -64,11 +64,11 @@ use crossterm::event::{
     Event, EventStream, KeyEventKind, KeyboardEnhancementFlags, MouseEventKind,
     PushKeyboardEnhancementFlags,
 };
+use futures_util::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::EnterAlternateScreen;
-use futures_util::StreamExt;
 use tokio::time::sleep;
 
 use crate::config::Config;

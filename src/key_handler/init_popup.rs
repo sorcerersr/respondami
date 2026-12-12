@@ -7,13 +7,13 @@
 
 use async_trait::async_trait;
 use crossterm::event::KeyEvent;
-use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 
 use crate::tui::{App, AppState};
 
-use super::layers::{NavigationLayer, StateTransitionLayer, TransitionAction};
 use super::KeyHandler;
+use super::layers::{NavigationLayer, StateTransitionLayer, TransitionAction};
 
 /// Handler for the init popup.
 #[derive(Debug)]
@@ -34,7 +34,9 @@ impl KeyHandler for InitPopupHandler {
                     // Yes — generate AGENTS.md
                     app.modal.state = AppState::Idle;
                     app.add_user_message(crate::agents_md::GENERATE_CHAT_MESSAGE);
-                    TransitionAction::RunTurnWithInput(crate::agents_md::GENERATE_PROMPT.to_string())
+                    TransitionAction::RunTurnWithInput(
+                        crate::agents_md::GENERATE_PROMPT.to_string(),
+                    )
                 } else {
                     // No — dismiss
                     app.modal.state = AppState::Idle;
@@ -55,7 +57,14 @@ impl KeyHandler for InitPopupHandler {
                     // M-1 (review pass 8): propagate the quit signal — Ctrl+D
                     // during an init-popup turn must exit the app, not just
                     // abort the agent.
-                    match crate::turn::run_turn_with_input(app, prompt, None, app.active_skills.clone(), terminal).await
+                    match crate::turn::run_turn_with_input(
+                        app,
+                        prompt,
+                        None,
+                        app.active_skills.clone(),
+                        terminal,
+                    )
+                    .await
                     {
                         Ok(quit) => return Ok(quit),
                         Err(e) => {

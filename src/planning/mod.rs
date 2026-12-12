@@ -18,29 +18,29 @@ pub mod set_active;
 pub mod state;
 pub mod tools;
 
-pub use attest::{attest_plan, AttestMode};
-pub use check::{check_complete, parse_status_counts, status_summary, StatusCounts};
-pub use hooks::{enforce_2action, gate_stop, inject_plan, HookOutcome};
-pub use init::{init_session, slugify, InitResult};
-pub use phase::{current_phase, PhasePair};
+pub use attest::{AttestMode, attest_plan};
+pub use check::{StatusCounts, check_complete, parse_status_counts, status_summary};
+pub use hooks::{HookOutcome, enforce_2action, gate_stop, inject_plan};
+pub use init::{InitResult, init_session, slugify};
+pub use phase::{PhasePair, current_phase};
 pub use set_active::set_active_plan;
 pub use state::{
-    planning_root, read_attestation, read_hook_state, resolve_plan_dir, sha256_file,
-    write_attestation, write_hook_state, HookState, ResolvedPlan,
+    HookState, ResolvedPlan, planning_root, read_attestation, read_hook_state, resolve_plan_dir,
+    sha256_file, write_attestation, write_hook_state,
 };
 pub use tools::{
     handle_plan_tool, plan_attest, plan_check, plan_init, plan_resolve, plan_set_active,
 };
 
 #[cfg(test)]
-mod state_tests;
-#[cfg(test)]
 mod check_tests;
+#[cfg(test)]
+mod hooks_tests;
 #[cfg(test)]
 mod init_tests;
 #[cfg(test)]
 mod phase_tests;
 #[cfg(test)]
-mod hooks_tests;
+mod state_tests;
 #[cfg(test)]
 mod tools_tests;

@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use crate::planning::attest::{attest_plan, AttestMode};
+use crate::planning::attest::{AttestMode, attest_plan};
 use crate::planning::check::{check_complete, status_summary};
 use crate::planning::init::init_session;
 use crate::planning::set_active::set_active_plan;
@@ -55,7 +55,10 @@ pub fn plan_resolve(cwd: &Path, _input: &serde_json::Value) -> String {
 /// Args: `strict` (optional bool, for the Stop-gate stoppability).
 #[must_use]
 pub fn plan_check(cwd: &Path, input: &serde_json::Value) -> String {
-    let strict = input.get("strict").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let strict = input
+        .get("strict")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     let Some(plan) = resolve_plan_dir(cwd) else {
         return "No active plan.".to_string();
     };
@@ -80,7 +83,11 @@ pub fn plan_check(cwd: &Path, input: &serde_json::Value) -> String {
 /// Args: `mode` (`"attest"` default, `"show"`, `"clear"`).
 #[must_use]
 pub fn plan_attest(cwd: &Path, input: &serde_json::Value) -> String {
-    let mode = match input.get("mode").and_then(|v| v.as_str()).unwrap_or("attest") {
+    let mode = match input
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("attest")
+    {
         "show" => AttestMode::Show,
         "clear" => AttestMode::Clear,
         _ => AttestMode::Attest,

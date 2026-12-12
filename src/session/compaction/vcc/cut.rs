@@ -10,8 +10,8 @@
 //! `resolveSmartKeepUserTurns`), adapted to respondami's entry model. The
 //! token budget uses `keep_recent_tokens` (not pi-vcc's fixed 25000).
 
-use crate::agent::token_estimation::{estimate_tokens_from_messages, TokenEstimator};
-use crate::session::{build_context_from_entries, AgentMessage, SessionEntry};
+use crate::agent::token_estimation::{TokenEstimator, estimate_tokens_from_messages};
+use crate::session::{AgentMessage, SessionEntry, build_context_from_entries};
 
 /// Smart-keep growth lower bound (tail tokens).
 pub const MIN_SMART_TAIL_TOKENS: u32 = 5_000;
@@ -37,14 +37,22 @@ pub enum CutResult {
 /// `first_kept_entry_id` restarts the window right after the compaction entry.
 #[must_use]
 pub fn find_live_start(entries: &[SessionEntry]) -> usize {
-    let Some(last_comp_idx) = entries.iter().rposition(|e| matches!(e, SessionEntry::Compaction { subagent_id: None, .. }))
-    else {
+    let Some(last_comp_idx) = entries.iter().rposition(|e| {
+        matches!(
+            e,
+            SessionEntry::Compaction {
+                subagent_id: None,
+                ..
+            }
+        )
+    }) else {
         // No prior compaction: start after the session header.
         return 1;
     };
     let kept_id = match &entries[last_comp_idx] {
         SessionEntry::Compaction {
-            first_kept_entry_id, ..
+            first_kept_entry_id,
+            ..
         } => first_kept_entry_id.clone(),
         _ => unreachable!(),
     };
@@ -61,12 +69,26 @@ pub fn find_live_start(entries: &[SessionEntry]) -> usize {
 /// are display-only and never count as main user turns (review M-3).
 fn user_turn_indices(entries: &[SessionEntry], live_start: usize) -> Vec<usize> {
     (live_start..entries.len())
-        .filter(|&i| matches!(&entries[i], SessionEntry::Message { message: AgentMessage::User { .. }, subagent_id: None, .. }))
+        .filter(|&i| {
+            matches!(
+                &entries[i],
+                SessionEntry::Message {
+                    message: AgentMessage::User { .. },
+                    subagent_id: None,
+                    ..
+                }
+            )
+        })
         .collect()
 }
 
 /// Estimate tokens for an entry slice using the calibrated estimator.
-fn estimate_slice_tokens(entries: &[SessionEntry], live_start: usize, cut: usize, est: &TokenEstimator) -> u32 {
+fn estimate_slice_tokens(
+    entries: &[SessionEntry],
+    live_start: usize,
+    cut: usize,
+    est: &TokenEstimator,
+) -> u32 {
     let slice = &entries[live_start..cut];
     let messages = build_context_from_entries(slice);
     estimate_tokens_from_messages(&messages, est)
@@ -163,7 +185,15 @@ fn find_budget_cut_index(
     entries[c.max(live_start + 1)..]
         .iter()
         .enumerate()
-        .find(|(_, e)| !matches!(e, SessionEntry::Message { message: AgentMessage::Tool { .. }, .. }))
+        .find(|(_, e)| {
+            !matches!(
+                e,
+                SessionEntry::Message {
+                    message: AgentMessage::Tool { .. },
+                    ..
+                }
+            )
+        })
         .map(|(off, _)| c.max(live_start + 1) + off)
 }
 

@@ -21,7 +21,10 @@ impl ToolCallRender for UnknownToolCall {
         if self.result.is_empty() {
             return vec![];
         }
-        self.result.lines().map(std::string::ToString::to_string).collect()
+        self.result
+            .lines()
+            .map(std::string::ToString::to_string)
+            .collect()
     }
 
     fn is_expanded(&self) -> bool {

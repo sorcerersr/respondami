@@ -1,7 +1,7 @@
-use tempfile::TempDir;
-use std::path::PathBuf;
 use std::collections::HashMap;
 use std::fs;
+use std::path::PathBuf;
+use tempfile::TempDir;
 
 use crate::hooks::HookEvent;
 use crate::skills::*;
@@ -12,13 +12,17 @@ use crate::skills::*;
 
 #[test]
 fn parse_frontmatter_valid() {
-    let content = "---\nname: pdf\ndescription: Handle PDF files\nlicense: MIT\n---\n# Body\nContent here";
+    let content =
+        "---\nname: pdf\ndescription: Handle PDF files\nlicense: MIT\n---\n# Body\nContent here";
     let (fm, raw_yaml) = parse_frontmatter(content).expect("should parse");
     assert_eq!(fm.name, Some("pdf".to_string()));
     assert_eq!(fm.description, Some("Handle PDF files".to_string()));
     assert_eq!(fm.license, Some("MIT".to_string()));
     // The raw YAML block is returned for re-parsing (L3: no second scan).
-    assert_eq!(raw_yaml, "name: pdf\ndescription: Handle PDF files\nlicense: MIT");
+    assert_eq!(
+        raw_yaml,
+        "name: pdf\ndescription: Handle PDF files\nlicense: MIT"
+    );
 }
 
 #[test]
@@ -42,7 +46,8 @@ fn parse_frontmatter_with_metadata() {
 
 #[test]
 fn parse_frontmatter_unknown_fields_ignored() {
-    let content = "---\nname: test\nunknown_field: value\nanother: 123\ndescription: works\n---\nBody";
+    let content =
+        "---\nname: test\nunknown_field: value\nanother: 123\ndescription: works\n---\nBody";
     let (fm, _) = parse_frontmatter(content).expect("should parse");
     assert_eq!(fm.name, Some("test".to_string()));
     assert_eq!(fm.description, Some("works".to_string()));
@@ -154,7 +159,11 @@ fn parse_skill_missing_description_returns_empty() {
     let dir = TempDir::new().unwrap();
     let skill_dir = dir.path().join("no-desc");
     fs::create_dir(&skill_dir).unwrap();
-    fs::write(skill_dir.join("SKILL.md"), "---\nname: no-desc\n---\nNo description provided.").unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: no-desc\n---\nNo description provided.",
+    )
+    .unwrap();
 
     let result = parse_skill(&skill_dir.join("SKILL.md"), SkillSource::Global).unwrap();
     assert_eq!(result.0.description, "");
@@ -287,7 +296,11 @@ fn load_skills_no_collision() {
     )
     .unwrap();
 
-    let project_skills = cwd.path().join(".respondami").join("skills").join("project-only");
+    let project_skills = cwd
+        .path()
+        .join(".respondami")
+        .join("skills")
+        .join("project-only");
     fs::create_dir_all(&project_skills).unwrap();
     fs::write(
         project_skills.join("SKILL.md"),
@@ -394,11 +407,15 @@ fn parse_skill_name_mismatch_warning() {
     )
     .unwrap();
 
-    let (skill, diagnostics) = parse_skill(&skill_dir.join("SKILL.md"), SkillSource::Global).unwrap();
+    let (skill, diagnostics) =
+        parse_skill(&skill_dir.join("SKILL.md"), SkillSource::Global).unwrap();
     assert_eq!(skill.name, "different-name");
     let warnings: Vec<&SkillDiagnostic> = diagnostics
         .iter()
-        .filter(|d| d.level == DiagnosticLevel::Warning && d.message.contains("does not match directory name"))
+        .filter(|d| {
+            d.level == DiagnosticLevel::Warning
+                && d.message.contains("does not match directory name")
+        })
         .collect();
     assert_eq!(warnings.len(), 1);
 }
@@ -500,7 +517,8 @@ fn parse_hooks_field_unknown_event_warns() {
 
 #[test]
 fn parse_hooks_field_non_command_type_warns() {
-    let yaml = "hooks:\n  Stop:\n    - hooks:\n        - type: prompt\n          command: \"echo x\"";
+    let yaml =
+        "hooks:\n  Stop:\n    - hooks:\n        - type: prompt\n          command: \"echo x\"";
     let (hooks, warnings) = parse_hooks_field(yaml);
     assert_eq!(hooks.len(), 0);
     assert_eq!(warnings.len(), 1);
@@ -551,8 +569,13 @@ fn parse_skill_with_hooks_end_to_end() {
     )
     .unwrap();
 
-    let (skill, diagnostics) = parse_skill(&skill_dir.join("SKILL.md"), SkillSource::Global).unwrap();
-    assert_eq!(diagnostics.len(), 0, "no diagnostics expected: {diagnostics:?}");
+    let (skill, diagnostics) =
+        parse_skill(&skill_dir.join("SKILL.md"), SkillSource::Global).unwrap();
+    assert_eq!(
+        diagnostics.len(),
+        0,
+        "no diagnostics expected: {diagnostics:?}"
+    );
     assert_eq!(skill.hooks.len(), 2);
     assert_eq!(skill.hooks[0].event, HookEvent::PreToolUse);
     assert_eq!(skill.hooks[0].matcher, Some("Write|Edit".to_string()));
@@ -572,7 +595,8 @@ fn parse_skill_malformed_hooks_keeps_other_fields() {
     )
     .unwrap();
 
-    let (skill, diagnostics) = parse_skill(&skill_dir.join("SKILL.md"), SkillSource::Global).unwrap();
+    let (skill, diagnostics) =
+        parse_skill(&skill_dir.join("SKILL.md"), SkillSource::Global).unwrap();
     assert_eq!(skill.name, "broken-hooks");
     assert_eq!(skill.description, "still loads");
     assert_eq!(skill.hooks.len(), 0);
@@ -590,7 +614,8 @@ fn parse_skill_no_hooks_backward_compatible() {
     )
     .unwrap();
 
-    let (skill, diagnostics) = parse_skill(&skill_dir.join("SKILL.md"), SkillSource::Global).unwrap();
+    let (skill, diagnostics) =
+        parse_skill(&skill_dir.join("SKILL.md"), SkillSource::Global).unwrap();
     assert_eq!(skill.hooks.len(), 0);
     assert_eq!(diagnostics.len(), 0);
 }

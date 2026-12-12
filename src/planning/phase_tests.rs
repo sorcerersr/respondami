@@ -6,8 +6,8 @@
 
 use tempfile::TempDir;
 
-use crate::planning::phase::{current_phase, PhasePair};
-use crate::planning::state::{planning_root, ResolvedPlan, PLAN_FILE};
+use crate::planning::phase::{PhasePair, current_phase};
+use crate::planning::state::{PLAN_FILE, ResolvedPlan, planning_root};
 
 fn plan_with(dir: &std::path::Path, id: &str, content: &str) -> ResolvedPlan {
     let plan_dir = planning_root(dir).join(id);

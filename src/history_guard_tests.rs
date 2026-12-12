@@ -12,12 +12,20 @@ fn image_tool_result(id: &str, result: &str) -> AgentMessage {
         width: 100,
         height: 50,
     };
-    AgentMessage::tool(id.to_string(), "read".to_string(), serde_json::json!({}), result.to_string(), vec![img])
+    AgentMessage::tool(
+        id.to_string(),
+        "read".to_string(),
+        serde_json::json!({}),
+        result.to_string(),
+        vec![img],
+    )
 }
 
 fn assistant_with(text: &str, usage: bool) -> AgentMessage {
     AgentMessage::assistant_with_blocks(
-        vec![ContentBlock::Text { text: text.to_string() }],
+        vec![ContentBlock::Text {
+            text: text.to_string(),
+        }],
         usage.then_some(Usage {
             prompt_tokens: 10,
             completion_tokens: 5,
@@ -35,7 +43,13 @@ fn system(content: &str) -> AgentMessage {
 }
 
 fn tool_result(id: &str, result: &str) -> AgentMessage {
-    AgentMessage::tool(id.to_string(), "read".to_string(), serde_json::json!({}), result.to_string(), Vec::new())
+    AgentMessage::tool(
+        id.to_string(),
+        "read".to_string(),
+        serde_json::json!({}),
+        result.to_string(),
+        Vec::new(),
+    )
 }
 
 fn digests(msgs: &[AgentMessage]) -> Vec<MessageDigest> {
@@ -104,8 +118,14 @@ fn digest_differs_when_assistant_content_changes() {
 fn digest_fnv1a_known_value() {
     // FNV-1a 64-bit test vectors: empty input is the offset basis, "a" is
     // the canonical single-char value. Also pins the hex Display format.
-    assert_eq!(MessageDigest::from_bytes(b"").to_string(), "0xcbf29ce484222325");
-    assert_eq!(MessageDigest::from_bytes(b"a").to_string(), "0xaf63dc4c8601ec8c");
+    assert_eq!(
+        MessageDigest::from_bytes(b"").to_string(),
+        "0xcbf29ce484222325"
+    );
+    assert_eq!(
+        MessageDigest::from_bytes(b"a").to_string(),
+        "0xaf63dc4c8601ec8c"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -122,7 +142,11 @@ fn guard_first_request_is_always_ok() {
 #[test]
 fn guard_pure_append_is_ok() {
     let mut guard = HistoryGuard::new();
-    let req1 = digests(&[user("q1"), assistant_with("a1", false), tool_result("t1", "r1")]);
+    let req1 = digests(&[
+        user("q1"),
+        assistant_with("a1", false),
+        tool_result("t1", "r1"),
+    ]);
     assert!(guard.check_and_update(&req1).is_none());
 
     // Next request appends more — same prefix, so no violation.
@@ -138,7 +162,10 @@ fn guard_identical_resend_is_ok_retry() {
     let mut guard = HistoryGuard::new();
     let req1 = digests(&[user("q1"), assistant_with("a1", false)]);
     assert!(guard.check_and_update(&req1).is_none());
-    assert!(guard.check_and_update(&req1).is_none(), "identical resend is a retry, not a violation");
+    assert!(
+        guard.check_and_update(&req1).is_none(),
+        "identical resend is a retry, not a violation"
+    );
 }
 
 #[test]
@@ -152,7 +179,10 @@ fn guard_mid_list_divergence_is_violation() {
     // reported red cell: assistant message re-serialized differently).
     let req2 = digests(&[user("q1"), assistant_with("a1-REWRITTEN", false)]);
     let violation = guard.check_and_update(&req2);
-    assert!(violation.is_some(), "mid-list divergence must be a violation");
+    assert!(
+        violation.is_some(),
+        "mid-list divergence must be a violation"
+    );
     let v = violation.unwrap();
     assert!(!v.shrank);
     assert_eq!(v.index, 1, "divergence reported at the second message");
@@ -174,7 +204,11 @@ fn guard_prefix_replaced_is_violation_at_index_zero() {
 #[test]
 fn guard_shrink_is_violation() {
     let mut guard = HistoryGuard::new();
-    let req1 = digests(&[user("q1"), assistant_with("a1", false), tool_result("t1", "r1")]);
+    let req1 = digests(&[
+        user("q1"),
+        assistant_with("a1", false),
+        tool_result("t1", "r1"),
+    ]);
     assert!(guard.check_and_update(&req1).is_none());
 
     // Current is shorter than previous — history shrank without a reset.
@@ -233,8 +267,12 @@ fn guard_live_vs_resume_divergence() {
         message_digest(&user("q1")),
         message_digest(&AgentMessage::assistant_with_blocks(
             vec![
-                ContentBlock::Thinking { thinking: "thinking...".to_string() },
-                ContentBlock::Text { text: "reading the file".to_string() },
+                ContentBlock::Thinking {
+                    thinking: "thinking...".to_string(),
+                },
+                ContentBlock::Text {
+                    text: "reading the file".to_string(),
+                },
                 ContentBlock::ToolCall {
                     tool_call: ToolCall {
                         id: "t1".to_string(),
@@ -262,8 +300,12 @@ fn guard_canonical_shape_is_silent() {
     // silent.
     let canonical_assistant = AgentMessage::assistant_with_blocks(
         vec![
-            ContentBlock::Thinking { thinking: "thinking...".to_string() },
-            ContentBlock::Text { text: "reading the file".to_string() },
+            ContentBlock::Thinking {
+                thinking: "thinking...".to_string(),
+            },
+            ContentBlock::Text {
+                text: "reading the file".to_string(),
+            },
             ContentBlock::ToolCall {
                 tool_call: ToolCall {
                     id: "t1".to_string(),
@@ -280,8 +322,12 @@ fn guard_canonical_shape_is_silent() {
     );
     let same = AgentMessage::assistant_with_blocks(
         vec![
-            ContentBlock::Thinking { thinking: "thinking...".to_string() },
-            ContentBlock::Text { text: "reading the file".to_string() },
+            ContentBlock::Thinking {
+                thinking: "thinking...".to_string(),
+            },
+            ContentBlock::Text {
+                text: "reading the file".to_string(),
+            },
             ContentBlock::ToolCall {
                 tool_call: ToolCall {
                     id: "t1".to_string(),
@@ -311,7 +357,10 @@ fn guard_canonical_shape_is_silent() {
         message_digest(&same),
         message_digest(&tool_result("t1", "file contents")),
     ];
-    assert!(guard.check_and_update(&second).is_none(), "byte-identical prefix must be silent");
+    assert!(
+        guard.check_and_update(&second).is_none(),
+        "byte-identical prefix must be silent"
+    );
 }
 
 // ---- Skill-hook context injection (G2) ----
@@ -323,7 +372,10 @@ fn guard_canonical_shape_is_silent() {
 fn guard_hook_injected_prefix_is_stable() {
     // The model-bound forms: hook stdout appended before send and save.
     let injected_user = user("hello\n\n[hook: ups.sh]\ninjected-context");
-    let injected_tool = tool_result("t1", "file written\n\n[hook: planning:inject-plan.sh]\nkeep the plan");
+    let injected_tool = tool_result(
+        "t1",
+        "file written\n\n[hook: planning:inject-plan.sh]\nkeep the plan",
+    );
 
     // Simulate JSONL persistence + context rebuild: the rebuilt messages must
     // be byte-identical on the wire, so digests match.
@@ -414,7 +466,9 @@ fn guard_strip_is_expected_one_time_drift() {
         message_digest(&user("q1")),
         message_digest(&stripped),
     ];
-    let v = guard.check_and_update(&req2).expect("strip must be a one-time drift");
+    let v = guard
+        .check_and_update(&req2)
+        .expect("strip must be a one-time drift");
     assert_eq!(v.index, 2, "drift reported at the stripped tool message");
     assert!(!v.shrank);
 

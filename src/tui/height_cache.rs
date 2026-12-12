@@ -114,7 +114,12 @@ impl HeightCache {
     /// entries are cleared first (a resize or display toggle). If `i` is out
     /// of bounds the entry is extended defensively and computed. The `compute`
     /// closure is invoked at most once per call and only on a miss.
-    pub fn get_or_compute<F: FnOnce() -> usize>(&mut self, i: usize, key: CacheKey, compute: F) -> usize {
+    pub fn get_or_compute<F: FnOnce() -> usize>(
+        &mut self,
+        i: usize,
+        key: CacheKey,
+        compute: F,
+    ) -> usize {
         if key != self.key {
             self.entries.clear();
             self.key = key;
@@ -135,7 +140,12 @@ impl HeightCache {
     ///
     /// `compute(i)` is invoked for each stale entry. Used by the render path
     /// to obtain the total content height in a single cached walk.
-    pub fn total<F: FnMut(usize) -> usize>(&mut self, len: usize, key: CacheKey, mut compute: F) -> usize {
+    pub fn total<F: FnMut(usize) -> usize>(
+        &mut self,
+        len: usize,
+        key: CacheKey,
+        mut compute: F,
+    ) -> usize {
         if key != self.key {
             self.entries.clear();
             self.key = key;

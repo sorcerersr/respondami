@@ -39,7 +39,10 @@ impl SubagentState {
     /// Create empty state (no active subagent).
     #[must_use]
     pub fn new() -> Self {
-        Self { active: None, last_card_index: None }
+        Self {
+            active: None,
+            last_card_index: None,
+        }
     }
 
     /// Register an active subagent (replaces any previous one; v1 has no

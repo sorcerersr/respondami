@@ -78,7 +78,11 @@ fn section(title: &str, items: &[String]) -> String {
     if items.is_empty() {
         return String::new();
     }
-    let body = items.iter().map(|i| format!("- {i}")).collect::<Vec<_>>().join("\n");
+    let body = items
+        .iter()
+        .map(|i| format!("- {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     format!("[{title}]\n{body}")
 }
 
@@ -230,10 +234,7 @@ impl CompactionStrategy for VccCompaction {
         let ceiling = RANKED_BRIEF_CEILING_TOKENS as usize;
         let slope = RANKED_BRIEF_TOKENS_PER_BLOCK as usize;
         let block_count = blocks.len();
-        let budget_tokens = std::cmp::min(
-            ceiling,
-            std::cmp::max(floor, slope * block_count),
-        );
+        let budget_tokens = std::cmp::min(ceiling, std::cmp::max(floor, slope * block_count));
         let char_budget = (budget_tokens as f64 * est.chars_per_token()).round() as usize;
         let brief_blocks = rank::select_ranked_brief_blocks(&blocks, Some(char_budget));
         let brief_transcript = brief::compile_brief(&brief_blocks);
@@ -263,7 +264,9 @@ impl CompactionStrategy for VccCompaction {
         let active_skills = entries
             .first()
             .and_then(|e| match e {
-                SessionEntry::Session { activated_skills, .. } => Some(activated_skills.clone()),
+                SessionEntry::Session {
+                    activated_skills, ..
+                } => Some(activated_skills.clone()),
                 _ => None,
             })
             .unwrap_or_default();
@@ -275,11 +278,10 @@ impl CompactionStrategy for VccCompaction {
         };
 
         // Tokens before (full context, calibrated).
-        let tokens_before =
-            crate::agent::token_estimation::estimate_tokens_from_messages(
-                &crate::session::build_context_from_entries(&entries),
-                &est,
-            );
+        let tokens_before = crate::agent::token_estimation::estimate_tokens_from_messages(
+            &crate::session::build_context_from_entries(&entries),
+            &est,
+        );
 
         Ok(CompactionPlan {
             summary: full_summary,

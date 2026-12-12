@@ -143,7 +143,7 @@ fn skill_hook(event: HookEvent, name: &str, skill: &str) -> Hook {
         skill_name: Some(skill.to_string()),
         skill_dir: Some(std::path::PathBuf::from(format!("/skills/{skill}"))),
         matcher: ToolMatcher::All,
-kind: HookKind::Command,
+        kind: HookKind::Command,
         native_fn: None,
         native_args: Vec::new(),
     }
@@ -174,14 +174,18 @@ fn remove_skill_hooks_removes_only_that_skill() {
     assert_eq!(registry.total_count(), 2);
     // The other skill's hook and the directory hook survive.
     assert_eq!(registry.hooks(HookEvent::PreToolUse).len(), 2);
-    assert!(registry
-        .hooks(HookEvent::PreToolUse)
-        .iter()
-        .any(|h| h.name == "refine:c.sh"));
-    assert!(registry
-        .hooks(HookEvent::PreToolUse)
-        .iter()
-        .any(|h| h.name == "dir.sh"));
+    assert!(
+        registry
+            .hooks(HookEvent::PreToolUse)
+            .iter()
+            .any(|h| h.name == "refine:c.sh")
+    );
+    assert!(
+        registry
+            .hooks(HookEvent::PreToolUse)
+            .iter()
+            .any(|h| h.name == "dir.sh")
+    );
     assert!(registry.hooks(HookEvent::Stop).is_empty());
 }
 

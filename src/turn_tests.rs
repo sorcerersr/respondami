@@ -76,7 +76,7 @@ fn make_hook(event: HookEvent, name: &str, command: &str) -> Hook {
         skill_name: None,
         skill_dir: None,
         matcher: ToolMatcher::All,
-kind: HookKind::Command,
+        kind: HookKind::Command,
         native_fn: None,
         native_args: Vec::new(),
     }
@@ -882,7 +882,10 @@ async fn sdd_second_prompt_no_reprepend() {
     let parent = app.session.session_store.last_entry_id();
     app.session
         .session_store
-        .append_message(parent, crate::session::AgentMessage::user("earlier".to_string()))
+        .append_message(
+            parent,
+            crate::session::AgentMessage::user("earlier".to_string()),
+        )
         .unwrap();
 
     app.editor.input_buffer = "second prompt".to_string();
@@ -894,7 +897,10 @@ async fn sdd_second_prompt_no_reprepend() {
 
     assert!(!quit);
     let pending = app.pending_turn.take().expect("pending turn captured");
-    assert_eq!(pending.input, "second prompt", "second prompt must not re-prepend");
+    assert_eq!(
+        pending.input, "second prompt",
+        "second prompt must not re-prepend"
+    );
     assert!(!app.active_skills.contains("refine"));
 
     if let Some(task) = app.compaction_task.take() {

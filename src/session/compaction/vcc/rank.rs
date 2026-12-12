@@ -13,8 +13,24 @@ const DEFAULT_MAX_BLOCKS: usize = 80;
 const DEFAULT_RECENT_BLOCKS: usize = 16;
 const TRIVIAL_BASH_PENALTY: i64 = 16;
 
-const EDIT_TOOLS: &[&str] = &["edit", "write", "multiedit", "quick_edit", "target_edit", "apply_patch"];
-const READ_TOOLS: &[&str] = &["read", "glob", "grep", "ls", "find", "semantic_query", "semantic_grep", "semantic_show"];
+const EDIT_TOOLS: &[&str] = &[
+    "edit",
+    "write",
+    "multiedit",
+    "quick_edit",
+    "target_edit",
+    "apply_patch",
+];
+const READ_TOOLS: &[&str] = &[
+    "read",
+    "glob",
+    "grep",
+    "ls",
+    "find",
+    "semantic_query",
+    "semantic_grep",
+    "semantic_show",
+];
 
 fn matches_any(tools: &[&str], name: &str) -> bool {
     tools.iter().any(|t| t.eq_ignore_ascii_case(name))
@@ -22,9 +38,11 @@ fn matches_any(tools: &[&str], name: &str) -> bool {
 
 fn is_test_command(cmd: &str) -> bool {
     let lower = cmd.to_lowercase();
-    let has_runner = ["bun", "npm", "pnpm", "yarn", "node", "pytest", "cargo", "go", "mvn", "gradle"]
-        .iter()
-        .any(|r| lower.contains(r));
+    let has_runner = [
+        "bun", "npm", "pnpm", "yarn", "node", "pytest", "cargo", "go", "mvn", "gradle",
+    ]
+    .iter()
+    .any(|r| lower.contains(r));
     let has_action = ["test", "spec", "check", "lint", "build", "tsc"]
         .iter()
         .any(|a| lower.contains(a));
@@ -34,10 +52,22 @@ fn is_test_command(cmd: &str) -> bool {
 fn is_workflow_command(cmd: &str) -> bool {
     let lower = cmd.to_lowercase();
     let git_actions = [
-        "commit", "push", "merge", "rebase", "revert", "cherry-pick", "tag", "reset", "checkout",
+        "commit",
+        "push",
+        "merge",
+        "rebase",
+        "revert",
+        "cherry-pick",
+        "tag",
+        "reset",
+        "checkout",
         "branch",
     ];
-    if lower.contains("git ") && git_actions.iter().any(|a| lower.contains(&format!("git {a}"))) {
+    if lower.contains("git ")
+        && git_actions
+            .iter()
+            .any(|a| lower.contains(&format!("git {a}")))
+    {
         return true;
     }
     lower.contains("gh pr ") || lower.contains("gh issue ")
@@ -77,7 +107,9 @@ fn bash_command_from_block(block: &VccBlock) -> Option<String> {
         VccBlock::Bash { command, .. } => Some(command.clone()),
         VccBlock::ToolCall { name, args } => {
             if name.eq_ignore_ascii_case("bash") {
-                args.get("command").and_then(serde_json::Value::as_str).map(str::to_string)
+                args.get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
             } else {
                 None
             }
@@ -89,13 +121,13 @@ fn bash_command_from_block(block: &VccBlock) -> Option<String> {
 fn path_from_block(block: &VccBlock) -> Option<String> {
     match block {
         VccBlock::ToolCall { args, .. } => extract_path(args),
-        VccBlock::Bash { command, .. } => {
-            command.split_whitespace().find_map(|tok| {
-                tok.contains('.')
-                    .then(|| tok.to_string())
-                    .filter(|t| t.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '.' || c == '/'))
+        VccBlock::Bash { command, .. } => command.split_whitespace().find_map(|tok| {
+            tok.contains('.').then(|| tok.to_string()).filter(|t| {
+                t.chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '.' || c == '/')
             })
-        }
+        }),
         _ => None,
     }
 }
@@ -119,7 +151,9 @@ fn score_block(block: &VccBlock, index: usize, total: usize, activity: &FileActi
         VccBlock::User { .. } => score += 18,
         VccBlock::Assistant { .. } => score += 10,
         VccBlock::ToolResult { .. } => score += 1,
-        VccBlock::Bash { command, exit_code, .. } => {
+        VccBlock::Bash {
+            command, exit_code, ..
+        } => {
             score += 8;
             if exit_code.is_some_and(|c| c != 0) {
                 score += 24;
@@ -180,7 +214,10 @@ fn score_block(block: &VccBlock, index: usize, total: usize, activity: &FileActi
 
 /// A ranked selection of brief blocks.
 #[must_use]
-pub fn select_ranked_brief_blocks(blocks: &[VccBlock], max_brief_chars: Option<usize>) -> Vec<VccBlock> {
+pub fn select_ranked_brief_blocks(
+    blocks: &[VccBlock],
+    max_brief_chars: Option<usize>,
+) -> Vec<VccBlock> {
     let max_blocks = DEFAULT_MAX_BLOCKS;
     // Fast path: nothing to trim.
     if blocks.len() <= max_blocks && max_brief_chars.is_none() {

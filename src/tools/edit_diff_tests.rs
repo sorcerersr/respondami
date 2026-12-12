@@ -28,7 +28,11 @@ fn bom_round_trip() {
     let original = "\u{FEFF}hello world";
     let (had_bom, text) = strip_bom(original);
     assert!(had_bom);
-    let restored = if had_bom { format!("\u{FEFF}{text}") } else { text.to_string() };
+    let restored = if had_bom {
+        format!("\u{FEFF}{text}")
+    } else {
+        text.to_string()
+    };
     assert_eq!(restored, original);
 }
 
@@ -220,7 +224,10 @@ fn apply_edits_empty_old_text() {
     let edits = vec![(String::new(), "world".to_string())];
     let result = apply_edits(content, &edits, "test.txt");
     assert!(result.is_err());
-    assert!(matches!(result.unwrap_err(), EditError::EmptyOldText { .. }));
+    assert!(matches!(
+        result.unwrap_err(),
+        EditError::EmptyOldText { .. }
+    ));
 }
 
 #[test]
@@ -299,7 +306,10 @@ fn generate_diff_produces_output() {
     let old = "line1\nline2\nline3\nline4\nline5\nline6\nline7\n";
     let new = "line1\nline2\nline3\nmodified\nline5\nline6\nline7\n";
     let diff = generate_diff(old, new, "test.txt");
-    assert!(diff.contains("test.txt"), "diff should contain filename: {diff:?}");
+    assert!(
+        diff.contains("test.txt"),
+        "diff should contain filename: {diff:?}"
+    );
     assert!(
         diff.contains("modified") || diff.contains("line4"),
         "diff should contain changed lines: {diff:?}"
@@ -321,12 +331,8 @@ fn line_count_mismatch_returns_internal_mismatch() {
     let base = "line1\nline2\n";
     let replacements: &[(usize, usize, &str)] = &[];
 
-    let result = apply_replacements_preserving_unchanged_lines(
-        original,
-        base,
-        replacements,
-        "test.txt",
-    );
+    let result =
+        apply_replacements_preserving_unchanged_lines(original, base, replacements, "test.txt");
 
     assert!(result.is_err());
     let err = result.unwrap_err();
@@ -358,6 +364,12 @@ fn internal_mismatch_error_message_is_descriptive() {
     let err = result.unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("file.rs"), "Message should contain file path");
-    assert!(msg.contains('3'), "Message should contain original line count");
-    assert!(msg.contains('2'), "Message should contain normalized line count");
+    assert!(
+        msg.contains('3'),
+        "Message should contain original line count"
+    );
+    assert!(
+        msg.contains('2'),
+        "Message should contain normalized line count"
+    );
 }

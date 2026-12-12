@@ -99,8 +99,8 @@ impl Drop for TerminalGuard {
 /// logging (never propagating) failures.
 pub fn production_sink() -> TeardownSink {
     Box::new(|step| {
-        use crossterm::execute;
         use crossterm::event::{DisableBracketedPaste, PopKeyboardEnhancementFlags};
+        use crossterm::execute;
         use crossterm::style::ResetColor;
         use crossterm::terminal::LeaveAlternateScreen;
         use std::io::stdout;

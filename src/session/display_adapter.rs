@@ -6,7 +6,7 @@
 
 use crate::session::{AgentMessage, DisplayKind, SessionEntry};
 use crate::tui::hook_display::HookDisplay;
-use crate::tui::messages::tool_call::{build_tool_call_variant, SubagentStatus, SubagentToolCall};
+use crate::tui::messages::tool_call::{SubagentStatus, SubagentToolCall, build_tool_call_variant};
 use crate::tui::messages::{
     AssistantMessage, ChatMessage, CompactionMessage, HookMessage, SkillActivationMessage,
     ToolCallMessage, UserMessage,
@@ -63,7 +63,11 @@ impl SessionDisplayAdapter {
         let subagent_ids: Vec<String> = entries
             .iter()
             .filter_map(|e| {
-                if let SessionEntry::Message { subagent_id: Some(id), .. } = e {
+                if let SessionEntry::Message {
+                    subagent_id: Some(id),
+                    ..
+                } = e
+                {
                     Some(id.clone())
                 } else {
                     None
@@ -78,7 +82,11 @@ impl SessionDisplayAdapter {
             let entry = &entries[i];
 
             // Group subagent entries into a single card.
-            if let SessionEntry::Message { subagent_id: Some(id), .. } = entry {
+            if let SessionEntry::Message {
+                subagent_id: Some(id),
+                ..
+            } = entry
+            {
                 let (card, next_i) = self.build_subagent_card(entries, i, id);
                 messages.push(card);
                 i = next_i;
@@ -124,7 +132,13 @@ impl SessionDisplayAdapter {
             // subagent compactions are part of the collapsed card). The
             // savings number is the persisted `tokens_saved` (M-1), not the
             // raw pre-compaction count.
-            if let SessionEntry::Compaction { tokens_saved, messages_removed, subagent_id: None, .. } = entry {
+            if let SessionEntry::Compaction {
+                tokens_saved,
+                messages_removed,
+                subagent_id: None,
+                ..
+            } = entry
+            {
                 messages.push(ChatMessage::Compaction(CompactionMessage {
                     tokens_saved: *tokens_saved,
                     message_count: *messages_removed,
@@ -184,7 +198,8 @@ impl SessionDisplayAdapter {
                     } => {
                         // The subagent card represents this call — skip the
                         // duplicate generic tool card (R-1).
-                        if tool_name == "agent" && subagent_ids.iter().any(|id| id == tool_call_id) {
+                        if tool_name == "agent" && subagent_ids.iter().any(|id| id == tool_call_id)
+                        {
                             i += 1;
                             continue;
                         }
@@ -233,14 +248,15 @@ impl SessionDisplayAdapter {
         let mut end = start;
         while end < entries.len() {
             match &entries[end] {
-                SessionEntry::Message { subagent_id: sid, .. }
-                    if sid.as_deref() == Some(subagent_id) =>
-                {
+                SessionEntry::Message {
+                    subagent_id: sid, ..
+                } if sid.as_deref() == Some(subagent_id) => {
                     end += 1;
                 }
-                SessionEntry::Compaction { subagent_id: Some(sid), .. }
-                    if sid == subagent_id =>
-                {
+                SessionEntry::Compaction {
+                    subagent_id: Some(sid),
+                    ..
+                } if sid == subagent_id => {
                     end += 1;
                 }
                 _ => break,
@@ -261,7 +277,9 @@ impl SessionDisplayAdapter {
                         task = content.clone();
                     }
                     AgentMessage::Assistant {
-                        content: blocks, usage, ..
+                        content: blocks,
+                        usage,
+                        ..
                     } => {
                         if let Some(u) = usage {
                             prompt_tokens = u.prompt_tokens;
@@ -328,7 +346,12 @@ impl SessionDisplayAdapter {
             transcript: Vec::new(),
         };
 
-        (ChatMessage::ToolCall(ToolCallMessage { variant: crate::tui::messages::tool_call::ToolCallVariant::Subagent(card) }), end)
+        (
+            ChatMessage::ToolCall(ToolCallMessage {
+                variant: crate::tui::messages::tool_call::ToolCallVariant::Subagent(card),
+            }),
+            end,
+        )
     }
 
     /// Find the parent `agent` Tool entry for a subagent id: the Tool entry
@@ -341,14 +364,15 @@ impl SessionDisplayAdapter {
     ) -> Option<(serde_json::Value, bool, bool)> {
         entries.iter().find_map(|entry| {
             if let SessionEntry::Message {
-                message: AgentMessage::Tool {
-                    tool_call_id,
-                    tool_name,
-                    tool_arguments,
-                    has_error,
-                    cancelled,
-                    ..
-                },
+                message:
+                    AgentMessage::Tool {
+                        tool_call_id,
+                        tool_name,
+                        tool_arguments,
+                        has_error,
+                        cancelled,
+                        ..
+                    },
                 ..
             } = entry
                 && tool_name == "agent"

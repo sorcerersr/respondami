@@ -74,7 +74,15 @@ impl CompactionStrategy for LlmCompaction {
         // main-thread floor (review L-2).
         let kept_message_count = entries[cut_index..boundary_end]
             .iter()
-            .filter(|e| matches!(e, SessionEntry::Message { subagent_id: None, .. }))
+            .filter(|e| {
+                matches!(
+                    e,
+                    SessionEntry::Message {
+                        subagent_id: None,
+                        ..
+                    }
+                )
+            })
             .count();
         if kept_message_count < CompactionSettings::MIN_KEEP_MESSAGES {
             return Err(anyhow::anyhow!(
@@ -161,7 +169,10 @@ impl CompactionStrategy for LlmCompaction {
 
 impl LlmCompaction {
     /// Estimate tokens from entries (used by `compute` which has no `SessionStore`).
-    pub(crate) fn estimate_tokens_from_entries(entries: &[SessionEntry], system_overhead: u32) -> u32 {
+    pub(crate) fn estimate_tokens_from_entries(
+        entries: &[SessionEntry],
+        system_overhead: u32,
+    ) -> u32 {
         // Try to get actual usage from the last Assistant message
         for entry in entries.iter().rev() {
             if let SessionEntry::Message {
@@ -178,16 +189,20 @@ impl LlmCompaction {
         // Fallback: character estimates + system overhead + image tokens
         let mut total: u32 = 0;
         for entry in entries {
-            if let SessionEntry::Message { message, subagent_id: None, .. } = entry {
+            if let SessionEntry::Message {
+                message,
+                subagent_id: None,
+                ..
+            } = entry
+            {
                 total += CompactionSettings::estimate_tokens(message.content());
                 let images: &[crate::image::ImageContent] = match message {
                     AgentMessage::Tool { images, .. } => images,
                     _ => &[],
                 };
                 for img in images {
-                    total = total.saturating_add(crate::image::estimate_image_tokens(
-                        img.width, img.height,
-                    ));
+                    total = total
+                        .saturating_add(crate::image::estimate_image_tokens(img.width, img.height));
                 }
             }
         }
@@ -224,7 +239,13 @@ impl LlmCompaction {
             // Stop at compaction boundaries — never cut through previous compaction.
             // Subagent-tagged compactions are display-only and must not anchor
             // the main cut (review M-1).
-            if matches!(entry, SessionEntry::Compaction { subagent_id: None, .. }) {
+            if matches!(
+                entry,
+                SessionEntry::Compaction {
+                    subagent_id: None,
+                    ..
+                }
+            ) {
                 break;
             }
 
@@ -360,7 +381,12 @@ impl LlmCompaction {
             if i >= cut_index {
                 break;
             }
-            if let SessionEntry::Message { message, subagent_id: None, .. } = entry {
+            if let SessionEntry::Message {
+                message,
+                subagent_id: None,
+                ..
+            } = entry
+            {
                 match message {
                     AgentMessage::System { content } => {
                         lines.push(format!("[System] {content}"));
@@ -428,7 +454,11 @@ impl LlmCompaction {
             if i >= cut_index {
                 break;
             }
-            if let SessionEntry::Message { message, subagent_id: None, .. } = entry
+            if let SessionEntry::Message {
+                message,
+                subagent_id: None,
+                ..
+            } = entry
                 && let AgentMessage::Assistant {
                     content: blocks, ..
                 } = message

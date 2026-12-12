@@ -26,7 +26,10 @@ fn head_truncate_zero_budget_is_empty() {
 fn head_truncate_cuts_on_slash_boundary() {
     // The raw tail would be "call/mod.rs"; the leading partial segment is
     // dropped so no path name is split mid-word.
-    assert_eq!(head_truncate("src/tui/messages/tool_call/mod.rs", 12), "…mod.rs");
+    assert_eq!(
+        head_truncate("src/tui/messages/tool_call/mod.rs", 12),
+        "…mod.rs"
+    );
 }
 
 #[test]
@@ -54,8 +57,14 @@ fn tail_truncate_zero_budget_is_empty() {
 
 #[test]
 fn tail_truncate_keeps_head() {
-    assert_eq!(tail_truncate("git status --short && ls -la", 10), "git statu…");
-    assert_eq!(tail_truncate("git status --short && ls -la", 10).width(), 10);
+    assert_eq!(
+        tail_truncate("git status --short && ls -la", 10),
+        "git statu…"
+    );
+    assert_eq!(
+        tail_truncate("git status --short && ls -la", 10).width(),
+        10
+    );
 }
 
 #[test]
@@ -78,7 +87,11 @@ fn compose_header_truncates_path_and_keeps_range() {
     let got = compose_header("read: ", long, " :100-149", 30, TruncCut::Head);
     assert!(got.starts_with("read: …"), "unexpected: {got:?}");
     assert!(got.ends_with(" :100-149"), "range lost: {got:?}");
-    assert!(got.width() <= 29, "overflowed: {got:?} ({} cols)", got.width());
+    assert!(
+        got.width() <= 29,
+        "overflowed: {got:?} ({} cols)",
+        got.width()
+    );
 }
 
 #[test]
@@ -176,7 +189,11 @@ fn tail_truncate_never_exceeds_budget_with_variation_selectors() {
 #[test]
 fn truncate_helpers_stay_in_budget_on_grapheme_clusters() {
     let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
-    assert_eq!(family.width(), 2, "precondition: the family measures 2 cols");
+    assert_eq!(
+        family.width(),
+        2,
+        "precondition: the family measures 2 cols"
+    );
     let wave = "\u{1F44B}\u{1F3FD}";
     assert_eq!(wave.width(), 2, "precondition: skin-tone wave is 2 cols");
 

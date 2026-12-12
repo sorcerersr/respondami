@@ -5,94 +5,88 @@ use super::modal::ModalLayer;
 use crate::tui::AppState;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
-    fn make_key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
-        KeyEvent {
-            code,
-            modifiers,
-            kind: KeyEventKind::Press,
-            state: KeyEventState::NONE,
-        }
+fn make_key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+    KeyEvent {
+        code,
+        modifiers,
+        kind: KeyEventKind::Press,
+        state: KeyEventState::NONE,
     }
+}
 
-    #[tokio::test]
-    async
-    fn ctrl_d_always_quit() {
-        // Ctrl+D should always return true (quit) regardless of modal state
-        let key = make_key(KeyCode::Char('d'), KeyModifiers::CONTROL);
-        assert_eq!(key.code, KeyCode::Char('d'));
-        assert!(key.modifiers.contains(KeyModifiers::CONTROL));
-    }
+#[tokio::test]
+async fn ctrl_d_always_quit() {
+    // Ctrl+D should always return true (quit) regardless of modal state
+    let key = make_key(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    assert_eq!(key.code, KeyCode::Char('d'));
+    assert!(key.modifiers.contains(KeyModifiers::CONTROL));
+}
 
-    #[tokio::test]
-    async
-    fn page_up_down_blocked_in_modal() {
-        // When modal is open, PgUp/PgDown should not scroll
-        let _layer = ModalLayer::new();
-        // We can't test with a full App, but we can verify the modal check logic
-        let modal_states = vec![
-            AppState::SessionSelect,
-            AppState::InitPopup,
-            AppState::CommandPalette,
-            AppState::HelpPopup,
-        ];
-        for state in modal_states {
-            assert!(
-                matches!(
-                    state,
-                    AppState::SessionSelect
-                        | AppState::InitPopup
-                        | AppState::CommandPalette
-                        | AppState::HelpPopup
-                ),
-                "{state:?} should be a modal state"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async
-    fn token_stats_dialog_is_modal() {
-        // L-2: `is_modal_open` now delegates to `App::is_modal`, which covers
-        // `TokenStatsDialog` (the old local predicate missed it, so PgUp/PgDown
-        // and F1 were not blocked while the token stats dialog was open).
-        let mut app = crate::tui::App::new(
-            crate::config::Config::default(),
-            std::path::PathBuf::from("."),
-        ).await;
-        app.modal.state = AppState::TokenStatsDialog;
+#[tokio::test]
+async fn page_up_down_blocked_in_modal() {
+    // When modal is open, PgUp/PgDown should not scroll
+    let _layer = ModalLayer::new();
+    // We can't test with a full App, but we can verify the modal check logic
+    let modal_states = vec![
+        AppState::SessionSelect,
+        AppState::InitPopup,
+        AppState::CommandPalette,
+        AppState::HelpPopup,
+    ];
+    for state in modal_states {
         assert!(
-            app.is_modal(),
-            "TokenStatsDialog must be treated as a modal state"
+            matches!(
+                state,
+                AppState::SessionSelect
+                    | AppState::InitPopup
+                    | AppState::CommandPalette
+                    | AppState::HelpPopup
+            ),
+            "{state:?} should be a modal state"
         );
     }
+}
 
-    #[tokio::test]
-    async
-    fn f1_opens_help_popup() {
-        let key = make_key(KeyCode::F(1), KeyModifiers::NONE);
-        assert_eq!(key.code, KeyCode::F(1));
-        assert!(!key.modifiers.contains(KeyModifiers::CONTROL));
-    }
+#[tokio::test]
+async fn token_stats_dialog_is_modal() {
+    // L-2: `is_modal_open` now delegates to `App::is_modal`, which covers
+    // `TokenStatsDialog` (the old local predicate missed it, so PgUp/PgDown
+    // and F1 were not blocked while the token stats dialog was open).
+    let mut app = crate::tui::App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.modal.state = AppState::TokenStatsDialog;
+    assert!(
+        app.is_modal(),
+        "TokenStatsDialog must be treated as a modal state"
+    );
+}
 
-    #[tokio::test]
-    async
-    fn esc_closes_help_popup() {
-        let key = make_key(KeyCode::Esc, KeyModifiers::NONE);
-        assert_eq!(key.code, KeyCode::Esc);
-    }
+#[tokio::test]
+async fn f1_opens_help_popup() {
+    let key = make_key(KeyCode::F(1), KeyModifiers::NONE);
+    assert_eq!(key.code, KeyCode::F(1));
+    assert!(!key.modifiers.contains(KeyModifiers::CONTROL));
+}
 
-    #[tokio::test]
-    async
-    fn ctrl_o_toggles_thinking_display() {
-        let key = make_key(KeyCode::Char('o'), KeyModifiers::CONTROL);
-        assert_eq!(key.code, KeyCode::Char('o'));
-        assert!(key.modifiers.contains(KeyModifiers::CONTROL));
-    }
+#[tokio::test]
+async fn esc_closes_help_popup() {
+    let key = make_key(KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(key.code, KeyCode::Esc);
+}
 
-    #[tokio::test]
-    async
-    fn ctrl_t_toggles_tool_output() {
-        let key = make_key(KeyCode::Char('t'), KeyModifiers::CONTROL);
-        assert_eq!(key.code, KeyCode::Char('t'));
-        assert!(key.modifiers.contains(KeyModifiers::CONTROL));
-    }
+#[tokio::test]
+async fn ctrl_o_toggles_thinking_display() {
+    let key = make_key(KeyCode::Char('o'), KeyModifiers::CONTROL);
+    assert_eq!(key.code, KeyCode::Char('o'));
+    assert!(key.modifiers.contains(KeyModifiers::CONTROL));
+}
+
+#[tokio::test]
+async fn ctrl_t_toggles_tool_output() {
+    let key = make_key(KeyCode::Char('t'), KeyModifiers::CONTROL);
+    assert_eq!(key.code, KeyCode::Char('t'));
+    assert!(key.modifiers.contains(KeyModifiers::CONTROL));
+}

@@ -187,8 +187,18 @@ impl ToolHandler for BashTool {
         // a completed handle enters `Stage::Consumed` and tokio panics on the
         // second read.
         let mut readers = JoinSet::new();
-        readers.spawn(read_stream(stdout, tx_stdout, cancel_stdout, output_buf.clone()));
-        readers.spawn(read_stream(stderr, tx_stderr, cancel_stderr, output_buf.clone()));
+        readers.spawn(read_stream(
+            stdout,
+            tx_stdout,
+            cancel_stdout,
+            output_buf.clone(),
+        ));
+        readers.spawn(read_stream(
+            stderr,
+            tx_stderr,
+            cancel_stderr,
+            output_buf.clone(),
+        ));
 
         // Poll cancellation in a loop — fires when CancelGuard is set
         let cancel_fut = async {
@@ -220,13 +230,11 @@ impl ToolHandler for BashTool {
                 // within milliseconds. A grandchild holding the pipes would
                 // block them forever — bound the wait, then kill the group
                 // and give the readers a bounded flush window.
-                let drained =
-                    tokio::time::timeout(DRAIN_GRACE, drain_readers(&mut readers)).await;
+                let drained = tokio::time::timeout(DRAIN_GRACE, drain_readers(&mut readers)).await;
 
                 if drained.is_err() {
                     kill_lingering_group(pgid);
-                    let _ =
-                        tokio::time::timeout(FLUSH_GRACE, drain_readers(&mut readers)).await;
+                    let _ = tokio::time::timeout(FLUSH_GRACE, drain_readers(&mut readers)).await;
                 }
 
                 let exit_code = match status {
@@ -244,7 +252,10 @@ impl ToolHandler for BashTool {
                 let _ = tokio::time::timeout(FLUSH_GRACE, drain_readers(&mut readers)).await;
 
                 let combined = take_output(&output_buf);
-                Err(anyhow::anyhow!(build_timeout_output(combined, timeout_secs)))
+                Err(anyhow::anyhow!(build_timeout_output(
+                    combined,
+                    timeout_secs
+                )))
             }
             Outcome::Cancelled => {
                 // Unchanged: kill the whole process group, discard partial output.
@@ -315,7 +326,9 @@ fn kill_lingering_group(_pgid: Option<u32>) {}
 /// Recovers from a poisoned lock: the critical section is a plain struct
 /// move, so a panic elsewhere says nothing about the buffer's contents.
 fn take_output(buf: &Mutex<OutputBuffer>) -> OutputBuffer {
-    let mut guard = buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = buf
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     std::mem::take(&mut *guard)
 }
 
@@ -443,14 +456,14 @@ pub(crate) fn strip_ansi(input: &str) -> String {
                 // Already the complete introducer — skip until terminator
                 loop {
                     match iter.next() {
-                        Some('\x07') => break,       // BEL terminator
+                        Some('\x07') => break, // BEL terminator
                         Some('\x1b') => {
                             if iter.peek() == Some(&'\\') {
                                 iter.next(); // ESC\\ ST terminator
                             }
                             break;
                         }
-                        Some('\u{9C}') => break,    // C1 ST terminator
+                        Some('\u{9C}') => break, // C1 ST terminator
                         Some(_) => continue,
                         None => break,
                     }
@@ -464,14 +477,14 @@ pub(crate) fn strip_ansi(input: &str) -> String {
                         iter.next(); // consume ']'
                         loop {
                             match iter.next() {
-                                Some('\x07') => break,       // BEL terminator
+                                Some('\x07') => break, // BEL terminator
                                 Some('\x1b') => {
                                     if iter.peek() == Some(&'\\') {
                                         iter.next(); // ESC\\ ST terminator
                                     }
                                     break;
                                 }
-                                Some('\u{9C}') => break,    // C1 ST terminator
+                                Some('\u{9C}') => break, // C1 ST terminator
                                 Some(_) => continue,
                                 None => break,
                             }
@@ -588,7 +601,10 @@ pub(crate) async fn read_stream(
         chunk.clear();
         // Bound each read: a stream with no newlines must not accumulate
         // without limit in a single chunk allocation.
-        match (&mut reader).take(MAX_OUTPUT_BYTES as u64).read_until(b'\n', &mut chunk).await
+        match (&mut reader)
+            .take(MAX_OUTPUT_BYTES as u64)
+            .read_until(b'\n', &mut chunk)
+            .await
         {
             Ok(0) => break, // EOF
             Ok(_) => {
@@ -599,7 +615,9 @@ pub(crate) async fn read_stream(
                 // The guard is scoped to this block so it never spans the
                 // `tx.send` await below (the future must stay Send).
                 let overflowed = {
-                    let mut guard = buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut guard = buf
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     guard.total_bytes += chunk.len();
                     if !guard.overflowed {
                         if guard.text.len() < MAX_OUTPUT_BYTES {

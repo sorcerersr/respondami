@@ -75,8 +75,7 @@ pub fn wrapped_line_count(text: &str, width: u16, trim: bool) -> usize {
 
         // Overflow conditions mirror WordWrapper exactly: each compares the
         // pending segment content against the limit on a fresh line.
-        let trimmed_overflow =
-            line_width == 0 && trim && word_width + symbol_width > max_width;
+        let trimmed_overflow = line_width == 0 && trim && word_width + symbol_width > max_width;
         let whitespace_overflow =
             line_width == 0 && trim && whitespace_width + symbol_width > max_width;
         let untrimmed_overflow =
@@ -94,8 +93,8 @@ pub fn wrapped_line_count(text: &str, width: u16, trim: bool) -> usize {
         }
 
         let line_full = line_width >= max_width;
-        let pending_word_overflow = symbol_width > 0
-            && line_width + whitespace_width + word_width >= max_width;
+        let pending_word_overflow =
+            symbol_width > 0 && line_width + whitespace_width + word_width >= max_width;
 
         // Flush the line when it is full or the pending word would overflow.
         if line_full || pending_word_overflow {

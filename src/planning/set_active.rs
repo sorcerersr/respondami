@@ -4,9 +4,7 @@
 
 use std::path::Path;
 
-use crate::planning::state::{
-    is_valid_plan_id, planning_root, ACTIVE_PLAN_FILE,
-};
+use crate::planning::state::{ACTIVE_PLAN_FILE, is_valid_plan_id, planning_root};
 
 /// `set_active_plan`: show or set the active plan.
 ///
@@ -26,10 +24,7 @@ pub fn set_active_plan(cwd: &Path, plan_id: Option<&str>) -> String {
             return "No active plan set.".to_string();
         }
         if is_valid_plan_id(id) && root.join(id).join("task_plan.md").exists() {
-            return format!(
-                "Active plan: {id}\nPath: {}",
-                root.join(id).display()
-            );
+            return format!("Active plan: {id}\nPath: {}", root.join(id).display());
         }
         return format!(
             "Active plan pointer is stale: {id} (no such plan). Run set_active with a valid plan id."

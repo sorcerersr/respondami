@@ -4,56 +4,56 @@
 use super::layout::LayoutRenderer;
 use crate::agent::token_estimation::TokenEstimator;
 
-    #[tokio::test]
-    async fn input_area_height_empty_is_minimum() {
-        assert_eq!(LayoutRenderer::input_area_height_for("", 80), 1);
-    }
+#[tokio::test]
+async fn input_area_height_empty_is_minimum() {
+    assert_eq!(LayoutRenderer::input_area_height_for("", 80), 1);
+}
 
-    #[tokio::test]
-    async fn input_area_height_short_line_is_minimum() {
-        assert_eq!(LayoutRenderer::input_area_height_for("hello", 80), 1);
-    }
+#[tokio::test]
+async fn input_area_height_short_line_is_minimum() {
+    assert_eq!(LayoutRenderer::input_area_height_for("hello", 80), 1);
+}
 
-    #[tokio::test]
-    async fn input_area_height_wraps_long_line() {
-        // 80 chars at width 20 = 4 visual lines → capped at 4
-        let input = "a".repeat(80);
-        assert_eq!(LayoutRenderer::input_area_height_for(&input, 20), 4);
-    }
+#[tokio::test]
+async fn input_area_height_wraps_long_line() {
+    // 80 chars at width 20 = 4 visual lines → capped at 4
+    let input = "a".repeat(80);
+    assert_eq!(LayoutRenderer::input_area_height_for(&input, 20), 4);
+}
 
-    #[tokio::test]
-    async fn input_area_height_capped_at_max() {
-        // 200 chars at width 10 = 20 visual lines → capped at 6
-        let input = "a".repeat(200);
-        assert_eq!(LayoutRenderer::input_area_height_for(&input, 10), 6);
-    }
+#[tokio::test]
+async fn input_area_height_capped_at_max() {
+    // 200 chars at width 10 = 20 visual lines → capped at 6
+    let input = "a".repeat(200);
+    assert_eq!(LayoutRenderer::input_area_height_for(&input, 10), 6);
+}
 
-    #[tokio::test]
-    async fn input_area_height_multiline_no_wrap() {
-        // 3 short lines at width 80 = 3 visual lines
-        let input = "line1\nline2\nline3";
-        assert_eq!(LayoutRenderer::input_area_height_for(input, 80), 3);
-    }
+#[tokio::test]
+async fn input_area_height_multiline_no_wrap() {
+    // 3 short lines at width 80 = 3 visual lines
+    let input = "line1\nline2\nline3";
+    assert_eq!(LayoutRenderer::input_area_height_for(input, 80), 3);
+}
 
-    #[tokio::test]
-    async fn input_area_height_multiline_with_wrap() {
-        // "a".repeat(20) = 2 visual lines at width 10
-        // "b".repeat(10) = 1 visual line at width 10
-        // Total: 3 visual lines
-        let line1 = "a".repeat(20);
-        let line2 = "b".repeat(10);
-        let input = format!("{line1}\n{line2}");
-        assert_eq!(LayoutRenderer::input_area_height_for(&input, 10), 3);
-    }
+#[tokio::test]
+async fn input_area_height_multiline_with_wrap() {
+    // "a".repeat(20) = 2 visual lines at width 10
+    // "b".repeat(10) = 1 visual line at width 10
+    // Total: 3 visual lines
+    let line1 = "a".repeat(20);
+    let line2 = "b".repeat(10);
+    let input = format!("{line1}\n{line2}");
+    assert_eq!(LayoutRenderer::input_area_height_for(&input, 10), 3);
+}
 
-    #[tokio::test]
-    async fn input_area_height_zero_width_uses_minimum() {
-        // wrap_width.max(1) guards against zero
-        let input = "hello";
-        let result = LayoutRenderer::input_area_height_for(input, 0);
-        // width 1 → 5 visual lines (h,e,l,l,o) → capped at 5
-        assert_eq!(result, 5);
-    }
+#[tokio::test]
+async fn input_area_height_zero_width_uses_minimum() {
+    // wrap_width.max(1) guards against zero
+    let input = "hello";
+    let result = LayoutRenderer::input_area_height_for(input, 0);
+    // width 1 → 5 visual lines (h,e,l,l,o) → capped at 5
+    assert_eq!(result, 5);
+}
 
 // Model select 3-column table tests
 
@@ -61,9 +61,9 @@ use crate::config::{Config, ModelConfig};
 use crate::provider::{DiscoveredModel, LlamaCppSettings, ProviderSettings};
 use crate::tui::App;
 use crate::tui::theme::Theme;
+use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
-use ratatui::Terminal;
 
 /// Build an llamacpp app with the given discovered models and picker list.
 async fn llamacpp_app(discovered: Vec<DiscoveredModel>, models: Vec<String>, index: usize) -> App {
@@ -126,14 +126,17 @@ fn render_grid(app: &mut App) -> Vec<String> {
 
 #[tokio::test]
 async fn model_select_header_row_present() {
-    let mut app = llamacpp_app(        vec![DiscoveredModel {
+    let mut app = llamacpp_app(
+        vec![DiscoveredModel {
             name: "coder-27b".into(),
             context_length: Some(4096),
             loaded: Some(true),
             vision: Some(true),
         }],
         vec!["coder-27b".into()],
-        0,).await;
+        0,
+    )
+    .await;
     let grid = render_grid(&mut app);
     // The header row contains the three column labels.
     let header = grid
@@ -148,7 +151,8 @@ async fn model_select_header_row_present() {
 async fn model_select_name_column_aligned() {
     // Two models of different lengths; the Name column must start at the same
     // x on the header row and on every model row.
-    let mut app = llamacpp_app(        vec![
+    let mut app = llamacpp_app(
+        vec![
             DiscoveredModel {
                 name: "alpha".into(),
                 context_length: None,
@@ -163,7 +167,9 @@ async fn model_select_name_column_aligned() {
             },
         ],
         vec!["alpha".into(), "bravo-longer-model-name".into()],
-        0,).await;
+        0,
+    )
+    .await;
     let grid = render_grid(&mut app);
     let header = grid.iter().find(|r| r.contains("Name")).unwrap();
     // Visual (char) column of the Name header — byte offsets differ between
@@ -186,7 +192,8 @@ async fn model_select_name_column_aligned() {
 
 #[tokio::test]
 async fn model_select_loaded_icons_llamacpp() {
-    let mut app = llamacpp_app(        vec![
+    let mut app = llamacpp_app(
+        vec![
             DiscoveredModel {
                 name: "loaded".into(),
                 context_length: None,
@@ -207,14 +214,22 @@ async fn model_select_loaded_icons_llamacpp() {
             },
         ],
         vec!["loaded".into(), "unloaded".into(), "unknown".into()],
-        0,).await;
+        0,
+    )
+    .await;
     let grid = render_grid(&mut app);
     let loaded_row = grid.iter().find(|r| r.contains("loaded")).unwrap();
     assert!(loaded_row.contains('●'), "loaded row has ●: {loaded_row}");
     let unloaded_row = grid.iter().find(|r| r.contains("unloaded")).unwrap();
-    assert!(unloaded_row.contains('○'), "unloaded row has ○: {unloaded_row}");
+    assert!(
+        unloaded_row.contains('○'),
+        "unloaded row has ○: {unloaded_row}"
+    );
     let unknown_row = grid.iter().find(|r| r.contains("unknown")).unwrap();
-    assert!(unknown_row.contains('?'), "unknown row has ?: {unknown_row}");
+    assert!(
+        unknown_row.contains('?'),
+        "unknown row has ?: {unknown_row}"
+    );
 }
 
 #[tokio::test]
@@ -236,7 +251,10 @@ async fn model_select_vision_column() {
     assert!(vision_row.contains('◉'), "vision row has ◉: {vision_row}");
     let text_row = grid.iter().find(|r| r.contains("text")).unwrap();
     // The Vision column shows a dash when not supported.
-    assert!(text_row.contains('-'), "text row has '-' vision: {text_row}");
+    assert!(
+        text_row.contains('-'),
+        "text row has '-' vision: {text_row}"
+    );
 }
 
 #[tokio::test]
@@ -262,23 +280,32 @@ async fn model_select_selected_row_arrow() {
     .await;
     let grid = render_grid(&mut app);
     let selected_row = grid.iter().find(|r| r.contains("second")).unwrap();
-    assert!(selected_row.contains('→'), "selected row has →: {selected_row}");
+    assert!(
+        selected_row.contains('→'),
+        "selected row has →: {selected_row}"
+    );
     let other_row = grid.iter().find(|r| r.contains("first")).unwrap();
-    assert!(!other_row.contains('→'), "unselected row has no →: {other_row}");
+    assert!(
+        !other_row.contains('→'),
+        "unselected row has no →: {other_row}"
+    );
 }
 
 #[tokio::test]
 async fn model_select_long_name_truncated() {
     // A name far longer than the clamped popup width must be front-truncated.
     let long = "x".repeat(200);
-    let mut app = llamacpp_app(        vec![DiscoveredModel {
+    let mut app = llamacpp_app(
+        vec![DiscoveredModel {
             name: long.clone(),
             context_length: None,
             loaded: Some(true),
             vision: None,
         }],
         vec![long.clone()],
-        0,).await;
+        0,
+    )
+    .await;
     let grid = render_grid(&mut app);
     let row = grid
         .iter()
@@ -314,13 +341,28 @@ async fn total_height_includes_separators() {
 
     let theme = Theme::gh_dark();
     let messages = vec![
-        ChatMessage::User(UserMessage { content: "one".into() }),
-        ChatMessage::User(UserMessage { content: "two".into() }),
-        ChatMessage::User(UserMessage { content: "three".into() }),
+        ChatMessage::User(UserMessage {
+            content: "one".into(),
+        }),
+        ChatMessage::User(UserMessage {
+            content: "two".into(),
+        }),
+        ChatMessage::User(UserMessage {
+            content: "three".into(),
+        }),
     ];
     let sum: usize = messages
         .iter()
-        .map(|m| m.height(80, ThinkingDisplay::Collapsed, 10, HookDisplay::Minimal, &theme, &TokenEstimator::default()))
+        .map(|m| {
+            m.height(
+                80,
+                ThinkingDisplay::Collapsed,
+                10,
+                HookDisplay::Minimal,
+                &theme,
+                &TokenEstimator::default(),
+            )
+        })
         .sum();
     let total = ChatRenderer::total_height(
         &messages,
@@ -346,7 +388,9 @@ async fn render_empty_assistant_row_is_theme_bg() {
     let mut app = App::new(Config::default(), std::path::PathBuf::from(".")).await;
     app.chat
         .chat_messages
-        .push(ChatMessage::Assistant(AssistantMessage { content: String::new() }));
+        .push(ChatMessage::Assistant(AssistantMessage {
+            content: String::new(),
+        }));
 
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("test terminal");
@@ -376,12 +420,12 @@ async fn render_separator_rows_are_theme_bg() {
     let width = 40u16;
     let height = 10u16;
     let mut app = App::new(Config::default(), std::path::PathBuf::from(".")).await;
-    app.chat
-        .chat_messages
-        .push(ChatMessage::User(UserMessage { content: "one".into() }));
-    app.chat
-        .chat_messages
-        .push(ChatMessage::User(UserMessage { content: "two".into() }));
+    app.chat.chat_messages.push(ChatMessage::User(UserMessage {
+        content: "one".into(),
+    }));
+    app.chat.chat_messages.push(ChatMessage::User(UserMessage {
+        content: "two".into(),
+    }));
 
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("test terminal");
@@ -394,16 +438,14 @@ async fn render_separator_rows_are_theme_bg() {
     let buf = terminal.backend().buffer();
     // The first message's height is computed via `height()`; the separator
     // sits on the row immediately after it (`sep_y`).
-    let msg_h = app.chat
-        .chat_messages[0]
-        .height(
-            width as usize,
-            crate::tui::thinking_display::ThinkingDisplay::Collapsed,
-            10,
-            crate::tui::hook_display::HookDisplay::Minimal,
-            &theme,
-            &TokenEstimator::default(),
-        );
+    let msg_h = app.chat.chat_messages[0].height(
+        width as usize,
+        crate::tui::thinking_display::ThinkingDisplay::Collapsed,
+        10,
+        crate::tui::hook_display::HookDisplay::Minimal,
+        &theme,
+        &TokenEstimator::default(),
+    );
     let sep_y = msg_h as u16;
     for x in 0..width {
         assert_eq!(
@@ -413,4 +455,3 @@ async fn render_separator_rows_are_theme_bg() {
         );
     }
 }
-

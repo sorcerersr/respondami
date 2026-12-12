@@ -8,11 +8,11 @@ use std::collections::HashSet;
 use std::hash::BuildHasher;
 use std::time::{Duration, Instant};
 
+use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
-use ratatui::Frame;
 use tachyonfx::{EffectTimer, Interpolation, Motion, fx};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -67,7 +67,7 @@ fn get_git_branch() -> Option<GitBranch> {
             }
         }
         Ok(_) => Some(GitBranch::Error), // git ran but failed
-        Err(_) => None, // git not found
+        Err(_) => None,                  // git not found
     }
 }
 
@@ -187,10 +187,10 @@ pub(crate) fn format_k(value: u32) -> String {
 #[must_use]
 pub fn get_activity(state: &AppState, theme: &Theme) -> (&'static str, Color, bool) {
     match state {
-        AppState::Streaming     => ("◐ Streaming ◐", theme.blue, true),
-        AppState::ToolExec      => ("◆ Tool Exec ◆", theme.orange, true),
-        AppState::Subagent      => ("◐ Subagent ◐", theme.purple, true),
-        AppState::Compacting    => ("◎ Compacting ◎", theme.purple, true),
+        AppState::Streaming => ("◐ Streaming ◐", theme.blue, true),
+        AppState::ToolExec => ("◆ Tool Exec ◆", theme.orange, true),
+        AppState::Subagent => ("◐ Subagent ◐", theme.purple, true),
+        AppState::Compacting => ("◎ Compacting ◎", theme.purple, true),
         _ => ("● Ready ●", theme.green, false),
     }
 }
@@ -434,7 +434,12 @@ pub(crate) fn build_status_spans(
 ) -> Vec<Span<'static>> {
     let mut spans: Vec<Span<'_>> = Vec::new();
     spans.extend(build_mode_spans(app.mode, theme, compact));
-    spans.extend(build_phase_spans(&app.active_skills, v.sub_phase, theme, compact));
+    spans.extend(build_phase_spans(
+        &app.active_skills,
+        v.sub_phase,
+        theme,
+        compact,
+    ));
     if !compact {
         spans.push(Span::styled(
             " ",
@@ -564,12 +569,8 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &mut App, theme: &T
         }
 
         // Render the transient message
-        let msg_line = Line::from(Span::styled(
-            msg,
-            Style::default().fg(theme.text_muted),
-        ));
-        let paragraph = Paragraph::new(msg_line)
-            .style(Style::default().bg(theme.bg));
+        let msg_line = Line::from(Span::styled(msg, Style::default().fg(theme.text_muted)));
+        let paragraph = Paragraph::new(msg_line).style(Style::default().bg(theme.bg));
         frame.render_widget(paragraph, area);
         return;
     }
@@ -661,9 +662,13 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &mut App, theme: &T
     // Activity indicator: animated sweep for working states, static for idle
     let (activity_label, activity_color, is_active) = get_activity(&app.modal.state, theme);
     let activity_spans = if is_active {
-        app.ui.activity_indicator.render_spans(activity_label, activity_color, theme)
+        app.ui
+            .activity_indicator
+            .render_spans(activity_label, activity_color, theme)
     } else {
-        app.ui.activity_indicator.render_static(activity_label, activity_color, theme)
+        app.ui
+            .activity_indicator
+            .render_static(activity_label, activity_color, theme)
     };
 
     // The `impl` sub-phase `(N/M)` is read from the active plan (1s TTL cache).
@@ -688,7 +693,6 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &mut App, theme: &T
     // line does, with cwd/branch truncation as a safety net (R-1, R-3).
     let status_line = choose_status_line(app, &values, theme, usize::from(area.width));
 
-    let paragraph = Paragraph::new(status_line)
-        .style(Style::default().bg(theme.bg));
+    let paragraph = Paragraph::new(status_line).style(Style::default().bg(theme.bg));
     frame.render_widget(paragraph, area);
 }

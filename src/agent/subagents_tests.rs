@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use tokio::sync::{mpsc, watch};
 
 use super::subagents::{
-    BUILT_IN_SUBAGENTS, build_filtered_registry, final_text, find_subagent, spawn_subagent,
-    AgentTool, SubagentOutcome,
+    AgentTool, BUILT_IN_SUBAGENTS, SubagentOutcome, build_filtered_registry, final_text,
+    find_subagent, spawn_subagent,
 };
 use crate::config::Config;
 use crate::provider::{
@@ -32,9 +32,17 @@ fn built_ins_have_expected_names() {
 #[test]
 fn built_ins_have_non_empty_prompts_and_toolsets() {
     for s in BUILT_IN_SUBAGENTS {
-        assert!(!s.system_prompt.trim().is_empty(), "{}: empty prompt", s.name);
+        assert!(
+            !s.system_prompt.trim().is_empty(),
+            "{}: empty prompt",
+            s.name
+        );
         assert!(!s.toolset.is_empty(), "{}: empty toolset", s.name);
-        assert!(!s.description.trim().is_empty(), "{}: empty description", s.name);
+        assert!(
+            !s.description.trim().is_empty(),
+            "{}: empty description",
+            s.name
+        );
     }
 }
 
@@ -43,7 +51,10 @@ fn toolsets_match_design() {
     let research = find_subagent("research").unwrap();
     assert_eq!(research.toolset, ["read", "bash"]);
     let review = find_subagent("review").unwrap();
-    assert_eq!(review.toolset, ["read", "bash", "write", "edit", "activate_skill"]);
+    assert_eq!(
+        review.toolset,
+        ["read", "bash", "write", "edit", "activate_skill"]
+    );
 }
 
 #[test]
@@ -52,9 +63,18 @@ fn research_prompt_covers_design_sources() {
     let prompt = research.system_prompt.to_lowercase();
     // The design's language-agnostic sources: registry caches and
     // decompilation of binary artifacts, plus the read-only constraint.
-    assert!(prompt.contains("registry"), "must mention package registry caches");
-    assert!(prompt.contains("decompil"), "must mention decompiling binaries");
-    assert!(prompt.contains("read-only"), "must state the read-only constraint");
+    assert!(
+        prompt.contains("registry"),
+        "must mention package registry caches"
+    );
+    assert!(
+        prompt.contains("decompil"),
+        "must mention decompiling binaries"
+    );
+    assert!(
+        prompt.contains("read-only"),
+        "must state the read-only constraint"
+    );
     assert!(prompt.contains("version"), "must pin claims to versions");
 }
 
@@ -80,7 +100,10 @@ fn review_prompt_defers_report_path_to_task() {
         "must permit the .active_report pointer write the skill requires"
     );
     // The default is still stated, so a task that names no path is well-defined.
-    assert!(prompt.contains("docs/reviews/"), "must state the default location");
+    assert!(
+        prompt.contains("docs/reviews/"),
+        "must state the default location"
+    );
     assert!(
         prompt.contains("never modify source"),
         "must keep the read-only-source rule"
@@ -192,7 +215,12 @@ fn agent_tool_definition_shape() {
 async fn agent_tool_execute_is_never_run() {
     let cancel = crate::tools::CancelGuard::new();
     let result = AgentTool
-        .execute(serde_json::json!({}), std::path::Path::new("."), None, &cancel)
+        .execute(
+            serde_json::json!({}),
+            std::path::Path::new("."),
+            None,
+            &cancel,
+        )
         .await;
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("intercepted"));
@@ -290,7 +318,9 @@ impl ProviderTrait for ScriptedProvider {
         for chunk in script {
             tx.send(chunk)
                 .await
-                .map_err(|_e| ProviderError::IncompleteStream { detail: "channel closed".into() })?;
+                .map_err(|_e| ProviderError::IncompleteStream {
+                    detail: "channel closed".into(),
+                })?;
         }
         Ok(())
     }
@@ -350,7 +380,9 @@ impl ProviderTrait for FailThenScriptProvider {
         tx: mpsc::Sender<ChatChunk>,
         _cancel_rx: watch::Receiver<bool>,
     ) -> Result<(), ProviderError> {
-        let mut n = self.remaining_failures.load(std::sync::atomic::Ordering::SeqCst);
+        let mut n = self
+            .remaining_failures
+            .load(std::sync::atomic::Ordering::SeqCst);
         loop {
             if n == 0 {
                 break;
@@ -382,7 +414,9 @@ impl ProviderTrait for FailThenScriptProvider {
         for chunk in script {
             tx.send(chunk)
                 .await
-                .map_err(|_e| ProviderError::IncompleteStream { detail: "channel closed".into() })?;
+                .map_err(|_e| ProviderError::IncompleteStream {
+                    detail: "channel closed".into(),
+                })?;
         }
         Ok(())
     }
@@ -612,19 +646,25 @@ async fn subagent_end_to_end_tool_call_then_answer() {
                         assert_eq!(tool_name, "bash");
                         saw_child_tool_start = true;
                     }
-                    AgentEvent::ToolCallDone { result, has_error, .. } => {
+                    AgentEvent::ToolCallDone {
+                        result, has_error, ..
+                    } => {
                         assert!(!has_error);
                         assert!(result.contains("hi"), "child bash output: {result}");
                         saw_child_tool_done = true;
                     }
-                    AgentEvent::SaveAssistantMessage { .. }
-                    | AgentEvent::SaveToolResult { .. } => {
+                    AgentEvent::SaveAssistantMessage { .. } | AgentEvent::SaveToolResult { .. } => {
                         saw_wrapped_save += 1;
                     }
                     _ => {}
                 }
             }
-            AgentEvent::ToolCallDone { result, has_error, cancelled, .. } => {
+            AgentEvent::ToolCallDone {
+                result,
+                has_error,
+                cancelled,
+                ..
+            } => {
                 assert!(!has_error);
                 assert!(!cancelled);
                 done_result = result.clone();
@@ -638,7 +678,10 @@ async fn subagent_end_to_end_tool_call_then_answer() {
     assert!(saw_start, "parent ToolCallStart(agent) missing");
     assert!(saw_child_tool_start, "child bash ToolCallStart missing");
     assert!(saw_child_tool_done, "child bash ToolCallDone missing");
-    assert!(saw_wrapped_save >= 3, "expected child transcript saves, got {saw_wrapped_save}");
+    assert!(
+        saw_wrapped_save >= 3,
+        "expected child transcript saves, got {saw_wrapped_save}"
+    );
     assert_eq!(done_result, "The command printed hi.");
 
     // The parent's live context got the canonical assistant+tool pair.
@@ -817,7 +860,10 @@ async fn spawn_wraps_child_events_and_reports_failure() {
         &ToolRegistry::new(),
         Vec::new(),
         tx,
-        crate::tools::rtk::RtkState { path: None, version_ok: false },
+        crate::tools::rtk::RtkState {
+            path: None,
+            version_ok: false,
+        },
         "call-1".to_string(),
         Some(2),
         None,
@@ -872,7 +918,10 @@ async fn spawn_cancel_before_start_reports_cancelled() {
         &ToolRegistry::new(),
         Vec::new(),
         tx,
-        crate::tools::rtk::RtkState { path: None, version_ok: false },
+        crate::tools::rtk::RtkState {
+            path: None,
+            version_ok: false,
+        },
         "call-2".to_string(),
         Some(2),
         None,
@@ -890,7 +939,10 @@ async fn spawn_cancel_before_start_reports_cancelled() {
         AgentEvent::Subagent { id, inner } => {
             assert_eq!(id, "call-2");
             assert!(
-                matches!(&**inner, AgentEvent::Done(Err(crate::tui::AbortReason::UserCancelled))),
+                matches!(
+                    &**inner,
+                    AgentEvent::Done(Err(crate::tui::AbortReason::UserCancelled))
+                ),
                 "expected Done(UserCancelled), got {inner:?}"
             );
         }
@@ -917,7 +969,10 @@ async fn spawn_cancel_channel_is_independent_of_parent() {
         &ToolRegistry::new(),
         Vec::new(),
         tx,
-        crate::tools::rtk::RtkState { path: None, version_ok: false },
+        crate::tools::rtk::RtkState {
+            path: None,
+            version_ok: false,
+        },
         "call-3".to_string(),
         Some(2),
         None,
@@ -981,7 +1036,9 @@ async fn subagent_retries_transient_error_in_place() {
                 assert_eq!(*attempt, 1);
                 saw_retry_start = true;
             }
-            AgentEvent::ToolCallDone { result, has_error, .. } => {
+            AgentEvent::ToolCallDone {
+                result, has_error, ..
+            } => {
                 assert!(!has_error, "transient failure must not surface as an error");
                 done_result = result.clone();
             }
@@ -991,7 +1048,10 @@ async fn subagent_retries_transient_error_in_place() {
             break;
         }
     }
-    assert!(saw_retry_start, "the child must have retried the transient 400");
+    assert!(
+        saw_retry_start,
+        "the child must have retried the transient 400"
+    );
     assert_eq!(done_result, "Recovered after retry.");
 }
 
@@ -1030,7 +1090,9 @@ async fn subagent_failed_after_max_retries() {
                     saw_failed = true;
                 }
             }
-            AgentEvent::ToolCallDone { result, has_error, .. } => {
+            AgentEvent::ToolCallDone {
+                result, has_error, ..
+            } => {
                 assert!(has_error, "exhausted retries must surface as an error");
                 done_result = result.clone();
             }
@@ -1075,7 +1137,11 @@ async fn subagent_loop_recovers_in_place() {
             r#"{"command":"grep -n foo src/lib.rs"}"#,
         ));
     }
-    scripts.push(tool_call_chunks("recovery-1", "bash", r#"{"command":"echo done"}"#));
+    scripts.push(tool_call_chunks(
+        "recovery-1",
+        "bash",
+        r#"{"command":"echo done"}"#,
+    ));
     scripts.push(text_chunks("The answer is 42."));
 
     let child = provider(scripts);
@@ -1096,17 +1162,15 @@ async fn subagent_loop_recovers_in_place() {
             .expect("timed out")
             .expect("channel closed");
         match &ev {
-            AgentEvent::Subagent { inner, .. } => {
-                match &**inner {
-                    AgentEvent::LoopDetected { .. } => {
-                        saw_loop_detected = true;
-                    }
-                    AgentEvent::ToolCallDone { result, .. } if result.contains("42") => {
-                        saw_final_text = true;
-                    }
-                    _ => {}
+            AgentEvent::Subagent { inner, .. } => match &**inner {
+                AgentEvent::LoopDetected { .. } => {
+                    saw_loop_detected = true;
                 }
-            }
+                AgentEvent::ToolCallDone { result, .. } if result.contains("42") => {
+                    saw_final_text = true;
+                }
+                _ => {}
+            },
             AgentEvent::ToolCallDone { result, .. } if result.contains("42") => {
                 saw_final_text = true;
             }
@@ -1177,7 +1241,13 @@ async fn subagent_loop_exhausts_with_explicit_failure() {
             break;
         }
     }
-    assert!(event_count > 0, "child must emit at least one event, got {event_count}");
-    assert!(saw_loop_detected, "child must emit LoopDetected before exhausting");
+    assert!(
+        event_count > 0,
+        "child must emit at least one event, got {event_count}"
+    );
+    assert!(
+        saw_loop_detected,
+        "child must emit LoopDetected before exhausting"
+    );
     assert!(saw_error, "child must end with explicit Done(Err)");
 }
