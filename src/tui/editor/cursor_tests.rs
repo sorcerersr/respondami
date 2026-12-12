@@ -611,9 +611,10 @@ fn cursor_down_visual_at_bottom_returns_unchanged() {
     let input = "hello world";
     // Cursor at byte 11 (past end, clamped) → vis line 2 (last). Down returns unchanged.
     assert_eq!(cursor_down_visual(input, 11, 5), 11);
-    // Cursor at byte 10 ('d') → vis line 1 (because byte 10 falls in seg (5,10)). Not at bottom.
-    // Down → vis line 2 ("d"), col clamped to 1 → byte 11
-    assert_eq!(cursor_down_visual(input, 10, 5), 11);
+    // Cursor at byte 10: end of segment (5,10) " worl" — falls through to the
+    // next segment (10,11) "d" at col 0, which is the last visual line.
+    // Down returns unchanged.
+    assert_eq!(cursor_down_visual(input, 10, 5), 10);
 }
 
 #[test]
@@ -659,13 +660,14 @@ fn cursor_down_visual_multibyte_wrapped() {
 
 #[test]
 fn cursor_up_visual_wide_to_narrow_segment() {
-    // "😀😀\nab" — line 0 has 2 emoji (4 display cols), line 1 has 2 ASCII chars
-    // Width 3: line 0 → 2 visual lines (😀, 😀), line 1 → 1 visual line (ab)
-    // Cursor at byte 4 (second 😀) → vis line 1, col 2 (emoji width 2).
-    // Up → vis line 0 (first 😀), col clamped to 2 → byte 4 (end of first 😀)
+    // "😀😀\nab" — line 0 has 2 emoji (each width 2, 4 bytes), line 1 has 2 ASCII chars
+    // Width 3: line 0 segments (0,4) first 😀, (4,8) second 😀 (2+2=4 > 3 splits).
+    // Line 1 → 1 visual line (ab)
+    // Cursor at byte 4 (start of second 😀) → segment (4,8) at col 0, vis line 1.
+    // Up → vis line 0 (first 😀), col 0 → byte 0.
     let input = "😀😀\nab";
     let result = cursor_up_visual(input, 4, 3);
-    assert_eq!(result, 4);
+    assert_eq!(result, 0);
 }
 
 #[test]

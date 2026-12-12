@@ -15,8 +15,10 @@ fn wrap_line_short() {
 
 #[test]
 fn wrap_line_exact_width() {
+    // Exactly-full line gets a trailing empty continuation segment so the
+    // end-of-line cursor wraps to a new visual line (M-24 regression fix).
     let segments = wrap_line("hello", 5);
-    assert_eq!(segments, vec![(0, 5)]);
+    assert_eq!(segments, vec![(0, 5), (5, 5)]);
 }
 
 #[test]
@@ -53,8 +55,9 @@ fn wrap_line_wide_chars() {
 
 #[test]
 fn wrap_line_wide_chars_fit() {
+    // Width-2 chars summing exactly to max_width also get the continuation.
     let segments = wrap_line("你好", 4);
-    assert_eq!(segments, vec![(0, 6)]);
+    assert_eq!(segments, vec![(0, 6), (6, 6)]);
 }
 
 #[test]
@@ -136,10 +139,11 @@ fn cursor_visual_pos_wrapped_line() {
 #[test]
 fn cursor_visual_pos_at_wrap_boundary() {
     // "hello world" wrapped at 5
-    // Cursor at byte 5 (the space) → col_in_line=5, falls in seg (0,5), vis_col=5
+    // Cursor at byte 5 (the space): col_in_line=5 is the end of seg (0,5),
+    // which is exactly full → cursor belongs on the next visual line, col 0.
     let (vl, vc) = cursor_visual_pos("hello world", 5, 5);
-    assert_eq!(vl, 0);
-    assert_eq!(vc, 5);
+    assert_eq!(vl, 1);
+    assert_eq!(vc, 0);
 }
 
 #[test]
@@ -158,8 +162,8 @@ fn cursor_visual_pos_multiline() {
 #[test]
 fn cursor_visual_pos_end_of_wrapped_line() {
     // "hello world" at end (byte 11)
-    // Segs: (0,5), (5,10), (10,11) → 3 visual lines
-    // col 11 → seg (10,11), vis_line = 2, vis_col = width("d") = 1
+    // Segs: (0,5), (5,10), (10,11) — last seg "d" is not full → no continuation.
+    // col 11 → fallback: last segment at its end column → vis_line = 2, vis_col = width("d") = 1
     let (vl, vc) = cursor_visual_pos("hello world", 11, 5);
     assert_eq!(vl, 2);
     assert_eq!(vc, 1);
@@ -177,6 +181,60 @@ fn cursor_visual_pos_empty_input() {
     let (vl, vc) = cursor_visual_pos("", 0, 10);
     assert_eq!(vl, 0);
     assert_eq!(vc, 0);
+}
+
+// -----------------------------------------------------------------------
+// Regression: M-24 follow-up — cursor off-by-one at end of input
+// -----------------------------------------------------------------------
+
+#[test]
+fn cursor_visual_pos_zero_width_tail_redirects_to_next_segment() {
+    // M-24 follow-up regression (review M-1): a combining mark after an
+    // exactly-full segment. "hello\u{0301}" at width 5: segment (0,6) is
+    // exactly full (combining mark has zero width) → continuation appended.
+    // Cursor at byte 5 (between 'o' and the mark): prefix fills the width,
+    // so the cursor must redirect to the next segment at col 0, never land
+    // at vis_col == wrap_width (where the block would be clipped).
+    let (vl, vc) = cursor_visual_pos("hello\u{0301}", 5, 5);
+    assert_eq!(vl, 1);
+    assert_eq!(vc, 0);
+}
+
+#[test]
+fn cursor_visual_pos_zero_width_tail_middle_segment() {
+    // Full MIDDLE segment with zero-width tail: "hello\u{0301} world" at width 5
+    // → segments (0,6), (6,11), (11,12). Cursor at byte 5 (prefix fills width)
+    // redirects to the next segment at col 0.
+    let (vl, vc) = cursor_visual_pos("hello\u{0301} world", 5, 5);
+    assert_eq!(vl, 1);
+    assert_eq!(vc, 0);
+}
+
+#[test]
+fn cursor_visual_pos_end_of_non_full_line() {
+    // AC-1: cursor at end of a non-full line → vis_col == segment width,
+    // so the renderer draws the block on the space in the next cell.
+    let (vl, vc) = cursor_visual_pos("hello", 5, 20);
+    assert_eq!(vl, 0);
+    assert_eq!(vc, 5);
+}
+
+#[test]
+fn cursor_visual_pos_end_of_exactly_full_line_wraps() {
+    // AC-2: cursor at end of an exactly-full line → empty continuation
+    // segment at column 0, not on the last character.
+    let (vl, vc) = cursor_visual_pos("hello", 5, 5);
+    assert_eq!(vl, 1);
+    assert_eq!(vc, 0);
+}
+
+#[test]
+fn build_visual_lines_exactly_full_line_has_continuation() {
+    // AC-4: height/nav consumers see the extra visual line.
+    let lines = build_visual_lines("abcde\ng", 5);
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[1], (0, 5, 5)); // empty continuation of line 0
+    assert_eq!(lines[2], (1, 0, 1)); // line 1
 }
 
 // -----------------------------------------------------------------------

@@ -112,29 +112,12 @@ impl EditorRenderer {
 
                 let mut spans = Vec::new();
                 if rest.is_empty() {
-                    // Review M-24: cursor at end of segment. When the segment
-                    // fills the wrap width exactly, appending a space would
-                    // push the line one cell past the area and the block
-                    // cursor gets truncated away. Instead, style the LAST
-                    // character of `before` with the block style.
-                    if before.is_empty() {
-                        spans.push(Span::styled(" ".to_string(), block_style));
-                    } else {
-                        let last_ch = before.chars().last().unwrap();
-                        let last_byte_len = last_ch.len_utf8();
-                        let head = &before[..before.len() - last_byte_len];
-                        if !head.is_empty() {
-                            spans.push(Span::styled(
-                                head.to_string(),
-                                if input.is_empty() {
-                                    placeholder_style
-                                } else {
-                                    normal_style
-                                },
-                            ));
-                        }
-                        spans.push(Span::styled(last_ch.to_string(), block_style));
-                    }
+                    // Cursor at end of segment — block on a space in the next cell.
+                    // (Exactly-full segments carry an empty continuation segment
+                    // from wrap_line(), so this path stays within the area for
+                    // all normal characters; a zero-width tail is handled by
+                    // cursor_visual_pos's continuation preference.)
+                    spans.push(Span::styled(" ".to_string(), block_style));
                 } else {
                     if !before.is_empty() {
                         spans.push(Span::styled(

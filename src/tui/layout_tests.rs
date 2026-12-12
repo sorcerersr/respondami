@@ -16,9 +16,9 @@ async fn input_area_height_short_line_is_minimum() {
 
 #[tokio::test]
 async fn input_area_height_wraps_long_line() {
-    // 80 chars at width 20 = 4 visual lines → capped at 4
+    // 80 chars at width 20 = 4 visual lines + 1 continuation (exactly full) → capped at 5
     let input = "a".repeat(80);
-    assert_eq!(LayoutRenderer::input_area_height_for(&input, 20), 4);
+    assert_eq!(LayoutRenderer::input_area_height_for(&input, 20), 5);
 }
 
 #[tokio::test]
@@ -37,13 +37,13 @@ async fn input_area_height_multiline_no_wrap() {
 
 #[tokio::test]
 async fn input_area_height_multiline_with_wrap() {
-    // "a".repeat(20) = 2 visual lines at width 10
-    // "b".repeat(10) = 1 visual line at width 10
-    // Total: 3 visual lines
+    // "a".repeat(20) = 2 visual lines + 1 continuation (exactly full) at width 10
+    // "b".repeat(10) = 1 visual line + 1 continuation (exactly full) at width 10
+    // Total: 5 visual lines
     let line1 = "a".repeat(20);
     let line2 = "b".repeat(10);
     let input = format!("{line1}\n{line2}");
-    assert_eq!(LayoutRenderer::input_area_height_for(&input, 10), 3);
+    assert_eq!(LayoutRenderer::input_area_height_for(&input, 10), 5);
 }
 
 #[tokio::test]
@@ -51,8 +51,8 @@ async fn input_area_height_zero_width_uses_minimum() {
     // wrap_width.max(1) guards against zero
     let input = "hello";
     let result = LayoutRenderer::input_area_height_for(input, 0);
-    // width 1 → 5 visual lines (h,e,l,l,o) → capped at 5
-    assert_eq!(result, 5);
+    // width 1 → 5 visual lines (h,e,l,l,o), last exactly full → +1 continuation → 6
+    assert_eq!(result, 6);
 }
 
 // Model select 3-column table tests
