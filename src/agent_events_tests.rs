@@ -1,14 +1,15 @@
-use crate::tui::AgentEvent;
+use crate::hooks::HookKind;
 use crate::session::Usage;
 use crate::skills::{Skill, SkillHook, SkillSource};
-use crate::hooks::HookKind;
+use crate::tui::AgentEvent;
 use crate::tui::App;
 
 async fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
     let mut app = App::new(
         crate::config::Config::default(),
         std::path::PathBuf::from("."),
-    ).await;
+    )
+    .await;
     // Hermetic: drop any directory hooks loaded from the real config dir so
     // the exact-count assertions below are environment-independent.
     app.config.hook_registry = crate::hooks::HookRegistry::new();
@@ -30,7 +31,8 @@ async fn app_with_skill(name: &str, hooks: Vec<SkillHook>) -> App {
 /// into the TUI registry (the persistent source every agent launch clones).
 #[tokio::test]
 async fn skill_activation_registers_hooks_on_first_activation() {
-    let mut app = app_with_skill(        "planning",
+    let mut app = app_with_skill(
+        "planning",
         vec![SkillHook {
             event: crate::hooks::HookEvent::PreToolUse,
             command: "sh /skills/planning/scripts/enforce.sh".to_string(),
@@ -38,27 +40,34 @@ async fn skill_activation_registers_hooks_on_first_activation() {
             kind: HookKind::Command,
             native_fn: None,
             native_args: Vec::new(),
-        }],).await;
+        }],
+    )
+    .await;
 
     super::agent_events::handle_skill_activation_event(&mut app, "planning");
 
     assert!(app.active_skills.contains("planning"));
-    let hooks = app.config.hook_registry.hooks(crate::hooks::HookEvent::PreToolUse);
+    let hooks = app
+        .config
+        .hook_registry
+        .hooks(crate::hooks::HookEvent::PreToolUse);
     assert_eq!(hooks.len(), 1);
     assert_eq!(hooks[0].name, "planning:enforce.sh");
     // A SkillActivation chat message was displayed.
-    assert!(app
-        .chat
-        .chat_messages
-        .iter()
-        .any(|m| matches!(m, crate::tui::ChatMessage::SkillActivation(_))));
+    assert!(
+        app.chat
+            .chat_messages
+            .iter()
+            .any(|m| matches!(m, crate::tui::ChatMessage::SkillActivation(_)))
+    );
 }
 
 /// `SkillActivation` handler: a re-activation (skill already active) keeps
 /// exactly one copy of the hooks — the double-fire regression guard.
 #[tokio::test]
 async fn skill_activation_reactivation_keeps_single_copy() {
-    let mut app = app_with_skill(        "planning",
+    let mut app = app_with_skill(
+        "planning",
         vec![SkillHook {
             event: crate::hooks::HookEvent::PreToolUse,
             command: "sh /skills/planning/scripts/enforce.sh".to_string(),
@@ -66,7 +75,9 @@ async fn skill_activation_reactivation_keeps_single_copy() {
             kind: HookKind::Command,
             native_fn: None,
             native_args: Vec::new(),
-        }],).await;
+        }],
+    )
+    .await;
 
     super::agent_events::handle_skill_activation_event(&mut app, "planning");
     super::agent_events::handle_skill_activation_event(&mut app, "planning");
@@ -91,6 +102,11 @@ async fn skill_activation_reactivation_keeps_single_copy() {
 /// called with `include_usage = false`, silently discarding Usage events).
 #[tokio::test]
 async fn drain_pending_events_processes_all_event_types() {
+    // Review M-5: call the real `App::drain_pending_events` and assert on
+    // observable side effects (streaming content, token usage accumulation).
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
+
     let (tx, mut rx) = tokio::sync::mpsc::channel::<AgentEvent>(256);
     let _ = tx.try_send(AgentEvent::Token("hello".into()));
     let _ = tx.try_send(AgentEvent::Token(" world".into()));
@@ -102,22 +118,27 @@ async fn drain_pending_events_processes_all_event_types() {
     }));
     drop(tx);
 
-    // All event types are processed
-    let mut tokens = Vec::new();
-    let mut reasoning = Vec::new();
-    let mut usages = Vec::new();
-    while let Ok(evt) = rx.try_recv() {
-        match evt {
-            AgentEvent::Token(t) => tokens.push(t),
-            AgentEvent::Reasoning(r) => reasoning.push(r),
-            AgentEvent::Usage(u) => usages.push(u),
-            _ => {}
-        }
-    }
-    assert_eq!(tokens, vec!["hello".to_string(), " world".to_string()]);
-    assert_eq!(reasoning, vec!["thinking...".to_string()]);
-    assert_eq!(usages.len(), 1);
-    assert_eq!(usages[0].completion_tokens, 50);
+    app.drain_pending_events(&mut rx);
+
+    // Observable side effects: streaming content contains the tokens.
+    let streaming = app.agent.streaming_content.clone();
+    assert!(
+        streaming.contains("hello world"),
+        "tokens must be pushed to streaming content: {streaming}"
+    );
+    // Reasoning goes to a Thinking message (not streaming_content).
+    // Verify the tracker recorded the reasoning chars via finalize_turn.
+    let entry = app.agent.tracker.finalize_turn();
+    assert!(
+        entry.is_some(),
+        "finalize_turn must return an entry after recording chars"
+    );
+    // Token usage accumulated.
+    assert!(
+        app.session.cumulative_usage.output_tokens >= 50,
+        "completion tokens must accumulate: {}",
+        app.session.cumulative_usage.output_tokens
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -159,7 +180,10 @@ async fn strip_images_event_strips_active_session() {
     let context = app.session.session_store.build_context();
     match &context[0] {
         crate::session::AgentMessage::Tool { images, result, .. } => {
-            assert!(images.is_empty(), "images must be stripped from the session");
+            assert!(
+                images.is_empty(),
+                "images must be stripped from the session"
+            );
             assert!(
                 result.contains("[image removed: /tmp/pic.png (100x50). Re-read to view again.]"),
                 "removal note must be appended: {result}"
@@ -202,7 +226,9 @@ fn grep_report() -> crate::agent::LoopReport {
     crate::agent::LoopReport {
         kind: crate::agent::LoopKind::ToolCall,
         tool_name: "bash".to_string(),
-        canonical_args: crate::agent::canonical_args(&serde_json::json!({ "command": "grep -n foo" })),
+        canonical_args: crate::agent::canonical_args(
+            &serde_json::json!({ "command": "grep -n foo" }),
+        ),
         args_preview: "grep -n foo".to_string(),
         count: 10,
         removed: None,
@@ -277,7 +303,10 @@ async fn loop_recovery_within_budget_cuts_and_restarts() {
         }
         other => panic!("expected Recover, got {other:?}"),
     }
-    assert_eq!(app.loop_recovery_count, 1, "recovery counter must increment");
+    assert_eq!(
+        app.loop_recovery_count, 1,
+        "recovery counter must increment"
+    );
 
     // The pre-loop `ls` turn survives; the looped `grep` is gone.
     let context = app.session.session_store.build_context();
@@ -299,7 +328,10 @@ async fn loop_recovery_exhausted_stops_without_cut() {
     let decision = super::agent_events::decide_loop_recovery(&mut app, &report);
 
     assert!(
-        matches!(decision, super::agent_events::LoopRecoveryDecision::Exhausted),
+        matches!(
+            decision,
+            super::agent_events::LoopRecoveryDecision::Exhausted
+        ),
         "budget spent → Exhausted"
     );
     assert_eq!(
@@ -346,7 +378,10 @@ async fn loop_decay_resets_elevated_counter() {
     for _ in 0..(reset_after - 1) {
         app.apply_loop_decay();
     }
-    assert_eq!(app.loop_recovery_count, 1, "must not reset below the threshold");
+    assert_eq!(
+        app.loop_recovery_count, 1,
+        "must not reset below the threshold"
+    );
     assert_eq!(app.loop_free_tool_calls, reset_after - 1);
 
     // The threshold-th call resets both.
@@ -365,7 +400,10 @@ async fn loop_decay_noop_without_recovery() {
         app.apply_loop_decay();
     }
     assert_eq!(app.loop_recovery_count, 0);
-    assert_eq!(app.loop_free_tool_calls, 0, "no decay counting without a recovery");
+    assert_eq!(
+        app.loop_free_tool_calls, 0,
+        "no decay counting without a recovery"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -418,10 +456,7 @@ async fn app_with_text_loop_session() -> (App, tempfile::TempDir) {
             .unwrap();
         app.session
             .session_store
-            .append_message(
-                None,
-                text_assistant("I need to investigate this further."),
-            )
+            .append_message(None, text_assistant("I need to investigate this further."))
             .unwrap();
     }
     (app, dir)
@@ -439,7 +474,10 @@ async fn text_loop_recovery_within_budget_cuts_and_restarts() {
 
     match decision {
         super::agent_events::LoopRecoveryDecision::Recover { prompt, removed } => {
-            assert_eq!(removed, 6, "the 3 repeated (user, assistant) pairs must be cut");
+            assert_eq!(
+                removed, 6,
+                "the 3 repeated (user, assistant) pairs must be cut"
+            );
             assert!(
                 prompt.contains("I need to investigate this further."),
                 "prompt must name the repeated response"
@@ -448,7 +486,10 @@ async fn text_loop_recovery_within_budget_cuts_and_restarts() {
         }
         other => panic!("expected Recover, got {other:?}"),
     }
-    assert_eq!(app.loop_recovery_count, 1, "recovery counter must increment");
+    assert_eq!(
+        app.loop_recovery_count, 1,
+        "recovery counter must increment"
+    );
 
     // The real task survives; the looped response is gone.
     let context = app.session.session_store.build_context();
@@ -472,7 +513,10 @@ async fn text_loop_recovery_exhausted_stops_without_cut() {
     let decision = super::agent_events::decide_loop_recovery(&mut app, &report);
 
     assert!(
-        matches!(decision, super::agent_events::LoopRecoveryDecision::Exhausted),
+        matches!(
+            decision,
+            super::agent_events::LoopRecoveryDecision::Exhausted
+        ),
         "budget spent → Exhausted"
     );
     assert_eq!(
@@ -551,7 +595,8 @@ async fn app_with_subagent_transcript() -> (App, tempfile::TempDir) {
         .unwrap();
     // The active subagent (as the `agent` tool's ToolCallStart would set it).
     let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(false);
-    app.subagent.set_active("call-1".to_string(), "research".to_string(), 0, cancel_tx);
+    app.subagent
+        .set_active("call-1".to_string(), "research".to_string(), 0, cancel_tx);
     (app, dir)
 }
 
@@ -581,7 +626,10 @@ async fn subagent_compaction() {
         .iter()
         .filter(|e| matches!(e, crate::session::SessionEntry::Compaction { subagent_id, .. } if subagent_id.as_deref() == Some("call-1")))
         .count();
-    assert_eq!(subagent_compactions, 1, "exactly one tagged compaction entry");
+    assert_eq!(
+        subagent_compactions, 1,
+        "exactly one tagged compaction entry"
+    );
     let subagent_msgs = app
         .session
         .session_store
@@ -589,17 +637,22 @@ async fn subagent_compaction() {
         .iter()
         .filter(|e| matches!(e, crate::session::SessionEntry::Message { .. }))
         .count();
-    assert_eq!(subagent_msgs, 4, "the full transcript must be preserved: {subagent_msgs}");
+    assert_eq!(
+        subagent_msgs, 4,
+        "the full transcript must be preserved: {subagent_msgs}"
+    );
 
     // The active subagent survives (the child continues its run; the parent's
     // `agent` tool keeps blocking on its oneshot) and a system message was
     // shown.
-    assert!(app.subagent.active.is_some(), "active subagent must survive");
     assert!(
-        app.chat
-            .chat_messages
-            .iter()
-            .any(|m| matches!(m, crate::tui::ChatMessage::System(s) if s.content.contains("compacted"))),
+        app.subagent.active.is_some(),
+        "active subagent must survive"
+    );
+    assert!(
+        app.chat.chat_messages.iter().any(
+            |m| matches!(m, crate::tui::ChatMessage::System(s) if s.content.contains("compacted"))
+        ),
         "compaction system message must be shown"
     );
 
@@ -622,15 +675,23 @@ async fn app_with_subagent_card() -> (App, tempfile::TempDir) {
         .session_store
         .create_session("model".to_string(), 32768, "/".to_string())
         .unwrap();
-    app.chat.chat_messages.push(crate::tui::ChatMessage::ToolCall(
-        crate::tui::messages::ToolCallMessage {
-            variant: crate::tui::messages::ToolCallVariant::Subagent(
-                crate::tui::messages::tool_call::SubagentToolCall::new("call-1", "research", "find the auth module", 1000),
-            ),
-        },
-    ));
+    app.chat
+        .chat_messages
+        .push(crate::tui::ChatMessage::ToolCall(
+            crate::tui::messages::ToolCallMessage {
+                variant: crate::tui::messages::ToolCallVariant::Subagent(
+                    crate::tui::messages::tool_call::SubagentToolCall::new(
+                        "call-1",
+                        "research",
+                        "find the auth module",
+                        1000,
+                    ),
+                ),
+            },
+        ));
     let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(false);
-    app.subagent.set_active("call-1".to_string(), "research".to_string(), 0, cancel_tx);
+    app.subagent
+        .set_active("call-1".to_string(), "research".to_string(), 0, cancel_tx);
     (app, dir)
 }
 
@@ -661,15 +722,18 @@ async fn drive(app: &mut App, event: AgentEvent) {
 async fn agent_tool_start_sets_subagent_state() {
     let (mut app, _dir) = app_with_subagent_card().await;
     app.modal.state = crate::tui::AppState::Streaming;
-    drive(&mut app, AgentEvent::ToolCallStart {
-        tool_call_id: "call-1".to_string(),
-        tool_name: "agent".to_string(),
-        tool_args: serde_json::json!({"agent": "research", "task": "find the auth module"}),
-        cancel_tx: Some({
-            let (tx, _rx) = tokio::sync::watch::channel(false);
-            tx
-        }),
-    })
+    drive(
+        &mut app,
+        AgentEvent::ToolCallStart {
+            tool_call_id: "call-1".to_string(),
+            tool_name: "agent".to_string(),
+            tool_args: serde_json::json!({"agent": "research", "task": "find the auth module"}),
+            cancel_tx: Some({
+                let (tx, _rx) = tokio::sync::watch::channel(false);
+                tx
+            }),
+        },
+    )
     .await;
     assert_eq!(app.modal.state, crate::tui::AppState::Subagent);
 }
@@ -679,12 +743,15 @@ async fn agent_tool_start_sets_subagent_state() {
 async fn non_agent_tool_start_keeps_tool_exec() {
     let (mut app, _dir) = app_with_subagent_card().await;
     app.modal.state = crate::tui::AppState::Streaming;
-    drive(&mut app, AgentEvent::ToolCallStart {
-        tool_call_id: "c1".to_string(),
-        tool_name: "bash".to_string(),
-        tool_args: serde_json::json!({"command": "ls"}),
-        cancel_tx: None,
-    })
+    drive(
+        &mut app,
+        AgentEvent::ToolCallStart {
+            tool_call_id: "c1".to_string(),
+            tool_name: "bash".to_string(),
+            tool_args: serde_json::json!({"command": "ls"}),
+            cancel_tx: None,
+        },
+    )
     .await;
     assert_eq!(app.modal.state, crate::tui::AppState::ToolExec);
 }
@@ -708,10 +775,13 @@ async fn subagent_done_finalizes_card_and_parent_toolcalldone_sets_result() {
     let (mut app, _dir) = app_with_subagent_card().await;
     // The child's `Subagent{Done(Ok)}` arrives first: it finalizes the card
     // (status = Done, collapsed) and clears the active subagent.
-    drive(&mut app, AgentEvent::Subagent {
-        id: "call-1".to_string(),
-        inner: Box::new(AgentEvent::Done(Ok(()))),
-    })
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::Done(Ok(()))),
+        },
+    )
     .await;
     let card = &app.chat.chat_messages[0];
     let crate::tui::ChatMessage::ToolCall(msg) = card else {
@@ -720,22 +790,35 @@ async fn subagent_done_finalizes_card_and_parent_toolcalldone_sets_result() {
     let crate::tui::messages::ToolCallVariant::Subagent(sub) = &msg.variant else {
         panic!("expected a subagent card")
     };
-    assert_eq!(sub.status, crate::tui::messages::tool_call::SubagentStatus::Done);
+    assert_eq!(
+        sub.status,
+        crate::tui::messages::tool_call::SubagentStatus::Done
+    );
     // The finished body is the whole result — there is no collapsed state.
-    assert!(sub.result.is_none(), "the parent's ToolCallDone supplies the result");
+    assert!(
+        sub.result.is_none(),
+        "the parent's ToolCallDone supplies the result"
+    );
     assert!(app.subagent.active.is_none(), "active must be cleared");
-    assert_eq!(app.subagent.last_card_index, Some(0), "last_card_index must be kept");
+    assert_eq!(
+        app.subagent.last_card_index,
+        Some(0),
+        "last_card_index must be kept"
+    );
 
     // The parent's `ToolCallDone` arrives next: it sets the result string via
     // `last_card_index` and clears the index (so a subsequent non-agent tool's
     // `ToolCallDone` can't update this stale card).
-    drive(&mut app, AgentEvent::ToolCallDone {
-        tool_call_id: "call-1".to_string(),
-        result: "The auth module is at src/auth.rs:1.".to_string(),
-        has_error: false,
-        cancelled: false,
-        rtk_original: None,
-    })
+    drive(
+        &mut app,
+        AgentEvent::ToolCallDone {
+            tool_call_id: "call-1".to_string(),
+            result: "The auth module is at src/auth.rs:1.".to_string(),
+            has_error: false,
+            cancelled: false,
+            rtk_original: None,
+        },
+    )
     .await;
     let card = &app.chat.chat_messages[0];
     let crate::tui::ChatMessage::ToolCall(msg) = card else {
@@ -744,7 +827,10 @@ async fn subagent_done_finalizes_card_and_parent_toolcalldone_sets_result() {
     let crate::tui::messages::ToolCallVariant::Subagent(sub) = &msg.variant else {
         panic!("expected a subagent card")
     };
-    assert_eq!(sub.status, crate::tui::messages::tool_call::SubagentStatus::Done);
+    assert_eq!(
+        sub.status,
+        crate::tui::messages::tool_call::SubagentStatus::Done
+    );
     assert_eq!(
         sub.result.as_deref(),
         Some("The auth module is at src/auth.rs:1.")
@@ -759,12 +845,15 @@ async fn subagent_done_finalizes_card_and_parent_toolcalldone_sets_result() {
 #[tokio::test]
 async fn subagent_done_cancelled_sets_cancelled_status() {
     let (mut app, _dir) = app_with_subagent_card().await;
-    drive(&mut app, AgentEvent::Subagent {
-        id: "call-1".to_string(),
-        inner: Box::new(AgentEvent::Done(Err(
-            crate::tui::AbortReason::UserCancelled,
-        ))),
-    })
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::Done(Err(
+                crate::tui::AbortReason::UserCancelled,
+            ))),
+        },
+    )
     .await;
     let card = &app.chat.chat_messages[0];
     let crate::tui::ChatMessage::ToolCall(msg) = card else {
@@ -784,12 +873,15 @@ async fn subagent_done_cancelled_sets_cancelled_status() {
 #[tokio::test]
 async fn subagent_done_error_sets_error_status() {
     let (mut app, _dir) = app_with_subagent_card().await;
-    drive(&mut app, AgentEvent::Subagent {
-        id: "call-1".to_string(),
-        inner: Box::new(AgentEvent::Done(Err(crate::tui::AbortReason::Error(
-            "provider failed".to_string(),
-        )))),
-    })
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::Done(Err(crate::tui::AbortReason::Error(
+                "provider failed".to_string(),
+            )))),
+        },
+    )
     .await;
     let card = &app.chat.chat_messages[0];
     let crate::tui::ChatMessage::ToolCall(msg) = card else {
@@ -813,22 +905,28 @@ async fn subagent_done_sets_streaming_state() {
     // Ok arm: the state drops to Streaming after the card is finalized.
     let (mut app, _dir) = app_with_subagent_card().await;
     app.modal.state = crate::tui::AppState::Subagent;
-    drive(&mut app, AgentEvent::Subagent {
-        id: "call-1".to_string(),
-        inner: Box::new(AgentEvent::Done(Ok(()))),
-    })
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::Done(Ok(()))),
+        },
+    )
     .await;
     assert_eq!(app.modal.state, crate::tui::AppState::Streaming);
 
     // Err arm: the state also drops to Streaming on a failed/cancelled run.
     let (mut app, _dir) = app_with_subagent_card().await;
     app.modal.state = crate::tui::AppState::Subagent;
-    drive(&mut app, AgentEvent::Subagent {
-        id: "call-1".to_string(),
-        inner: Box::new(AgentEvent::Done(Err(crate::tui::AbortReason::Error(
-            "provider failed".to_string(),
-        )))),
-    })
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::Done(Err(crate::tui::AbortReason::Error(
+                "provider failed".to_string(),
+            )))),
+        },
+    )
     .await;
     assert_eq!(app.modal.state, crate::tui::AppState::Streaming);
 
@@ -837,10 +935,13 @@ async fn subagent_done_sets_streaming_state() {
     // clobber it. The state stays HelpPopup.
     let (mut app, _dir) = app_with_subagent_card().await;
     app.modal.state = crate::tui::AppState::HelpPopup;
-    drive(&mut app, AgentEvent::Subagent {
-        id: "call-1".to_string(),
-        inner: Box::new(AgentEvent::Done(Ok(()))),
-    })
+    drive(
+        &mut app,
+        AgentEvent::Subagent {
+            id: "call-1".to_string(),
+            inner: Box::new(AgentEvent::Done(Ok(()))),
+        },
+    )
     .await;
     assert_eq!(
         app.modal.state,
@@ -882,7 +983,8 @@ async fn subagent_loop_detected_renders_note() {
     let mut app = App::new(
         crate::config::Config::default(),
         std::path::PathBuf::from("."),
-    ).await;
+    )
+    .await;
 
     // Simulate the recovery counter increment (as the LoopDetected arm would do).
     let id = "test-agent".to_string();
@@ -930,7 +1032,9 @@ async fn panicked_agent_task_surfaces_crash_message() {
     )
     .expect("test terminal");
 
-    let quit = crate::agent_events::process_agent_events(&mut app, handle, cancel_tx, rx, &mut terminal).await;
+    let quit =
+        crate::agent_events::process_agent_events(&mut app, handle, cancel_tx, rx, &mut terminal)
+            .await;
 
     assert!(!quit, "a crashed agent must not report a force quit");
     let messages: Vec<String> = app
@@ -966,17 +1070,26 @@ async fn tool_bearing_turn_clears_text_loop_window() {
     for _ in 0..2 {
         let _ = app.text_loop_detector.record("same closing line", 0);
     }
-    assert!(app.text_loop_detector.detect().is_none(), "2 < threshold must not trip");
+    assert!(
+        app.text_loop_detector.detect().is_none(),
+        "2 < threshold must not trip"
+    );
 
     // A tool-bearing turn: ToolCallStart sets the flag, Done(Ok) consumes it.
-    drive(&mut app, AgentEvent::ToolCallStart {
-        tool_call_id: "c1".to_string(),
-        tool_name: "bash".to_string(),
-        tool_args: serde_json::json!({"command": "ls"}),
-        cancel_tx: None,
-    })
+    drive(
+        &mut app,
+        AgentEvent::ToolCallStart {
+            tool_call_id: "c1".to_string(),
+            tool_name: "bash".to_string(),
+            tool_args: serde_json::json!({"command": "ls"}),
+            cancel_tx: None,
+        },
+    )
     .await;
-    assert!(app.agent.tool_activity_this_turn, "ToolCallStart must set the flag");
+    assert!(
+        app.agent.tool_activity_this_turn,
+        "ToolCallStart must set the flag"
+    );
 
     app.agent.streaming_content = "same closing line".to_string();
     drive(&mut app, AgentEvent::Done(Ok(()))).await;

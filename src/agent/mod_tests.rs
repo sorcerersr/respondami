@@ -59,7 +59,10 @@ fn vision_gate_disabled_no_images_is_noop() {
 #[test]
 fn image_removal_note_format() {
     let note = super::image_removal_note("/tmp/pic.png", 100, 50);
-    assert_eq!(note, "[image removed: /tmp/pic.png (100x50). Re-read to view again.]");
+    assert_eq!(
+        note,
+        "[image removed: /tmp/pic.png (100x50). Re-read to view again.]"
+    );
 }
 
 fn tool_msg_with_image() -> AgentMessage {
@@ -172,8 +175,10 @@ async fn strip_seen_images_strips_and_emits_event() {
         tool_msg_with_image(),
         AgentMessage::assistant("here it is".to_string(), String::new(), Vec::new(), None),
     ];
-    let mut digests: Vec<MessageDigest> =
-        context.iter().map(crate::history_guard::message_digest).collect();
+    let mut digests: Vec<MessageDigest> = context
+        .iter()
+        .map(crate::history_guard::message_digest)
+        .collect();
 
     super::strip_seen_images(&mut context, &mut digests, &tx).await;
 
@@ -215,8 +220,10 @@ async fn strip_seen_images_no_images_no_event() {
 
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(16);
     let mut context = vec![AgentMessage::user("hello".to_string())];
-    let mut digests: Vec<MessageDigest> =
-        context.iter().map(crate::history_guard::message_digest).collect();
+    let mut digests: Vec<MessageDigest> = context
+        .iter()
+        .map(crate::history_guard::message_digest)
+        .collect();
 
     super::strip_seen_images(&mut context, &mut digests, &tx).await;
 
@@ -290,8 +297,30 @@ fn hook_registry_empty_no_hooks() {
 
 #[test]
 fn hook_registry_blocks_pre_tool_use() {
-    // This test verifies that a blocking PreToolUse hook prevents tool execution
-    // Full integration test would require mocking the agent loop
+    // Review M-5: verify the registry API returns hooks for PreToolUse and
+    // that a registered hook is visible to the matcher.
+    let mut registry = crate::hooks::HookRegistry::new();
+    assert!(!registry.has_hooks(crate::hooks::HookEvent::PreToolUse));
+
+    registry.add(crate::hooks::Hook {
+        event: crate::hooks::HookEvent::PreToolUse,
+        name: "test-hook".to_string(),
+        command: "echo blocked".to_string(),
+        script: None,
+        source: crate::hooks::HookSource::Project,
+        skill_name: None,
+        skill_dir: None,
+        matcher: crate::hooks::ToolMatcher::All,
+        kind: crate::hooks::HookKind::Command,
+        native_fn: None,
+        native_args: vec![],
+    });
+
+    assert!(registry.has_hooks(crate::hooks::HookEvent::PreToolUse));
+    assert_eq!(registry.hooks(crate::hooks::HookEvent::PreToolUse).len(), 1);
+    assert!(registry.hooks(crate::hooks::HookEvent::PreToolUse)[0]
+        .matcher
+        .matches("bash"));
 }
 
 /// Regression test: agent loop must reject empty responses (content="" with no tool calls)
@@ -299,51 +328,81 @@ fn hook_registry_blocks_pre_tool_use() {
 /// instead of saving the empty assistant message to the session.
 #[tokio::test]
 async fn agent_loop_rejects_empty_response() {
-    // This test verifies the logic of the empty response check in the agent loop.
-    // The agent loop checks: if content.trim().is_empty() && !has_tool_calls → Done(Err)
-    // We can verify this by checking the condition directly.
-    let content = String::new();
-    let has_tool_calls = false;
-    let should_reject = content.trim().is_empty() && !has_tool_calls;
-    assert!(
-        should_reject,
-        "empty response with no tool calls should be rejected"
-    );
+    // Review M-5: call the real agent loop with a stub provider that returns
+    // an empty response, and verify the loop sends Done(Err(...)).
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<AgentEvent>(256);
+    let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let history_guard = Arc::new(Mutex::new(crate::history_guard::HistoryGuard::new()));
+    let rtk_state = crate::tools::rtk::RtkState { path: None, version_ok: false };
 
-    // Also test with whitespace-only content
-    let content = "   \n\t  ".to_string();
-    let should_reject = content.trim().is_empty() && !has_tool_calls;
-    assert!(should_reject, "whitespace-only response should be rejected");
+    // Stub provider: returns a single empty content chunk, then closes.
+    let provider = scripted_provider(vec![vec![
+        crate::provider::ChatChunk::Content(String::new()),
+    ]]);
 
-    // But a response with tool calls should NOT be rejected even if content is empty
-    let has_tool_calls = true;
-    let should_reject = content.trim().is_empty() && !has_tool_calls;
+    super::run_agent_with_snapshot_with_provider(
+        provider,
+        vec![AgentMessage::user("hello".to_string())],
+        "hello".to_string(),
+        crate::config::Config::default(),
+        PathBuf::from("."),
+        crate::tools::ToolRegistry::new(),
+        crate::hooks::HookRegistry::new(),
+        Vec::new(),
+        tx,
+        cancel_rx,
+        rtk_state,
+        history_guard,
+        Some(5),
+        None,
+    )
+    .await;
+
+    // The loop should have sent Done(Err(...)) for the empty response.
+    let mut saw_done_err = false;
+    for _ in 0..16 {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await {
+            Ok(Some(AgentEvent::Done(Err(_)))) => {
+                saw_done_err = true;
+                break;
+            }
+            Ok(Some(_)) => continue,
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
     assert!(
-        !should_reject,
-        "empty content with tool calls should not be rejected"
+        saw_done_err,
+        "agent loop must send Done(Err) for an empty response with no tool calls"
     );
 }
 
 /// Regression: `scroll_to_bottom` must be set on all agent exit paths.
 /// Every exit path from `process_agent_events` must set `auto_scroll` = true
 /// (guarded by !`pinned_scroll`) to ensure the complete response is visible.
-#[test]
-fn scroll_to_bottom_on_all_exit_paths_logic() {
-    // Test the logic: pinned_scroll guards auto_scroll.
-    // When pinned_scroll is false, auto_scroll must be set to true.
-    // When pinned_scroll is true, auto_scroll is NOT set (user is pinned).
-    let pinned_scroll = false;
-    let should_auto_scroll = !pinned_scroll;
+#[tokio::test]
+async fn scroll_to_bottom_on_all_exit_paths_logic() {
+    // Review M-5: call the real `App::maybe_auto_scroll` and verify the
+    // pinned_scroll guard behaves correctly.
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut app = crate::tui::App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
+
+    // Not pinned: auto_scroll must be set.
+    app.chat.pinned_scroll = false;
+    app.chat.auto_scroll = false;
+    app.maybe_auto_scroll();
     assert!(
-        should_auto_scroll,
-        "auto_scroll should be set when not pinned"
+        app.chat.auto_scroll,
+        "auto_scroll must be set when not pinned"
     );
 
-    let pinned_scroll = true;
-    let should_auto_scroll = !pinned_scroll;
+    // Pinned: auto_scroll must NOT be set.
+    app.chat.pinned_scroll = true;
+    app.chat.auto_scroll = false;
+    app.maybe_auto_scroll();
     assert!(
-        !should_auto_scroll,
-        "auto_scroll should NOT be set when pinned"
+        !app.chat.auto_scroll,
+        "auto_scroll must NOT be set when pinned"
     );
 }
 
@@ -497,8 +556,8 @@ async fn activate_skill_empty_name_emits_no_activation_event() {
     use crate::config::Config;
     use crate::history_guard::MessageDigest;
     use crate::hooks::HookRegistry;
-    use crate::tools::rtk::RtkState;
     use crate::tools::ToolRegistry;
+    use crate::tools::rtk::RtkState;
     use tokio::sync::{mpsc, watch};
 
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(16);
@@ -600,11 +659,11 @@ impl crate::provider::ProviderTrait for ScriptedProvider {
             }
         };
         for chunk in script {
-            tx.send(chunk)
-                .await
-                .map_err(|_e| crate::provider::ProviderError::IncompleteStream {
+            tx.send(chunk).await.map_err(|_e| {
+                crate::provider::ProviderError::IncompleteStream {
                     detail: "channel closed".into(),
-                })?;
+                }
+            })?;
         }
         Ok(())
     }
@@ -657,7 +716,12 @@ fn child_compaction_context() -> Vec<AgentMessage> {
     vec![
         AgentMessage::system("You are a subagent.".to_string()),
         AgentMessage::user("Investigate the build failure.".to_string()),
-        AgentMessage::assistant("Let me check the logs.".to_string(), String::new(), Vec::new(), None),
+        AgentMessage::assistant(
+            "Let me check the logs.".to_string(),
+            String::new(),
+            Vec::new(),
+            None,
+        ),
         AgentMessage::tool(
             "c1".to_string(),
             "bash".to_string(),
@@ -674,8 +738,8 @@ fn child_compaction_context() -> Vec<AgentMessage> {
 #[tokio::test]
 async fn subagent_in_place_compaction_continues() {
     use crate::config::Config;
-    use crate::tools::rtk::RtkState;
     use crate::tools::ToolRegistry;
+    use crate::tools::rtk::RtkState;
     use std::sync::{Arc, Mutex};
     use tokio::sync::{mpsc, watch};
 
@@ -698,7 +762,9 @@ async fn subagent_in_place_compaction_continues() {
             sc_tool_call("child-1", "bash", r#"{"command":"echo hi"}"#),
             sc_usage(16384),
         ],
-        vec![crate::provider::ChatChunk::Content("Done investigating.".to_string())],
+        vec![crate::provider::ChatChunk::Content(
+            "Done investigating.".to_string(),
+        )],
     ]);
 
     super::run_agent_with_snapshot_with_provider(
@@ -731,7 +797,9 @@ async fn subagent_in_place_compaction_continues() {
             .expect("channel closed");
         match &ev {
             AgentEvent::CompactionApplied {
-                summary, tokens_before: tb, ..
+                summary,
+                tokens_before: tb,
+                ..
             } => {
                 saw_compaction = true;
                 assert!(!summary.is_empty(), "summary must be non-empty");
@@ -754,7 +822,10 @@ async fn subagent_in_place_compaction_continues() {
         subagent-tagged, or build_context_from_entries skips them and the
         token-based tail-budget/smart-keep are disabled)"
     );
-    assert!(!saw_needs_compaction, "a subagent must not send NeedsCompaction");
+    assert!(
+        !saw_needs_compaction,
+        "a subagent must not send NeedsCompaction"
+    );
     assert!(
         !saw_step_limit,
         "the child must stream the next response, not busy-spin to the step budget"
@@ -772,8 +843,8 @@ async fn subagent_in_place_compaction_continues() {
 #[tokio::test]
 async fn subagent_double_compaction_no_nested_summary() {
     use crate::config::Config;
-    use crate::tools::rtk::RtkState;
     use crate::tools::ToolRegistry;
+    use crate::tools::rtk::RtkState;
     use std::sync::{Arc, Mutex};
     use tokio::sync::{mpsc, watch};
 
@@ -792,11 +863,18 @@ async fn subagent_double_compaction_no_nested_summary() {
     // Simulate the context AFTER a first in-place compaction: system +
     // previous-summary user message + a kept assistant/tool pair. The first
     // response's usage crosses the threshold, triggering a second compaction.
-    let prev_summary = "[Session Goal]\n- Investigate the build failure.\n\n[Files And Changes]\n- src/main.rs".to_string();
+    let prev_summary =
+        "[Session Goal]\n- Investigate the build failure.\n\n[Files And Changes]\n- src/main.rs"
+            .to_string();
     let context = vec![
         AgentMessage::system("You are a subagent.".to_string()),
         AgentMessage::user(format!("[Previous conversation summary]\n{prev_summary}")),
-        AgentMessage::assistant("Let me check the logs.".to_string(), String::new(), Vec::new(), None),
+        AgentMessage::assistant(
+            "Let me check the logs.".to_string(),
+            String::new(),
+            Vec::new(),
+            None,
+        ),
         AgentMessage::tool(
             "c1".to_string(),
             "bash".to_string(),
@@ -862,7 +940,9 @@ async fn subagent_double_compaction_no_nested_summary() {
     // the verbatim text (including the `[Session Goal]` header from the old
     // summary) must not appear as a nested block.
     assert!(
-        !second_summary.contains("[Session Goal]\n- Investigate the build failure.\n\n[Files And Changes]\n- src/main.rs"),
+        !second_summary.contains(
+            "[Session Goal]\n- Investigate the build failure.\n\n[Files And Changes]\n- src/main.rs"
+        ),
         "the second summary must not contain the previous summary verbatim: {second_summary}"
     );
 }
@@ -877,8 +957,8 @@ async fn subagent_double_compaction_no_nested_summary() {
 #[tokio::test]
 async fn subagent_double_compaction_group_mirror_offset() {
     use crate::config::Config;
-    use crate::tools::rtk::RtkState;
     use crate::tools::ToolRegistry;
+    use crate::tools::rtk::RtkState;
     use std::sync::{Arc, Mutex};
     use tokio::sync::{mpsc, watch};
 
@@ -913,7 +993,12 @@ async fn subagent_double_compaction_group_mirror_offset() {
             "file listing".to_string(),
             Vec::new(),
         ),
-        AgentMessage::assistant("Found the issue.".to_string(), String::new(), Vec::new(), None),
+        AgentMessage::assistant(
+            "Found the issue.".to_string(),
+            String::new(),
+            Vec::new(),
+            None,
+        ),
     ];
 
     let provider = scripted_provider(vec![
@@ -978,8 +1063,8 @@ async fn subagent_double_compaction_group_mirror_offset() {
 #[tokio::test]
 async fn subagent_precompact_hook_fires_in_child_registry() {
     use crate::config::Config;
-    use crate::tools::rtk::RtkState;
     use crate::tools::ToolRegistry;
+    use crate::tools::rtk::RtkState;
     use std::sync::{Arc, Mutex};
     use tokio::sync::{mpsc, watch};
 
@@ -1068,8 +1153,8 @@ async fn subagent_precompact_hook_fires_in_child_registry() {
 #[tokio::test]
 async fn main_agent_still_sends_needs_compaction() {
     use crate::config::Config;
-    use crate::tools::rtk::RtkState;
     use crate::tools::ToolRegistry;
+    use crate::tools::rtk::RtkState;
     use std::sync::{Arc, Mutex};
     use tokio::sync::{mpsc, watch};
 
@@ -1138,7 +1223,10 @@ async fn main_agent_still_sends_needs_compaction() {
         }
     }
     assert!(saw_needs_compaction, "main agent must send NeedsCompaction");
-    assert!(!saw_compaction_applied, "main agent must not compact in place");
+    assert!(
+        !saw_compaction_applied,
+        "main agent must not compact in place"
+    );
 }
 
 /// Phase 6a/6e regression: the `context_too_small_to_compact` boundary. The
@@ -1152,7 +1240,9 @@ async fn main_agent_still_sends_needs_compaction() {
 fn context_too_small_to_compact_boundary() {
     // First compaction (no prior summary): 1 (system only), 2 (system + task),
     // and 3 (+ assistant) are all too small (the `len <= 3` floor).
-    assert!(super::context_too_small_to_compact(&[AgentMessage::system("s".to_string())]));
+    assert!(super::context_too_small_to_compact(&[
+        AgentMessage::system("s".to_string())
+    ]));
     assert!(super::context_too_small_to_compact(&[
         AgentMessage::system("s".to_string()),
         AgentMessage::user("task".to_string())
@@ -1232,8 +1322,8 @@ fn context_too_small_to_compact_boundary() {
 #[tokio::test]
 async fn subagent_small_context_threshold_does_not_fail() {
     use crate::config::Config;
-    use crate::tools::rtk::RtkState;
     use crate::tools::ToolRegistry;
+    use crate::tools::rtk::RtkState;
     use std::sync::{Arc, Mutex};
     use tokio::sync::{mpsc, watch};
 
@@ -1336,8 +1426,8 @@ async fn run_turn_collecting(
     provider: crate::provider::Provider,
     config: crate::config::Config,
 ) -> Vec<AgentEvent> {
-    use crate::tools::rtk::RtkState;
     use crate::tools::ToolRegistry;
+    use crate::tools::rtk::RtkState;
     use tokio::sync::{mpsc, watch};
 
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
@@ -1363,7 +1453,10 @@ async fn run_turn_collecting(
         Vec::new(),
         tx,
         cancel_rx,
-        RtkState { path: None, version_ok: false },
+        RtkState {
+            path: None,
+            version_ok: false,
+        },
         history_guard,
         Some(10),
         None,
@@ -1371,7 +1464,9 @@ async fn run_turn_collecting(
     .await;
 
     let mut events = Vec::new();
-    while let Ok(Some(ev)) = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv()).await {
+    while let Ok(Some(ev)) =
+        tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv()).await
+    {
         let done = matches!(ev, AgentEvent::Done(_));
         events.push(ev);
         if done {
@@ -1401,7 +1496,11 @@ async fn thinking_over_budget_is_dropped_and_retried() {
         .iter()
         .filter(|e| matches!(e, AgentEvent::RetryStart { .. }))
         .collect();
-    assert_eq!(retries.len(), 1, "over-budget thinking must trigger exactly one retry");
+    assert_eq!(
+        retries.len(),
+        1,
+        "over-budget thinking must trigger exactly one retry"
+    );
     if let Some(AgentEvent::RetryStart { error, .. }) = retries.first() {
         assert!(
             error.contains("Thinking block exceeds budget"),
@@ -1416,7 +1515,9 @@ async fn thinking_over_budget_is_dropped_and_retried() {
     for ev in &events {
         if let AgentEvent::SaveAssistantMessage { content, .. } = ev {
             assert!(
-                !content.iter().any(|b| matches!(b, ContentBlock::Thinking { .. })),
+                !content
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::Thinking { .. })),
                 "the over-budget thinking response must not be saved"
             );
         }
@@ -1426,18 +1527,18 @@ async fn thinking_over_budget_is_dropped_and_retried() {
 #[tokio::test]
 async fn thinking_under_budget_is_valid() {
     // A thinking-only response under budget is accepted — no retry.
-    let provider = scripted_provider(vec![
-        vec![
-            crate::provider::ChatChunk::Thinking(true),
-            crate::provider::ChatChunk::Reasoning("hmm".to_string()),
-            crate::provider::ChatChunk::Thinking(false),
-            crate::provider::ChatChunk::Content("Done thinking.".to_string()),
-        ],
-    ]);
+    let provider = scripted_provider(vec![vec![
+        crate::provider::ChatChunk::Thinking(true),
+        crate::provider::ChatChunk::Reasoning("hmm".to_string()),
+        crate::provider::ChatChunk::Thinking(false),
+        crate::provider::ChatChunk::Content("Done thinking.".to_string()),
+    ]]);
     let events = run_turn_collecting(provider, fast_retry_config()).await;
 
     assert!(
-        !events.iter().any(|e| matches!(e, AgentEvent::RetryStart { .. })),
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::RetryStart { .. })),
         "under-budget thinking must not retry"
     );
     assert!(
@@ -1461,7 +1562,9 @@ async fn thinking_with_tool_calls_ignores_budget() {
     let events = run_turn_collecting(provider, fast_retry_config()).await;
 
     assert!(
-        !events.iter().any(|e| matches!(e, AgentEvent::RetryStart { .. })),
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::RetryStart { .. })),
         "thinking with tool calls must never trip the guard"
     );
     assert!(
@@ -1475,18 +1578,18 @@ async fn max_thinking_tokens_zero_disables_guard() {
     // Over-budget thinking is accepted when the guard is disabled (0).
     let mut config = fast_retry_config();
     config.retry.max_thinking_tokens = 0;
-    let provider = scripted_provider(vec![
-        vec![
-            crate::provider::ChatChunk::Thinking(true),
-            crate::provider::ChatChunk::Reasoning("x".repeat(130_000)),
-            crate::provider::ChatChunk::Thinking(false),
-            crate::provider::ChatChunk::Content("Accepted.".to_string()),
-        ],
-    ]);
+    let provider = scripted_provider(vec![vec![
+        crate::provider::ChatChunk::Thinking(true),
+        crate::provider::ChatChunk::Reasoning("x".repeat(130_000)),
+        crate::provider::ChatChunk::Thinking(false),
+        crate::provider::ChatChunk::Content("Accepted.".to_string()),
+    ]]);
     let events = run_turn_collecting(provider, config).await;
 
     assert!(
-        !events.iter().any(|e| matches!(e, AgentEvent::RetryStart { .. })),
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::RetryStart { .. })),
         "max_thinking_tokens: 0 must disable the guard"
     );
     assert!(
@@ -1542,7 +1645,10 @@ fn recovery_test_context() -> (Vec<AgentMessage>, Vec<MessageDigest>) {
             None,
         ),
     ];
-    let digests: Vec<MessageDigest> = messages.iter().map(crate::history_guard::message_digest).collect();
+    let digests: Vec<MessageDigest> = messages
+        .iter()
+        .map(crate::history_guard::message_digest)
+        .collect();
     (messages, digests)
 }
 
@@ -1550,7 +1656,9 @@ fn recovery_test_report() -> LoopReport {
     LoopReport {
         kind: LoopKind::ToolCall,
         tool_name: "bash".to_string(),
-        canonical_args: crate::agent::canonical_args(&serde_json::json!({"command": "grep -n foo"})),
+        canonical_args: crate::agent::canonical_args(
+            &serde_json::json!({"command": "grep -n foo"}),
+        ),
         args_preview: "grep -n foo".to_string(),
         count: 8,
         removed: None,
@@ -1582,7 +1690,9 @@ fn apply_self_loop_recovery_truncates_and_returns_removed() {
     assert_eq!(context.len(), 3); // 2 kept + 1 recovery prompt
     assert_eq!(digests.len(), 3);
     // Last message is the recovery prompt (user).
-    assert!(matches!(&context[2], AgentMessage::User { content } if content.contains("loop recovery")));
+    assert!(
+        matches!(&context[2], AgentMessage::User { content } if content.contains("loop recovery"))
+    );
 }
 
 #[test]
@@ -1607,10 +1717,16 @@ fn apply_self_loop_recovery_resets_guard_and_detector() {
 
     // After reset, check_and_update with the new digests must not violate.
     let violation = guard.lock().unwrap().check_and_update(&digests);
-    assert!(violation.is_none(), "guard must not report drift after reset");
+    assert!(
+        violation.is_none(),
+        "guard must not report drift after reset"
+    );
 
     // Detector window must be empty.
-    assert!(detector.detect().is_none(), "detector must be reset after recovery");
+    assert!(
+        detector.detect().is_none(),
+        "detector must be reset after recovery"
+    );
 }
 
 #[test]
@@ -1632,7 +1748,10 @@ fn apply_self_loop_recovery_no_cut_still_resets_and_appends() {
             None,
         ),
     ];
-    let mut digests: Vec<MessageDigest> = messages.iter().map(crate::history_guard::message_digest).collect();
+    let mut digests: Vec<MessageDigest> = messages
+        .iter()
+        .map(crate::history_guard::message_digest)
+        .collect();
     let mut context = messages;
     let guard = Arc::new(Mutex::new(HistoryGuard::new()));
     let mut detector = LoopDetector::new(20, 8);
@@ -1651,7 +1770,9 @@ fn apply_self_loop_recovery_no_cut_still_resets_and_appends() {
     // No cut: removed = 0, but prompt is still appended.
     assert_eq!(removed, 0);
     assert_eq!(context.len(), 4); // original 3 + 1 prompt
-    assert!(matches!(&context[3], AgentMessage::User { content } if content.contains("loop recovery")));
+    assert!(
+        matches!(&context[3], AgentMessage::User { content } if content.contains("loop recovery"))
+    );
     assert!(detector.detect().is_none());
 }
 
@@ -1691,11 +1812,15 @@ async fn handle_retry_sleep_is_abortable() {
 
     // The turn must end with a UserCancelled Done event.
     let mut saw_cancel = false;
-    while let Ok(ev) = tokio::time::timeout(std::time::Duration::from_millis(100), rx.recv()).await {
+    while let Ok(ev) = tokio::time::timeout(std::time::Duration::from_millis(100), rx.recv()).await
+    {
         if let Some(AgentEvent::Done(Err(crate::tui::AbortReason::UserCancelled))) = ev {
             saw_cancel = true;
             break;
         }
     }
-    assert!(saw_cancel, "expected Done(UserCancelled) after mid-sleep cancel");
+    assert!(
+        saw_cancel,
+        "expected Done(UserCancelled) after mid-sleep cancel"
+    );
 }
