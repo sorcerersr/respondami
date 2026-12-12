@@ -55,12 +55,12 @@ fn extract_files_categorizes() {
         tool_call("edit", Some("b.rs")),
         tool_call("write", Some("c.rs")),
     ];
-    let (read, modified, created) = extract_files(&blocks);
-    assert!(read.contains("a.rs"));
+    let activity = extract_files(&blocks);
+    assert!(activity.read.contains("a.rs"));
     // `write` is in both write and create sets; the dedup drops it from created.
-    assert!(modified.contains("b.rs"));
-    assert!(modified.contains("c.rs"));
-    assert!(!created.contains("c.rs"));
+    assert!(activity.modified.contains("b.rs"));
+    assert!(activity.modified.contains("c.rs"));
+    assert!(!activity.created.contains("c.rs"));
 }
 
 #[test]

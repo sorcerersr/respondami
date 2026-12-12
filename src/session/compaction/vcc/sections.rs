@@ -232,9 +232,27 @@ fn trim_paths(set: &mut HashSet<String>, prefix: &str) {
     }
 }
 
+/// File activity extracted from tool-call blocks.
+///
+/// Named fields (not a tuple) so call sites bind by name — a positional
+/// 4-tuple of three same-typed `HashSet<String>`s invites silent
+/// read/modified swaps (review M-2/pass-4).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FileActivity {
+    /// Files read (trimmed to `common_prefix`).
+    pub read: HashSet<String>,
+    /// Files modified (trimmed to `common_prefix`).
+    pub modified: HashSet<String>,
+    /// Files created (trimmed to `common_prefix`; deduped against `modified`).
+    pub created: HashSet<String>,
+    /// Longest common directory prefix the sets were trimmed to. Callers
+    /// that look up raw (untrimmed) paths must strip it to match (M-1).
+    pub common_prefix: String,
+}
+
 /// Extract file activity from tool-call blocks.
 #[must_use]
-pub fn extract_files(blocks: &[VccBlock]) -> (HashSet<String>, HashSet<String>, HashSet<String>) {
+pub fn extract_files(blocks: &[VccBlock]) -> FileActivity {
     let (mut read, mut modified, mut created) = (HashSet::new(), HashSet::new(), HashSet::new());
     for b in blocks {
         let VccBlock::ToolCall { name, args } = b else {
@@ -263,7 +281,12 @@ pub fn extract_files(blocks: &[VccBlock]) -> (HashSet<String>, HashSet<String>, 
     for p in modified.iter().cloned().collect::<Vec<_>>() {
         created.remove(&p);
     }
-    (read, modified, created)
+    FileActivity {
+        read,
+        modified,
+        created,
+        common_prefix: prefix,
+    }
 }
 
 fn cap_join(set: &HashSet<String>, limit: usize) -> String {
@@ -279,16 +302,16 @@ fn cap_join(set: &HashSet<String>, limit: usize) -> String {
 /// Format file activity as section lines.
 #[must_use]
 pub fn format_file_activity(blocks: &[VccBlock]) -> Vec<String> {
-    let (read, modified, created) = extract_files(blocks);
+    let activity = extract_files(blocks);
     let mut lines = Vec::new();
-    if !modified.is_empty() {
-        lines.push(format!("Modified: {}", cap_join(&modified, 10)));
+    if !activity.modified.is_empty() {
+        lines.push(format!("Modified: {}", cap_join(&activity.modified, 10)));
     }
-    if !created.is_empty() {
-        lines.push(format!("Created: {}", cap_join(&created, 10)));
+    if !activity.created.is_empty() {
+        lines.push(format!("Created: {}", cap_join(&activity.created, 10)));
     }
-    if !read.is_empty() {
-        lines.push(format!("Read: {}", cap_join(&read, 10)));
+    if !activity.read.is_empty() {
+        lines.push(format!("Read: {}", cap_join(&activity.read, 10)));
     }
     lines
 }

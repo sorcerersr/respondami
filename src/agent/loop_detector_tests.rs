@@ -308,17 +308,17 @@ fn text_detector() -> TextLoopDetector {
 #[test]
 fn text_detect_below_threshold_none() {
     let mut det = text_detector();
-    assert!(det.record("same text").is_none(), "1 < threshold 3 must not trip");
-    assert!(det.record("same text").is_none(), "2 < threshold 3 must not trip");
-    assert!(det.record("same text").is_some(), "3 == threshold must trip");
+    assert!(det.record("same text", 0).is_none(), "1 < threshold 3 must not trip");
+    assert!(det.record("same text", 0).is_none(), "2 < threshold 3 must not trip");
+    assert!(det.record("same text", 0).is_some(), "3 == threshold must trip");
 }
 
 #[test]
 fn text_detect_at_threshold_some() {
     let mut det = text_detector();
-    let _ = det.record("same text");
-    let _ = det.record("same text");
-    let report = det.record("same text").expect("3 == threshold must trip");
+    let _ = det.record("same text", 0);
+    let _ = det.record("same text", 0);
+    let report = det.record("same text", 0).expect("3 == threshold must trip");
     assert_eq!(report.kind, LoopKind::TextEcho);
     assert_eq!(report.tool_name, "response");
     assert_eq!(report.count, 3);
@@ -329,7 +329,7 @@ fn text_detect_at_threshold_some() {
 fn text_detect_above_threshold_reports_full_count() {
     let mut det = text_detector();
     for _ in 0..5 {
-        let _ = det.record("same text");
+        let _ = det.record("same text", 0);
     }
     let report = det.detect().expect("5 > threshold must trip");
     assert_eq!(report.count, 5);
@@ -339,7 +339,7 @@ fn text_detect_above_threshold_reports_full_count() {
 fn text_detect_distinct_responses_never_trip() {
     let mut det = text_detector();
     for i in 0..10 {
-        let _ = det.record(&format!("response {i}"));
+        let _ = det.record(&format!("response {i}"), 0);
     }
     assert!(det.detect().is_none(), "distinct responses must not trip");
 }
@@ -348,7 +348,7 @@ fn text_detect_distinct_responses_never_trip() {
 fn text_detect_empty_not_recorded() {
     let mut det = text_detector();
     for _ in 0..5 {
-        let _ = det.record("");
+        let _ = det.record("", 0);
     }
     assert!(det.detect().is_none(), "empty text must not be recorded");
 }
@@ -357,9 +357,9 @@ fn text_detect_empty_not_recorded() {
 fn text_detect_normalized_before_comparison() {
     // Whitespace variants of the same text must count as one key.
     let mut det = text_detector();
-    let _ = det.record("a  b");
-    let _ = det.record("a\n\nb");
-    let report = det.record(" a b ").expect("normalized variants must trip");
+    let _ = det.record("a  b", 0);
+    let _ = det.record("a\n\nb", 0);
+    let report = det.record(" a b ", 0).expect("normalized variants must trip");
     assert_eq!(report.count, 3);
 }
 
@@ -371,11 +371,11 @@ fn text_detect_normalized_before_comparison() {
 fn text_detect_window_eviction_prevents_stale_trip() {
     let mut det = text_detector();
     for _ in 0..3 {
-        let _ = det.record("looped");
+        let _ = det.record("looped", 0);
     }
     assert!(det.detect().is_some(), "trips before eviction");
     for i in 0..10 {
-        let _ = det.record(&format!("distinct-{i}"));
+        let _ = det.record(&format!("distinct-{i}"), 0);
     }
     assert!(
         det.detect().is_none(),
@@ -390,19 +390,59 @@ fn text_detect_interleaved_repeats_still_trip() {
     let mut det = text_detector();
     for i in 0..10 {
         if i % 3 == 0 {
-            let _ = det.record("looped");
+            let _ = det.record("looped", 0);
         } else {
-            let _ = det.record(&format!("filler-{i}"));
+            let _ = det.record(&format!("filler-{i}"), 0);
         }
     }
     assert!(det.detect().is_some(), "3 identical within 10 must trip");
 }
 
 #[test]
+fn text_window_start_anchors_at_newest_tripping_run() {
+    // Regression (review M-1/pass-5): a legitimate occurrence of the key
+    // earlier in the window, followed by distinct responses, must NOT anchor
+    // the cut — the anchor is the first element of the newest consecutive
+    // run that reaches the threshold.
+    let mut det = text_detector();
+    let _ = det.record("looped", 0); // legitimate occurrence, index 0
+    let _ = det.record("distinct-a", 1);
+    let _ = det.record("distinct-b", 2);
+    let _ = det.record("looped", 3); // run start, index 3
+    let _ = det.record("looped", 4);
+    let report = det.record("looped", 5).expect("3-run must trip");
+    assert_eq!(
+        report.window_start,
+        Some(3),
+        "anchor must be the run start (index 3), not the window's first occurrence (index 0)"
+    );
+}
+
+#[test]
+fn text_window_start_none_when_no_run_reaches_threshold() {
+    // Interleaved repeats trip the frequency check but no consecutive run
+    // reaches the threshold, so there is no run anchor (bounded scan falls
+    // back to the full-session scan).
+    let mut det = text_detector();
+    for i in 0..9 {
+        if i % 3 == 0 {
+            let _ = det.record("looped", i);
+        } else {
+            let _ = det.record(&format!("filler-{i}"), i);
+        }
+    }
+    let report = det.detect().expect("3 identical within 10 must trip");
+    assert_eq!(
+        report.window_start, None,
+        "no consecutive run reaches the threshold → no run anchor"
+    );
+}
+
+#[test]
 fn text_note_tool_activity_clears_window() {
     let mut det = text_detector();
     for _ in 0..3 {
-        let _ = det.record("looped");
+        let _ = det.record("looped", 0);
     }
     assert!(det.detect().is_some(), "trips before the tool turn");
     det.note_tool_activity();
@@ -416,7 +456,7 @@ fn text_note_tool_activity_clears_window() {
 fn text_reset_clears_window() {
     let mut det = text_detector();
     for _ in 0..3 {
-        let _ = det.record("looped");
+        let _ = det.record("looped", 0);
     }
     assert!(det.detect().is_some());
     det.reset();
@@ -431,25 +471,25 @@ fn text_reset_after_recovery_allows_different_response() {
     // new text, trapping the model in a recovery cycle.
     let mut det = text_detector();
     for _ in 0..3 {
-        let _ = det.record("looped");
+        let _ = det.record("looped", 0);
     }
     assert!(det.detect().is_some(), "trips on the repeated text");
     det.reset(); // the recovery path resets the detector
     assert!(
-        det.record("a completely different response").is_none(),
+        det.record("a completely different response", 0).is_none(),
         "a different response after recovery must not re-trip on the stale key"
     );
     // But a genuine re-loop still trips after the threshold.
-    let _ = det.record("looped");
-    let _ = det.record("looped");
-    let _ = det.record("looped");
+    let _ = det.record("looped", 0);
+    let _ = det.record("looped", 0);
+    let _ = det.record("looped", 0);
     assert!(det.detect().is_some(), "a true re-loop must still trip");
 }
 
 #[test]
 fn text_detector_zero_window_and_threshold_clamped() {
     let mut det = TextLoopDetector::new(0, 0);
-    assert!(det.record("x").is_some(), "threshold 0 → 1: a single response trips");
+    assert!(det.record("x", 0).is_some(), "threshold 0 → 1: a single response trips");
 }
 
 #[test]
@@ -458,10 +498,10 @@ fn text_detect_reports_active_loop_key() {
     // (the loop the model is in now) is reported.
     let mut det = TextLoopDetector::new(10, 2);
     for _ in 0..2 {
-        let _ = det.record("old-loop");
+        let _ = det.record("old-loop", 0);
     }
     for _ in 0..2 {
-        let _ = det.record("new-loop");
+        let _ = det.record("new-loop", 0);
     }
     let report = det.detect().expect("must trip");
     assert_eq!(report.canonical_args, "new-loop");
@@ -480,6 +520,7 @@ fn summary_tool_call_unchanged() {
         args_preview: "grep -n foo".to_string(),
         count: 8,
         removed: None,
+        window_start: None,
     };
     assert_eq!(report.summary(), "bash \"grep -n foo\"");
 }
@@ -493,6 +534,7 @@ fn summary_text_echo_names_response() {
         args_preview: "I need to investigate".to_string(),
         count: 3,
         removed: None,
+        window_start: None,
     };
     assert_eq!(report.summary(), "repeated response \"I need to investigate\"");
 }
@@ -534,7 +576,7 @@ fn regression_5b6b68d3_text_echo_trips_at_third() {
     for i in 1..=10 {
         // The real response spanned multiple lines; normalization must keep
         // it a single stable key.
-        let _ = det.record(&format!("{RESPONSE}\n"));
+        let _ = det.record(&format!("{RESPONSE}\n"), 0);
         if tripped_at.is_none() && det.detect().is_some() {
             tripped_at = Some(i);
         }

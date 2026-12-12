@@ -206,6 +206,7 @@ fn grep_report() -> crate::agent::LoopReport {
         args_preview: "grep -n foo".to_string(),
         count: 10,
         removed: None,
+        window_start: None,
     }
 }
 
@@ -380,6 +381,7 @@ fn text_echo_report() -> crate::agent::LoopReport {
         args_preview: "I need to investigate this further.".to_string(),
         count: 603,
         removed: None,
+        window_start: None,
     }
 }
 
@@ -943,5 +945,47 @@ async fn panicked_agent_task_surfaces_crash_message() {
     assert!(
         messages.iter().any(|m| m.contains("Agent crashed")),
         "expected an 'Agent crashed' system message, got: {messages:?}"
+    );
+}
+
+/// Regression (review H-1/pass-5): a turn that executed a tool call sets
+/// `tool_activity_this_turn`, and `Done(Ok)` treats it as progress — the
+/// text-loop detector's window is cleared instead of recording the response.
+/// The old guards (`pending_tool_calls`, `pending_tool_call_ids`) were both
+/// empty by `Done(Ok)`, so this path never fired in production.
+#[tokio::test]
+async fn tool_bearing_turn_clears_text_loop_window() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
+    app.config.config.retry.enabled = false;
+    app.session
+        .session_store
+        .create_session("model".to_string(), 32768, "/".to_string())
+        .unwrap();
+    // Pre-fill the window with 2 identical responses (threshold is 3).
+    for _ in 0..2 {
+        let _ = app.text_loop_detector.record("same closing line", 0);
+    }
+    assert!(app.text_loop_detector.detect().is_none(), "2 < threshold must not trip");
+
+    // A tool-bearing turn: ToolCallStart sets the flag, Done(Ok) consumes it.
+    drive(&mut app, AgentEvent::ToolCallStart {
+        tool_call_id: "c1".to_string(),
+        tool_name: "bash".to_string(),
+        tool_args: serde_json::json!({"command": "ls"}),
+        cancel_tx: None,
+    })
+    .await;
+    assert!(app.agent.tool_activity_this_turn, "ToolCallStart must set the flag");
+
+    app.agent.streaming_content = "same closing line".to_string();
+    drive(&mut app, AgentEvent::Done(Ok(()))).await;
+    assert!(
+        !app.agent.tool_activity_this_turn,
+        "Done(Ok) must consume the flag"
+    );
+    assert!(
+        app.text_loop_detector.detect().is_none(),
+        "the tool-bearing turn must clear the window — the third identical response must not trip"
     );
 }

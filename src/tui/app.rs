@@ -389,6 +389,7 @@ impl App {
         self.agent.streaming_content.clear();
         self.agent.pending_tool_calls.clear();
         self.agent.pending_tool_call_ids.clear();
+        self.agent.tool_activity_this_turn = false;
         self.agent.current_user_message = Some(user_message.to_string());
         self.mark_model_loaded();
     }

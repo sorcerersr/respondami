@@ -121,7 +121,18 @@ pub async fn start_turn<B: Backend>(
         // truth for compaction re-injection) carries refine, and so a
         // cancelled deferred turn restores the pre-turn set (empty).
         app.activate_skill("refine");
-        app.session.session_store.add_activated_skill("refine");
+        if let Err(e) = app.session.session_store.add_activated_skill("refine") {
+            // No session header yet is expected on the first prompt (the sync
+            // loop in run_turn_with_input persists it after session creation);
+            // a failure on an existing session is a real persistence error
+            // (review M-2/pass-5) and must be surfaced, not swallowed.
+            if app.session.session_store.has_active_session() {
+                tracing::warn!(error = %e, "Failed to persist refine skill activation");
+                app.add_system_message("Warning: could not persist the refine skill activation to the session.");
+            } else {
+                tracing::debug!(error = %e, "Skill activation deferred (no session header yet)");
+            }
+        }
         return run_turn_with_input(
             app,
             user_input,
@@ -238,7 +249,20 @@ async fn handle_skill_activation<B: Backend>(
         // Activate the skill (in-memory set + session header, so the header
         // stays the source of truth for compaction re-injection).
         app.activate_skill(name);
-        app.session.session_store.add_activated_skill(name);
+        if let Err(e) = app.session.session_store.add_activated_skill(name) {
+            // No session header yet is expected on the first message (the sync
+            // loop in run_turn_with_input persists it after session creation);
+            // a failure on an existing session is a real persistence error
+            // (review M-2/pass-5) and must be surfaced, not swallowed.
+            if app.session.session_store.has_active_session() {
+                tracing::warn!(error = %e, skill = name, "Failed to persist skill activation");
+                app.add_system_message(&format!(
+                    "Warning: could not persist the '{name}' skill activation to the session."
+                ));
+            } else {
+                tracing::debug!(error = %e, skill = name, "Skill activation deferred (no session header yet)");
+            }
+        }
 
         // Delegate to run_turn_with_input
         // Display only the original user input (e.g. "/refine some prompt") in chat.
@@ -367,7 +391,9 @@ pub async fn run_turn_with_input<B: Backend>(
         // header yet). Sync the header so it stays the source of truth for
         // compaction re-injection.
         for name in &app.active_skills {
-            app.session.session_store.add_activated_skill(name);
+            if let Err(e) = app.session.session_store.add_activated_skill(name) {
+                tracing::error!(error = %e, skill = %name, "Failed to persist skill activation on session sync");
+            }
         }
     }
 

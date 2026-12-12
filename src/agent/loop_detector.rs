@@ -80,6 +80,18 @@ pub struct LoopReport {
     /// Number of messages removed by the child's in-place cut (set only by
     /// the child's self-recovery; `None` for the parent's detection path).
     pub removed: Option<u32>,
+    /// Index of the first element of the newest consecutive run of the key
+    /// that reaches the threshold (`None` when no consecutive run does —
+    /// e.g. interleaved repeats — and `None` for tool-call loops).
+    ///
+    /// The cut locator bounds its scan to `[window_start, ..)`, so a repeated
+    /// text that also occurred legitimately *before* the tripping run cannot
+    /// anchor the cut and delete the legitimate middle stretch (review M-14).
+    /// The anchor is the run start, NOT the window's first occurrence of the
+    /// key and NOT the recorded response entry (review M-1/pass-5): anchoring
+    /// at either would delete legitimate distinct responses interleaved
+    /// earlier in the window.
+    pub window_start: Option<usize>,
 }
 
 impl LoopReport {
@@ -180,6 +192,7 @@ impl LoopDetector {
                 args_preview,
                 count,
                 removed: None,
+                window_start: None,
             }
         })
     }
@@ -202,6 +215,10 @@ pub struct TextLoopDetector {
     /// Recent text-only response keys (normalized text), oldest first.
     /// Bounded to `window_size`.
     window: Vec<String>,
+    /// Session-entry index at which each window key was recorded, parallel
+    /// to `window` (same bounds, same eviction). Lets the cut locator bound
+    /// its scan to the window without assuming one entry per key (review M-2).
+    window_entry_indices: Vec<usize>,
     /// Maximum number of recent responses to keep.
     window_size: usize,
     /// Occurrences of a single key at/above which a loop is reported.
@@ -217,6 +234,7 @@ impl TextLoopDetector {
     pub fn new(window_size: usize, threshold: usize) -> Self {
         Self {
             window: Vec::new(),
+            window_entry_indices: Vec::new(),
             window_size: window_size.max(1),
             threshold: threshold.max(1),
         }
@@ -230,14 +248,16 @@ impl TextLoopDetector {
     /// text is not recorded — there is nothing to loop on. The window evicts
     /// the oldest key once full.
     #[must_use]
-    pub fn record(&mut self, text: &str) -> Option<LoopReport> {
+    pub fn record(&mut self, text: &str, entry_index: usize) -> Option<LoopReport> {
         let normalized = normalize_text(text);
         if normalized.is_empty() {
             return None;
         }
         self.window.push(normalized);
+        self.window_entry_indices.push(entry_index);
         if self.window.len() > self.window_size {
             self.window.remove(0);
+            self.window_entry_indices.remove(0);
         }
         self.detect()
     }
@@ -246,11 +266,13 @@ impl TextLoopDetector {
     /// window so any text-repetition chain is broken.
     pub fn note_tool_activity(&mut self) {
         self.window.clear();
+        self.window_entry_indices.clear();
     }
 
     /// Clear the window (new session, session resume, new user task).
     pub fn reset(&mut self) {
         self.window.clear();
+        self.window_entry_indices.clear();
     }
 
     /// Scan the window and report a loop if any key reached the threshold.
@@ -280,6 +302,16 @@ impl TextLoopDetector {
         }
         best.map(|(_, key, count)| {
             let args_preview = preview_args(&key);
+            // The anchor is the first occurrence of the *tripping run* — the
+            // newest consecutive run of the key that reaches the threshold —
+            // not the window's first occurrence of the key (review M-1/pass-5:
+            // a legitimate occurrence earlier in the window followed by
+            // distinct responses must not anchor a cut that deletes them).
+            // Scanning from here cannot anchor on a legitimate pre-loop
+            // occurrence, and the index is exact (stamped at record time)
+            // rather than an entries-per-key estimate.
+            let window_start = run_start_index(&self.window, self.threshold, &key)
+                .and_then(|oldest| self.window_entry_indices.get(oldest).copied());
             LoopReport {
                 kind: LoopKind::TextEcho,
                 tool_name: "response".to_string(),
@@ -287,9 +319,35 @@ impl TextLoopDetector {
                 args_preview,
                 count,
                 removed: None,
+                window_start,
             }
         })
     }
+}
+
+/// Index of the first element of the newest consecutive run of `key` that
+/// reaches the threshold, or `None` when no run does.
+///
+/// Runs are maximal consecutive equal-key stretches; the newest one is the
+/// loop the model is in right now. Anchoring the cut at its first element
+/// preserves legitimate distinct responses interleaved earlier in the window
+/// (review M-1/pass-5).
+fn run_start_index(window: &[String], threshold: usize, key: &str) -> Option<usize> {
+    let mut run_start: Option<usize> = None;
+    let mut best: Option<usize> = None;
+    for (i, k) in window.iter().enumerate() {
+        if k.as_str() == key {
+            let start = run_start.get_or_insert(i);
+            // The newest run that reaches the threshold is the loop the model
+            // is in right now; its first element anchors the cut.
+            if i - *start + 1 >= threshold {
+                best = Some(*start);
+            }
+        } else {
+            run_start = None;
+        }
+    }
+    best
 }
 
 /// Trim and collapse whitespace runs to a single-space key.

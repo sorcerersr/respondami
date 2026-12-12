@@ -7,7 +7,7 @@
 
 use super::brief::compile_brief;
 use super::normalize::VccBlock;
-use super::sections::extract_path;
+use super::sections::{FileActivity, extract_files, extract_path};
 
 const DEFAULT_MAX_BLOCKS: usize = 80;
 const DEFAULT_RECENT_BLOCKS: usize = 16;
@@ -106,13 +106,7 @@ struct RankedBlock {
 }
 
 /// Score a single block.
-fn score_block(
-    block: &VccBlock,
-    index: usize,
-    total: usize,
-    modified_files: &std::collections::HashSet<String>,
-    read_files: &std::collections::HashSet<String>,
-) -> i64 {
+fn score_block(block: &VccBlock, index: usize, total: usize, activity: &FileActivity) -> i64 {
     let mut score = 0i64;
     let recency = if total <= 1 {
         0
@@ -162,10 +156,15 @@ fn score_block(
     }
 
     if let Some(path) = path_from_block(block) {
-        if modified_files.contains(&path) {
+        // Normalize the raw path the same way `extract_files` trims its sets
+        // (longest common directory prefix), so membership tests match
+        // (review M-1). The named `FileActivity` fields bind by name — no
+        // positional read/modified swap hazard (review L-2/pass-6).
+        let path = path.strip_prefix(&activity.common_prefix).unwrap_or(&path);
+        if activity.modified.contains(path) {
             score += 18;
         }
-        if read_files.contains(&path) {
+        if activity.read.contains(path) {
             score += 6;
         }
     }
@@ -188,16 +187,20 @@ pub fn select_ranked_brief_blocks(blocks: &[VccBlock], max_brief_chars: Option<u
         return blocks.to_vec();
     }
 
-    let modified_files: std::collections::HashSet<String> =
-        blocks.iter().filter_map(path_from_block).collect();
-    let read_files: std::collections::HashSet<String> = modified_files.clone();
+    let activity = extract_files(blocks);
+    // Populate both sets from the section extractor so the read/modified
+    // distinction actually influences ranking (review L-24): previously
+    // `read_files` was a clone of `modified_files`, giving every
+    // path-bearing block the same +18/+6 bonuses uniformly. The prefix
+    // normalizes raw block paths so the trimmed set entries match the
+    // lookup keys (review M-1).
     let total = blocks.len();
     let scored: Vec<RankedBlock> = blocks
         .iter()
         .enumerate()
         .map(|(i, b)| RankedBlock {
             index: i,
-            score: score_block(b, i, total, &modified_files, &read_files),
+            score: score_block(b, i, total, &activity),
         })
         .collect();
 

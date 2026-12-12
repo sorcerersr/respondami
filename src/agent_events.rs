@@ -14,7 +14,7 @@ use ratatui::backend::Backend;
 use std::fmt;
 
 use crate::agent::build_provider;
-use crate::session::{CompactionEngine, CompactionPlan};
+use crate::session::{CompactionEngine, CompactionPlan, SessionEntry};
 use crate::tui::{AbortReason, AgentEvent, App, AppState, CompactionReason, Theme};
 use crate::tui::messages::tool_call::{SubagentStatus, SubagentToolCall};
 use crate::tui::messages::{ChatMessage, ToolCallMessage, ToolCallVariant};
@@ -176,6 +176,9 @@ pub async fn process_agent_events<B: Backend>(
                 tool_args,
                 cancel_tx,
             })) => {
+                // Tool-bearing turn = progress for the text-loop detector;
+                // survives to Done(Ok) (review H-1/pass-5).
+                app.agent.tool_activity_this_turn = true;
                 if tool_name == "agent" {
                     // A subagent run: the status bar shows a dedicated
                     // `Subagent` state (not `ToolExec`) while the child runs.
@@ -800,20 +803,54 @@ pub async fn process_agent_events<B: Backend>(
                 // hook; a turn with tool activity is progress and clears the
                 // detector's window.
                 if app.config.config.loop_detection.enabled {
-                    if app.agent.pending_tool_calls.is_empty() {
+                    if app.agent.tool_activity_this_turn {
+                        // A turn that executed at least one tool call is progress:
+                        // clear the text-echo window so repeated closing lines
+                        // across tool-bearing turns can't false-trip a loop cut
+                        // (review H-1/pass-5 — the old `pending_tool_calls` and
+                        // `pending_tool_call_ids` guards were both dead; the
+                        // flag survives to Done(Ok)).
+                        app.text_loop_detector.note_tool_activity();
+                        app.agent.tool_activity_this_turn = false;
+                    } else {
+                        // Stamp the index of the turn's assistant message — the
+                        // last main-thread Assistant Message entry — so the
+                        // detector's window anchor points AT the recorded
+                        // response, not past it (H-1: entries().len() would
+                        // exclude the very entry the key was recorded for).
+                        // Matching the Assistant variant (not just any
+                        // Message) keeps the anchor on an assistant entry even
+                        // if a save failed and the last Message is a user one
+                        // (review L-2/pass-7). Falls back to the entry count
+                        // when no main-thread assistant message exists yet.
+                        let entry_index = app
+                            .session
+                            .session_store
+                            .entries()
+                            .iter()
+                            .rposition(|e| {
+                                matches!(
+                                    e,
+                                    SessionEntry::Message {
+                                        subagent_id: None,
+                                        message: crate::session::AgentMessage::Assistant { .. },
+                                        ..
+                                    }
+                                )
+                            })
+                            .unwrap_or_else(|| app.session.session_store.entries().len());
                         if let Some(report) = app
                             .text_loop_detector
-                            .record(&last_assistant_text(app))
+                            .record(&last_assistant_text(app), entry_index)
                         {
                             app.loop_free_tool_calls = 0;
                             match apply_loop_recovery(app, &report) {
                                 Some(new_agent) => {
                                     // The cut removed the looped history, so the
-                                    // detector's evidence is gone: reset the window
-                                    // or the next response (even a different one)
-                                    // re-trips on the stale key and the model can
-                                    // never escape by taking a different action.
-                                    app.text_loop_detector.reset();
+                                    // detector's evidence is gone. The reset
+                                    // lives in `apply_loop_recovery`'s Recover
+                                    // arm (it covers both cut paths); this
+                                    // caller only swaps the agent channels.
                                     sse_guard = new_agent.sse_guard;
                                     agent_handle = new_agent.handle;
                                     let _ = cancel_tx.send(true);
@@ -824,8 +861,6 @@ pub async fn process_agent_events<B: Backend>(
                             }
                             continue;
                         }
-                    } else {
-                        app.text_loop_detector.note_tool_activity();
                     }
                 }
 
@@ -886,6 +921,10 @@ pub async fn process_agent_events<B: Backend>(
                 }
                 app.session.session_store.append_usage_snapshot(usage_snapshot(&app.session));
                 app.add_system_message("Cancelled.");
+                // Consume the tool-activity flag: a cancelled tool-bearing
+                // turn must not leak the flag into the next turn's Done(Ok)
+                // (review L-1/pass-8).
+                app.agent.tool_activity_this_turn = false;
                 app.maybe_auto_scroll();
                 done = true;
             }
@@ -897,6 +936,7 @@ pub async fn process_agent_events<B: Backend>(
                 }
                 app.session.session_store.append_usage_snapshot(usage_snapshot(&app.session));
                 app.add_system_message("Cancelled.");
+                app.agent.tool_activity_this_turn = false;
                 app.maybe_auto_scroll();
                 done = true;
             }
@@ -911,6 +951,10 @@ pub async fn process_agent_events<B: Backend>(
                 }
                 app.session.session_store.append_usage_snapshot(usage_snapshot(&app.session));
                 app.add_system_message(&format!("Agent error: {e}"));
+                // Consume the tool-activity flag: an errored tool-bearing
+                // turn must not leak the flag into the next turn's Done(Ok)
+                // (review L-1/pass-8).
+                app.agent.tool_activity_this_turn = false;
                 app.maybe_auto_scroll();
 
                 // Run Stop hooks before going idle. An error termination with
@@ -1156,7 +1200,23 @@ pub(crate) fn handle_skill_activation_event(app: &mut App, skill_name: &str) {
         crate::hooks::register_skill_hooks(&mut app.config.hook_registry, skill);
     }
     // Persist to session
-    app.session.session_store.add_activated_skill(skill_name);
+    if let Err(e) = app.session.session_store.add_activated_skill(skill_name) {
+        // No session header yet is expected when the event arrives before
+        // session creation (the run_turn_with_input sync loop persists it
+        // later); a failure on an existing session is a real persistence
+        // error (review L-2/pass-8) and must be surfaced, not swallowed.
+        if app.session.session_store.has_active_session() {
+            tracing::error!(error = %e, skill_name, "Failed to persist skill activation");
+            // L-4: the in-memory header keeps the skill, and any later session
+            // rewrite (compaction, loop cut, next activation) persists it — so
+            // the loss is conditional, not permanent.
+            app.add_system_message(&format!(
+                "Warning: skill '{skill_name}' is active but could not be persisted to the session — it may be lost on resume if the session is not rewritten again."
+            ));
+        } else {
+            tracing::debug!(error = %e, skill_name, "Skill activation deferred (no session header yet)");
+        }
+    }
     // Display the skill activation message (only this, no system message)
     app.chat
         .chat_messages
@@ -1203,6 +1263,11 @@ pub(crate) fn handle_subagent_compaction_applied(
     } else {
         app.add_system_message("Subagent compacted its context; continuing...");
     }
+    // Subagent compaction inserts a compaction entry mid-list, shifting every
+    // later entry index — the text-loop detector's stamped absolute indices
+    // are stale (review M-1/pass-6). Reset the window so the next detection
+    // re-stamps fresh indices.
+    app.text_loop_detector.reset();
     app.invalidate_subagent_card();
 }
 
@@ -1261,7 +1326,11 @@ pub(crate) fn decide_loop_recovery(
             &report.canonical_args,
         ),
         crate::agent::LoopKind::TextEcho => {
-            crate::session::find_text_loop_cut_index(&entries, &report.canonical_args)
+            crate::session::find_text_loop_cut_index(
+                &entries,
+                &report.canonical_args,
+                report.window_start,
+            )
         }
     };
     let mut removed = 0u32;
@@ -1328,6 +1397,12 @@ fn apply_loop_recovery(
             prompt,
             removed,
         } => {
+            // The cut rewrote the entry list: the text-loop detector's stamped
+            // absolute entry indices are stale (review M-1/pass-8). Reset the
+            // window so the next detection re-stamps fresh indices — this is
+            // the single reset site for both cut paths (tool-call and
+            // text-echo); their callers only swap the agent channels.
+            app.text_loop_detector.reset();
             app.add_system_message(&format!(
                 "⚠️ Loop detected: {} ×{} — truncated {removed} messages, continuing. (recovery {}/{})",
                 report.summary(),

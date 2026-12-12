@@ -869,7 +869,7 @@ use super::{
             SessionEntry::new_message(None, AgentMessage::user("blocked: plan incomplete".into())),
             SessionEntry::new_message(None, text_assistant("I need to investigate this further.")),
         ];
-        let cut = find_text_loop_cut_index(&entries, "I need to investigate this further.");
+        let cut = find_text_loop_cut_index(&entries, "I need to investigate this further.", None);
         assert_eq!(cut, 2, "cut must land on the first repeated pair's user message");
     }
 
@@ -898,7 +898,7 @@ use super::{
             SessionEntry::new_message(None, AgentMessage::user("re-prompt".into())),
             SessionEntry::new_message(None, text_assistant("I need to investigate this further.")),
         ];
-        let cut = find_text_loop_cut_index(&entries, "I need to investigate this further.");
+        let cut = find_text_loop_cut_index(&entries, "I need to investigate this further.", None);
         assert_eq!(cut, 3, "must skip the tool/thinking message and cut at the text pair");
     }
 
@@ -912,7 +912,7 @@ use super::{
             SessionEntry::new_message(None, AgentMessage::user("re-prompt".into())),
             SessionEntry::new_message(None, text_assistant("  I need   to\ninvestigate  this  ")),
         ];
-        let cut = find_text_loop_cut_index(&entries, "I need to investigate this");
+        let cut = find_text_loop_cut_index(&entries, "I need to investigate this", None);
         assert_eq!(cut, 2, "normalized whitespace must match the stored text");
     }
 
@@ -927,7 +927,7 @@ use super::{
             SessionEntry::new_message(None, AgentMessage::user("re-prompt".into())),
             SessionEntry::new_message(None, text_assistant("something else")),
         ];
-        let cut = find_text_loop_cut_index(&entries, "looped text not present");
+        let cut = find_text_loop_cut_index(&entries, "looped text not present", None);
         assert_eq!(cut, 2, "no match → floor at the last user message");
     }
 
@@ -937,8 +937,48 @@ use super::{
             SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
             SessionEntry::new_message(None, text_assistant("looped text")),
         ];
-        let cut = find_text_loop_cut_index(&entries, "looped text");
+        let cut = find_text_loop_cut_index(&entries, "looped text", None);
         assert_eq!(cut, 1, "no preceding user → cut at the assistant message (index 1)");
+    }
+
+    #[test]
+    fn find_text_loop_cut_index_window_bounds_scan() {
+        // M-14/H-1: a repeated text that also occurred legitimately BEFORE the
+        // loop must not anchor the cut. The window anchor points AT the loop's
+        // assistant response (the entry the key was recorded for), so the
+        // bounded scan finds the loop's own pair — not the legitimate
+        // occurrence, and not a later duplicate.
+        let entries = vec![
+            SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
+            SessionEntry::new_message(None, AgentMessage::user("real task".into())),
+            SessionEntry::new_message(None, text_assistant("I need to investigate this further.")),
+            SessionEntry::new_message(None, AgentMessage::user("middle work".into())),
+            SessionEntry::new_message(None, bash_assistant("ls")),
+            SessionEntry::new_message(None, AgentMessage::user("re-prompt".into())),
+            SessionEntry::new_message(None, text_assistant("I need to investigate this further.")),
+        ];
+        // Anchor = the loop's assistant response (index 6), as stamped in
+        // production (last main-thread Message entry at record time).
+        let cut = find_text_loop_cut_index(&entries, "I need to investigate this further.", Some(6));
+        assert_eq!(cut, 5, "bounded scan must cut at the loop pair, not the legitimate occurrence");
+        // Without the window the old behavior anchors at index 1 (over-cut).
+        let cut = find_text_loop_cut_index(&entries, "I need to investigate this further.", None);
+        assert_eq!(cut, 1, "unbounded scan still anchors at the first occurrence");
+    }
+
+    #[test]
+    fn find_text_loop_cut_index_window_miss_falls_back_to_full_scan() {
+        // The loop's first occurrence predates the window (re-prompt cycle):
+        // the bounded scan misses, the fallback full scan still finds it.
+        let entries = vec![
+            SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
+            SessionEntry::new_message(None, AgentMessage::user("real task".into())),
+            SessionEntry::new_message(None, AgentMessage::user("re-prompt".into())),
+            SessionEntry::new_message(None, text_assistant("I need to investigate this further.")),
+        ];
+        // Window starts after the only occurrence.
+        let cut = find_text_loop_cut_index(&entries, "I need to investigate this further.", Some(4));
+        assert_eq!(cut, 2, "window miss falls back to the full-session scan");
     }
 
     // ---------------------------------------------------------------------------
@@ -1002,6 +1042,66 @@ use super::{
             !context.iter().any(|m| matches!(m, AgentMessage::Assistant { content, .. } if content.iter().any(|b| matches!(b, ContentBlock::ToolCall { tool_call } if tool_call.arguments["command"] == "grep -n foo")))),
             "the looped call must be cut"
         );
+    }
+
+    #[test]
+    fn apply_loop_cut_clears_usage_on_kept_assistant_messages() {
+        // L-18: stale prompt_tokens on kept Assistant messages must be cleared
+        // (mirrors apply_compaction) so estimate_context_tokens doesn't see
+        // pre-cut usage after the cut.
+        let dir = temp_dir();
+        let mut manager = SessionStore::new(&dir);
+        manager.create_session("llama3.2".to_string(), 32768, "/".to_string()).unwrap();
+        manager.append_message(None, AgentMessage::user("task".into())).unwrap();
+        manager
+            .append_message(
+                None,
+                AgentMessage::assistant_with_blocks(
+                    vec![ContentBlock::Text { text: "pre-loop".into() }],
+                    Some(Usage { prompt_tokens: 500, completion_tokens: 10, total_tokens: 510 }),
+                ),
+            )
+            .unwrap();
+        manager.append_message(None, bash_assistant("grep -n foo")).unwrap();
+        manager
+            .append_message(None, AgentMessage::tool("c".into(), "bash".into(), serde_json::json!({"command":"grep -n foo"}), "ok".into(), vec![]))
+            .unwrap();
+
+        manager.apply_loop_cut(2, "bash", "grep -n foo", 8).unwrap();
+
+        let kept_usage = manager
+            .entries()
+            .iter()
+            .find_map(|e| match e {
+                SessionEntry::Message { message: AgentMessage::Assistant { usage, .. }, .. } => usage.as_ref(),
+                _ => None,
+            });
+        assert!(kept_usage.is_none(), "kept Assistant messages must have usage cleared after a loop cut");
+    }
+
+    #[test]
+    fn apply_loop_cut_marker_reports_messages_removed() {
+        // L-19: the marker's messages_removed must reflect the entries actually
+        // dropped (before - kept), not the kept count.
+        let dir = temp_dir();
+        let mut manager = SessionStore::new(&dir);
+        manager.create_session("llama3.2".to_string(), 32768, "/".to_string()).unwrap();
+        manager.append_message(None, AgentMessage::user("task".into())).unwrap();
+        manager.append_message(None, bash_assistant("grep -n foo")).unwrap();
+        manager
+            .append_message(None, AgentMessage::tool("c".into(), "bash".into(), serde_json::json!({"command":"grep -n foo"}), "ok".into(), vec![]))
+            .unwrap();
+        manager.append_message(None, bash_assistant("grep -n foo")).unwrap();
+
+        // 4 message entries before; cut at index 2 keeps 1 (the user msg).
+        let removed = manager.apply_loop_cut(2, "bash", "grep -n foo", 8).unwrap();
+        assert_eq!(removed, 3, "3 message entries must be reported as removed");
+        match &manager.entries()[2] {
+            SessionEntry::Custom { data, .. } => {
+                assert_eq!(data["messages_removed"], 3, "marker must report the dropped count");
+            }
+            other => panic!("expected a Custom marker, got {other:?}"),
+        }
     }
 
     #[test]

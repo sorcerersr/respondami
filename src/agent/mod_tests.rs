@@ -1554,6 +1554,7 @@ fn recovery_test_report() -> LoopReport {
         args_preview: "grep -n foo".to_string(),
         count: 8,
         removed: None,
+        window_start: None,
     }
 }
 

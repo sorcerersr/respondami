@@ -134,20 +134,68 @@ pub fn find_loop_cut_index(entries: &[SessionEntry], tool_name: &str, canonical_
 /// The cut is the user message immediately preceding the first assistant
 /// message whose normalized visible text equals the repeated key — removing
 /// whole repeated `(user, assistant)` pairs while preserving everything
-/// before the loop (compaction summary, the real human instruction). Scanning
-/// from the start (rather than from the last user message, as
-/// [`find_loop_cut_index`] does) is essential: in a Stop-hook re-prompt cycle
-/// the last user message is the latest re-prompt, so a floor-based cut would
-/// remove only the final pair.
+/// before the loop (compaction summary, the real human instruction).
 ///
-/// If no matching assistant message is found (the loop's first occurrence was
-/// already compacted away), the last user message is returned as the floor, so
-/// at least the current re-prompt pair is removed. If there is no user message
-/// at all, the cut is entry 1 (just after the session header) so the header is
-/// always preserved.
+/// When `window_start` is `Some`, the scan is bounded to the detector's
+/// window (`[window_start, ..]`): a repeated text that also occurred
+/// legitimately *before* the loop must not anchor the cut and delete the
+/// legitimate middle stretch (review M-14). If no match exists inside the
+/// window (the loop's first occurrence predates it — a re-prompt cycle),
+/// the scan falls back to the full session, preserving the previous
+/// behavior for that case.
+///
+/// If no matching assistant message is found at all (the loop's first
+/// occurrence was already compacted away), the last user message is
+/// returned as the floor, so at least the current re-prompt pair is removed.
+/// If there is no user message at all, the cut is entry 1 (just after the
+/// session header) so the header is always preserved.
 #[must_use]
-pub fn find_text_loop_cut_index(entries: &[SessionEntry], normalized_text: &str) -> usize {
-    for (i, entry) in entries.iter().enumerate() {
+pub fn find_text_loop_cut_index(
+    entries: &[SessionEntry],
+    normalized_text: &str,
+    window_start: Option<usize>,
+) -> usize {
+    let scan_from = window_start.unwrap_or(0).min(entries.len());
+    if let Some(cut) = find_text_cut_from(entries, normalized_text, scan_from) {
+        return cut;
+    }
+    // No in-window match: fall back to the full-session scan (re-prompt
+    // cycle where the first occurrence predates the detector window).
+    // When `window_start` was stamped, only take the fallback if the key
+    // actually occurs before the stamp — otherwise the first occurrence is
+    // inside the window and the miss means the stamped entry no longer
+    // matches (e.g. a failed assistant save); the floor is strictly safer
+    // than anchoring on a legitimate pre-window occurrence (review
+    // M-1/pass-10).
+    if scan_from > 0
+        && (window_start.is_none()
+            || entries[..scan_from].iter().any(|e| {
+                if let SessionEntry::Message {
+                    message: AgentMessage::Assistant { content, .. },
+                    subagent_id: None,
+                    ..
+                } = e
+                {
+                    visible_text_normalized(content) == normalized_text
+                } else {
+                    false
+                }
+            }))
+        && let Some(cut) = find_text_cut_from(entries, normalized_text, 0)
+    {
+        return cut;
+    }
+    entries
+        .iter()
+        .rposition(|e| matches!(e, SessionEntry::Message { message: AgentMessage::User { .. }, subagent_id: None, .. }))
+        .unwrap_or(1)
+}
+
+/// Scan `[from, ..)` for the first assistant message matching the repeated
+/// text; return the cut index (the preceding user message, or the assistant
+/// message itself). `None` when no match exists in the range.
+fn find_text_cut_from(entries: &[SessionEntry], normalized_text: &str, from: usize) -> Option<usize> {
+    for (i, entry) in entries.iter().enumerate().skip(from) {
         if let SessionEntry::Message {
             message: AgentMessage::Assistant { content, .. },
             subagent_id: None,
@@ -158,21 +206,20 @@ pub fn find_text_loop_cut_index(entries: &[SessionEntry], normalized_text: &str)
             // Cut from the preceding user message (the re-prompt) if present,
             // so the whole repeated pair is removed; otherwise the assistant
             // message itself.
-            return entries[..i]
-                .iter()
-                .rposition(|e| {
-                    matches!(
-                        e,
-                        SessionEntry::Message { message: AgentMessage::User { .. }, subagent_id: None, .. }
-                    )
-                })
-                .unwrap_or(i);
+            return Some(
+                entries[..i]
+                    .iter()
+                    .rposition(|e| {
+                        matches!(
+                            e,
+                            SessionEntry::Message { message: AgentMessage::User { .. }, subagent_id: None, .. }
+                        )
+                    })
+                    .unwrap_or(i),
+            );
         }
     }
-    entries
-        .iter()
-        .rposition(|e| matches!(e, SessionEntry::Message { message: AgentMessage::User { .. }, subagent_id: None, .. }))
-        .unwrap_or(1)
+    None
 }
 
 /// The normalized visible text of an assistant message's content blocks.
@@ -324,11 +371,15 @@ impl SessionStore {
             context_window,
         );
 
+        // Write the header to disk FIRST, then mutate in-memory state: on I/O
+        // failure the store must not hold a header-only phantom session
+        // (review L-25).
+        self.append_entry_to_disk(&header, &path)
+            .with_context(|| format!("Failed to write session header to {}", path.display()))?;
+
         self.entries.clear();
         self.entries.push(header.clone());
         self.recompute_context_cache();
-        self.append_entry_to_disk(&header, &path)
-            .with_context(|| format!("Failed to write session header to {}", path.display()))?;
 
         self.current_session_path = Some(path);
         self.current_session_id = Some(id.clone());
@@ -336,19 +387,38 @@ impl SessionStore {
     }
 
     /// Add a skill to the activated skills list and persist it.
-    #[expect(clippy::collapsible_if, reason = "nested guard for activated_skills list check")]
-    pub fn add_activated_skill(&mut self, skill_name: &str) {
-        if let Some(SessionEntry::Session { activated_skills, .. }) = self.entries.first_mut() {
-            if !activated_skills.contains(&skill_name.to_string()) {
-                activated_skills.push(skill_name.to_string());
-                // Rewrite the session file to disk
-                if let Some(ref path) = self.current_session_path {
-                    if let Err(e) = self.rewrite_session_file(path) {
-                        tracing::error!("Failed to rewrite session file after skill activation: {e}");
-                    }
-                }
+    ///
+    /// Returns `Err` when the skill could not be persisted — either because
+    /// no session header exists yet (the skill is not recorded anywhere) or
+    /// because the session file could not be rewritten. Callers must surface
+    /// the failure (review L-22/M-1): the skill stays active in memory but
+    /// is lost on resume unless a later session rewrite persists it.
+    ///
+    /// # Errors
+    ///
+    /// - No session header entry exists (nothing to persist to).
+    /// - I/O errors when rewriting the session file to disk.
+    ///
+    /// Note: when a header exists in memory but no session file path is set
+    /// (unreachable in production — the header is only created by
+    /// `create_session`/resume, both of which set the path), the skill is
+    /// recorded in memory only and `Ok(())` is returned (review L-1/pass-7).
+    pub fn add_activated_skill(&mut self, skill_name: &str) -> anyhow::Result<()> {
+        let Some(SessionEntry::Session { activated_skills, .. }) = self.entries.first_mut() else {
+            return Err(anyhow::anyhow!(
+                "No session header — skill '{skill_name}' not persisted"
+            ));
+        };
+        if !activated_skills.contains(&skill_name.to_string()) {
+            activated_skills.push(skill_name.to_string());
+            // Rewrite the session file to disk
+            if let Some(ref path) = self.current_session_path {
+                self.rewrite_session_file(path).with_context(|| {
+                    format!("Failed to persist skill activation '{skill_name}'")
+                })?;
             }
         }
+        Ok(())
     }
 
     /// Get the list of activated skills from the current session.
@@ -877,10 +947,21 @@ impl SessionStore {
             Some(p) => p,
             None => return,
         };
-        let data = serde_json::to_value(&entry).expect("TokenRateEntry serialization failed");
+        // Log instead of panicking: a serialization failure here must never
+        // take down the TUI (review L-21).
+        let data = match serde_json::to_value(&entry) {
+            Ok(data) => data,
+            Err(e) => {
+                tracing::warn!(error = %e, "TokenRateEntry serialization failed; entry skipped");
+                return;
+            }
+        };
         let custom_entry = SessionEntry::new_custom("token-rate".into(), data);
         self.entries.push(custom_entry.clone());
-        self.append_entry_to_disk(&custom_entry, path).ok();
+        // Log persistence failures instead of swallowing them (review L-21).
+        if let Err(e) = self.append_entry_to_disk(&custom_entry, path) {
+            tracing::debug!(error = %e, "Failed to persist token-rate entry");
+        }
     }
 
     /// Sum all token-rate entries in the current session.
@@ -1065,6 +1146,12 @@ impl SessionStore {
     /// # Errors
     ///
     /// - I/O errors when rewriting the session file to disk.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, panics if `cut_index` is 0 (the session header must
+    /// survive a cut); release builds clamp to 1. An index exceeding the
+    /// entry list length is clamped to the list length in both build modes.
     pub fn apply_loop_cut(
         &mut self,
         cut_index: usize,
@@ -1072,6 +1159,13 @@ impl SessionStore {
         args_preview: &str,
         count: usize,
     ) -> anyhow::Result<u32> {
+        // The session header is entry 0 and must always survive a cut
+        // (review L-26/L-5): clamp in release, assert in debug so a future
+        // caller passing 0 is caught in tests and safe in production. The
+        // upper bound guards against a stale/larger-than-entries index
+        // (review L-4/pass-6) — slicing beyond the list would panic.
+        debug_assert!(cut_index >= 1, "loop cut must never drop the session header");
+        let cut_index = cut_index.clamp(1, self.entries.len().max(1));
         let messages_before = self
             .entries
             .iter()
@@ -1079,8 +1173,22 @@ impl SessionStore {
             .count();
 
         // Keep everything strictly before the cut, then append the marker.
-        let mut new_entries: Vec<SessionEntry> = self.entries[..cut_index].to_vec();
-        let messages_removed = new_entries
+        // Clear usage data from kept Assistant messages to prevent stale
+        // prompt_tokens from skewing `estimate_context_tokens` after the cut
+        // (mirrors `apply_compaction`; review L-18). Subagent-tagged messages
+        // are excluded — their usage is real cost the guard already filters.
+        let mut new_entries: Vec<SessionEntry> = self
+            .entries[..cut_index]
+            .iter()
+            .cloned()
+            .map(|mut entry| {
+                if let SessionEntry::Message { message: AgentMessage::Assistant { usage, .. }, subagent_id: None, .. } = &mut entry {
+                    *usage = None;
+                }
+                entry
+            })
+            .collect();
+        let messages_kept = new_entries
             .iter()
             .filter(|e| matches!(e, SessionEntry::Message { .. }))
             .count();
@@ -1091,7 +1199,7 @@ impl SessionStore {
                 "tool_name": tool_name,
                 "args_preview": args_preview,
                 "count": count,
-                "messages_removed": messages_before.saturating_sub(messages_removed),
+                "messages_removed": messages_before.saturating_sub(messages_kept),
             }),
         );
         new_entries.push(marker);
@@ -1102,7 +1210,7 @@ impl SessionStore {
             self.rewrite_session_file(path)?;
         }
 
-        Ok((messages_before.saturating_sub(messages_removed)) as u32)
+        Ok((messages_before.saturating_sub(messages_kept)) as u32)
     }
 
     /// Strip images from the session (`strip_images_after_view` workaround).
@@ -1291,6 +1399,13 @@ impl SessionStore {
         writer.into_inner()?.sync_all()?;
         std::fs::rename(&tmp_path, path)
             .with_context(|| format!("renaming {} over {}", tmp_path.display(), path.display()))?;
+        // Best-effort directory fsync: without it the rename itself may not
+        // be durable across power loss (review L-23).
+        if let Some(dir) = path.parent()
+            && let Ok(dir_file) = std::fs::File::open(dir)
+        {
+            let _ = dir_file.sync_all();
+        }
         Ok(())
     }
 }

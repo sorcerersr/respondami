@@ -162,6 +162,13 @@ pub async fn handle_compaction_result(
                     // outgoing prefix is legitimately different, so reset the
                     // history guard baseline (see `crate::history_guard`).
                     app.session.reset_history_guard();
+                    // Compaction rewrote the entry list: the text-loop
+                    // detector's stamped absolute entry indices are stale
+                    // (review M-1/pass-7). Reset the window so the next
+                    // detection re-stamps fresh indices. This is the single
+                    // application point for both trigger paths (agent-loop
+                    // poll and manual /compact), so both are covered.
+                    app.text_loop_detector.reset();
                     // `strip_images_after_view`: the compaction rewrite is
                     // already in flight, so strip images from the kept
                     // entries here too (the summary is text, so images never
@@ -217,6 +224,11 @@ pub async fn handle_compaction_result(
                 }
                 Err(e) => {
                     app.add_system_message(&format!("Compaction failed: {e}"));
+                    // `apply_compaction` mutates the in-memory entry list
+                    // before the rewrite, so even a failed rewrite leaves the
+                    // detector's stamped absolute indices stale (review
+                    // M-1/pass-9). Reset on every outcome.
+                    app.text_loop_detector.reset();
                     if pinned_scroll_guard {
                         app.maybe_auto_scroll();
                     } else {

@@ -15,6 +15,12 @@ pub struct AgentState {
     pub streaming_content: String,
     pub pending_tool_calls: Vec<PartialToolCall>,
     pub pending_tool_call_ids: HashMap<String, usize>,
+    /// Set when the current turn executed at least one tool call. Unlike
+    /// `pending_tool_call_ids` (in-flight only, emptied by `ToolCallDone`),
+    /// this survives to `Done(Ok)` so the text-loop detector can treat a
+    /// tool-bearing turn as progress (review H-1/pass-5). Cleared by
+    /// `start_streaming`.
+    pub tool_activity_this_turn: bool,
     pub tracker: TokenRateTracker,
     /// The user message that triggered the current streaming turn.
     /// Used for fallback token estimation during streaming.
@@ -28,6 +34,7 @@ impl AgentState {
             streaming_content: String::new(),
             pending_tool_calls: Vec::new(),
             pending_tool_call_ids: HashMap::new(),
+            tool_activity_this_turn: false,
             tracker: TokenRateTracker::new(),
             current_user_message: None,
         }
