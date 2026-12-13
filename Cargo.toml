@@ -44,7 +44,7 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
-walkdir = "2"
+walkdir = "3"
 
 tachyonfx = "0.25.0"
 mimalloc = "0.1"
