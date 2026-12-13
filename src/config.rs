@@ -502,6 +502,13 @@ pub struct LoopDetectionConfig {
     /// text window → text-echo loop.
     #[serde(default = "default_loop_detection_text_threshold")]
     pub text_threshold: usize,
+    /// Sliding window of recent thinking blocks to scan for repetition.
+    #[serde(default = "default_loop_detection_thinking_window")]
+    pub thinking_window: usize,
+    /// This many near-identical thinking blocks (Jaccard ≥ 0.75 to the
+    /// newest) within the thinking window → thinking loop.
+    #[serde(default = "default_loop_detection_thinking_threshold")]
+    pub thinking_threshold: usize,
 }
 
 fn default_loop_detection_enabled() -> bool {
@@ -532,6 +539,14 @@ fn default_loop_detection_text_threshold() -> usize {
     crate::agent::DEFAULT_TEXT_THRESHOLD
 }
 
+fn default_loop_detection_thinking_window() -> usize {
+    crate::agent::DEFAULT_THINKING_WINDOW
+}
+
+fn default_loop_detection_thinking_threshold() -> usize {
+    crate::agent::DEFAULT_THINKING_THRESHOLD
+}
+
 impl Default for LoopDetectionConfig {
     fn default() -> Self {
         Self {
@@ -542,6 +557,8 @@ impl Default for LoopDetectionConfig {
             reset_after_calls: default_loop_detection_reset_after_calls(),
             text_window: default_loop_detection_text_window(),
             text_threshold: default_loop_detection_text_threshold(),
+            thinking_window: default_loop_detection_thinking_window(),
+            thinking_threshold: default_loop_detection_thinking_threshold(),
         }
     }
 }

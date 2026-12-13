@@ -48,6 +48,24 @@ pub const DEFAULT_TEXT_WINDOW: usize = 10;
 /// identical final responses are already a near-certain loop.
 pub const DEFAULT_TEXT_THRESHOLD: usize = 3;
 
+/// Default sliding-window size for the thinking-loop detector: how many
+/// recent thinking blocks to scan.
+pub const DEFAULT_THINKING_WINDOW: usize = 10;
+
+/// Default repetition threshold for the thinking-loop detector: this many
+/// near-identical thinking blocks (Jaccard ≥ [`DEFAULT_THINKING_SIMILARITY`]
+/// to the newest) within the window → loop.
+pub const DEFAULT_THINKING_THRESHOLD: usize = 3;
+
+/// Token-set Jaccard similarity at/above which two thinking blocks count as
+/// "the same thought".
+///
+/// A code constant, not config: it is part of the algorithm's validated core
+/// (replayed against the failing sample session — trips at entry 78, zero
+/// false positives on a clean session), while window/threshold are the
+/// tunable safety valves.
+pub const DEFAULT_THINKING_SIMILARITY: f64 = 0.75;
+
 /// Which degenerate pattern a [`LoopReport`] describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopKind {
@@ -55,6 +73,8 @@ pub enum LoopKind {
     ToolCall,
     /// Repeated identical text-only response (no tool calls in the turn).
     TextEcho,
+    /// Repeated near-identical thinking block (token-set Jaccard ≥ 0.75).
+    Thinking,
 }
 
 /// A detected degenerate loop: one tool call or one text-only response
@@ -102,6 +122,7 @@ impl LoopReport {
         match self.kind {
             LoopKind::ToolCall => format!("{} \"{}\"", self.tool_name, self.args_preview),
             LoopKind::TextEcho => format!("repeated response \"{}\"", self.args_preview),
+            LoopKind::Thinking => format!("repeated reasoning \"{}\"", self.args_preview),
         }
     }
 }
@@ -357,6 +378,177 @@ fn run_start_index(window: &[String], threshold: usize, key: &str) -> Option<usi
 #[must_use]
 pub fn normalize_text(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Tokenize a thinking block into a sorted, deduplicated token set.
+///
+/// Splits on non-alphanumeric characters, lowercases, and deduplicates —
+/// the token *set* is the unit of comparison, so word order, punctuation,
+/// backtick/em-dash variants, and repeated words do not affect similarity.
+///
+/// # Limitations
+///
+/// Scripts without whitespace word boundaries (CJK, Thai) produce few or no
+/// tokens, so similarity is unreliable for them; the detector is tuned for
+/// space-delimited text.
+#[must_use]
+pub fn tokenize_thinking(text: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    tokens.sort_unstable();
+    tokens.dedup();
+    tokens
+}
+
+/// Token-set Jaccard similarity of two sorted, deduplicated token slices.
+///
+/// `|A ∩ B| / |A ∪ B|`; both empty → 1.0 (identical emptiness). Merge-walk
+/// over the sorted inputs — no hashing, no allocation.
+#[must_use]
+pub fn jaccard_similarity(a: &[String], b: &[String]) -> f64 {
+    if a.is_empty() && b.is_empty() {
+        return 1.0;
+    }
+    let (mut i, mut j, mut inter, mut union) = (0usize, 0usize, 0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                union += 1;
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                union += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                inter += 1;
+                union += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    union += (a.len() - i) + (b.len() - j);
+    if union == 0 {
+        return 1.0;
+    }
+    f64::from(u32::try_from(inter).unwrap_or(u32::MAX))
+        / f64::from(u32::try_from(union).unwrap_or(u32::MAX))
+}
+
+/// Sliding-window detector for repeated near-identical thinking blocks.
+///
+/// A *thinking loop* is the model re-emitting the same reasoning ("I need to
+/// verify a few more details…") while issuing semantically equivalent but
+/// textually varied tool calls. The exact-match tool-call detector misses
+/// this because the calls differ byte-wise; the thinking blocks, however,
+/// repeat with only punctuation/whitespace variants — which is why comparison
+/// is fuzzy (token-set Jaccard) rather than exact.
+///
+/// Frequency-based detection within the window (rather than consecutive-run)
+/// is deliberate: real spirals interleave distinct tool calls between the
+/// repeated thoughts.
+#[derive(Debug)]
+pub struct ThinkingLoopDetector {
+    /// Recent thinking blocks' token sets, oldest first. Bounded to `window_size`.
+    window: Vec<Vec<String>>,
+    /// Normalized (whitespace-collapsed) thinking text, parallel to `window`
+    /// (same bounds, same eviction). The newest entry's text is the cut anchor
+    /// the recovery path fuzzy-matches against history.
+    window_texts: Vec<String>,
+    /// Maximum number of recent thinking blocks to keep.
+    window_size: usize,
+    /// Similar blocks in the window at/above which a loop is reported.
+    threshold: usize,
+}
+
+impl ThinkingLoopDetector {
+    /// Create a detector with the given window size and threshold.
+    ///
+    /// A `window_size` of 0 is treated as 1; a `threshold` of 0 is treated
+    /// as 1 (every block is a loop).
+    #[must_use]
+    pub fn new(window_size: usize, threshold: usize) -> Self {
+        Self {
+            window: Vec::new(),
+            window_texts: Vec::new(),
+            window_size: window_size.max(1),
+            threshold: threshold.max(1),
+        }
+    }
+
+    /// Record a thinking block and report a loop if the threshold is met.
+    ///
+    /// Empty (or whitespace-only) thinking is not recorded — there is nothing
+    /// to loop on. The window evicts the oldest block once full.
+    #[must_use]
+    pub fn record(&mut self, thinking: &str) -> Option<LoopReport> {
+        let normalized = normalize_text(thinking);
+        if normalized.is_empty() {
+            return None;
+        }
+        let tokens = tokenize_thinking(&normalized);
+        self.window.push(tokens);
+        self.window_texts.push(normalized);
+        if self.window.len() > self.window_size {
+            self.window.remove(0);
+            self.window_texts.remove(0);
+        }
+        self.detect()
+    }
+
+    /// Clear the window (after a loop recovery cut, new session, resume).
+    pub fn reset(&mut self) {
+        self.window.clear();
+        self.window_texts.clear();
+    }
+
+    /// Scan the window and report a loop if ≥ `threshold` blocks are at least
+    /// [`DEFAULT_THINKING_SIMILARITY`] similar to the newest block.
+    ///
+    /// The newest block is the reference: the model is in the loop *now*, so
+    /// the report describes the repetition around its latest thought.
+    #[must_use]
+    pub fn detect(&self) -> Option<LoopReport> {
+        let newest = self.window.last()?;
+        let count = self
+            .window
+            .iter()
+            .filter(|tokens| jaccard_similarity(tokens, newest) >= DEFAULT_THINKING_SIMILARITY)
+            .count();
+        if count < self.threshold {
+            return None;
+        }
+        let text = self.window_texts.last().cloned().unwrap_or_default();
+        Some(LoopReport {
+            kind: LoopKind::Thinking,
+            tool_name: "thinking".to_string(),
+            canonical_args: text.clone(),
+            args_preview: preview_args(&text),
+            count,
+            removed: None,
+            window_start: None,
+        })
+    }
+}
+
+/// Build the recovery prompt for a thinking-loop cut.
+///
+/// Same structure as [`loop_recovery_prompt`], worded for repeated
+/// *reasoning* rather than a repeated call.
+#[must_use]
+pub fn thinking_loop_recovery_prompt(
+    text_preview: &str,
+    count: usize,
+    recovery: u32,
+    max_recoveries: u32,
+) -> String {
+    format!(
+        "You were repeating the same reasoning — \"{text_preview}\" {count} times without making progress, so that repeated work was removed from your history.\n\n\nRe-orient before acting: check the current state of the files and command output you have, then take a DIFFERENT action that moves the task forward. Do not re-think the same conclusion. If the task is already done, say so and stop.\n\n(This is loop recovery {recovery} of {max_recoveries}.)"
+    )
 }
 
 /// Canonical form of a tool call's arguments: JSON with sorted object keys.

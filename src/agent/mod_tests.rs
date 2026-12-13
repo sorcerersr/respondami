@@ -1824,3 +1824,411 @@ async fn handle_retry_sleep_is_abortable() {
         "expected Done(UserCancelled) after mid-sleep cancel"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Thinking-loop detection wiring (agent loop)
+// ---------------------------------------------------------------------------
+
+/// One scripted response: a thinking block followed by a `bash` tool call.
+/// The thinking text varies slightly per call (em-dash/backtick variants) so
+/// only the fuzzy detector can catch the spiral — the exact-match tool-call
+/// detector cannot (the commands differ).
+fn sc_spiral_response(id: &str, n: usize, thought: &str) -> Vec<crate::provider::ChatChunk> {
+    let variant = match n {
+        0 => thought.to_string(),
+        1 => format!("{thought} — really"),
+        _ => format!("{thought}! (again)"),
+    };
+    vec![
+        crate::provider::ChatChunk::Thinking(true),
+        crate::provider::ChatChunk::Reasoning(variant),
+        crate::provider::ChatChunk::Thinking(false),
+        sc_tool_call(
+            id,
+            "bash",
+            &format!(r#"{{"command":"echo check {n}"}}"#),
+        ),
+    ]
+}
+
+/// A context with one prior assistant/tool pair so tool execution has a
+/// clean boundary (system=0, user=1, assistant=2, tool=3).
+fn spiral_test_context() -> Vec<AgentMessage> {
+    vec![
+        AgentMessage::System {
+            content: "system".to_string(),
+        },
+        AgentMessage::user("task".to_string()),
+        AgentMessage::assistant(
+            "Let me look.".to_string(),
+            String::new(),
+            vec![ToolCall {
+                id: "prior".to_string(),
+                name: "bash".to_string(),
+                arguments: serde_json::json!({"command": "ls"}),
+            }],
+            None,
+        ),
+        AgentMessage::tool(
+            "prior".to_string(),
+            "bash".to_string(),
+            serde_json::json!({"command": "ls"}),
+            "file.txt".to_string(),
+            vec![],
+        ),
+    ]
+}
+
+/// R-1/R-2: a synthetic thinking spiral (the sample session's pattern —
+/// near-identical reasoning + textually varied tool calls) must emit
+/// `LoopDetected { kind: Thinking }` and STOP before the tripping response's
+/// tool calls execute.
+#[tokio::test]
+async fn thinking_spiral_parent_trip_emits_loop_detected() {
+    use crate::config::Config;
+    use crate::tools::ToolRegistry;
+    use crate::tools::rtk::RtkState;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::{mpsc, watch};
+
+    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+    let mut config = Config::default();
+    // Tight window/threshold so the spiral trips within a few responses.
+    config.loop_detection.thinking_window = 4;
+    config.loop_detection.thinking_threshold = 3;
+    let rtk_state = RtkState {
+        path: None,
+        version_ok: false,
+    };
+    let tool_registry = ToolRegistry::new();
+    let hook_registry = crate::hooks::HookRegistry::new();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let _ = cancel_tx;
+    let history_guard = Arc::new(Mutex::new(crate::history_guard::HistoryGuard::new()));
+
+    let thought = "I need to verify a few more details before I can finalize the implementation";
+    // The last script repeats: the spiral never resolves on its own.
+    let provider = scripted_provider(vec![
+        sc_spiral_response("sp-1", 0, thought),
+        sc_spiral_response("sp-2", 1, thought),
+        sc_spiral_response("sp-3", 2, thought),
+    ]);
+
+    super::run_agent_with_snapshot_with_provider(
+        provider,
+        spiral_test_context(),
+        "task".to_string(),
+        config,
+        PathBuf::from("."),
+        tool_registry,
+        hook_registry,
+        Vec::new(),
+        tx,
+        cancel_rx,
+        rtk_state,
+        history_guard,
+        Some(50),
+        None,
+    )
+    .await;
+
+    let mut saw_loop_detected = false;
+    let mut tool_results_after_trip = 0u32;
+    // The parent trip path returns without sending Done; the channel closes
+    // when the agent task ends. Drain until close.
+    while let Ok(Some(ev)) = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv()).await {
+        match &ev {
+            AgentEvent::LoopDetected { report } => {
+                assert_eq!(report.kind, LoopKind::Thinking, "must be a thinking loop");
+                assert_eq!(report.tool_name, "thinking");
+                saw_loop_detected = true;
+            }
+            AgentEvent::SaveToolResult { .. } if saw_loop_detected => {
+                tool_results_after_trip += 1;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_loop_detected, "spiral must emit LoopDetected");
+    assert_eq!(
+        tool_results_after_trip, 0,
+        "the tripping response's tool calls must not execute"
+    );
+}
+
+/// R-2 (subagent branch): a tripping response triggers in-place self-recovery
+/// (cut + prompt + continue), not a turn end — the child keeps running and
+/// eventually finishes with `Done(Ok)`.
+#[tokio::test]
+async fn thinking_spiral_subagent_self_recovers_and_continues() {
+    use crate::config::Config;
+    use crate::tools::ToolRegistry;
+    use crate::tools::rtk::RtkState;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::{mpsc, watch};
+
+    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+    let mut config = Config::default();
+    config.loop_detection.thinking_window = 4;
+    config.loop_detection.thinking_threshold = 3;
+    let rtk_state = RtkState {
+        path: None,
+        version_ok: false,
+    };
+    let tool_registry = ToolRegistry::new();
+    let hook_registry = crate::hooks::HookRegistry::new();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let _ = cancel_tx;
+    let history_guard = Arc::new(Mutex::new(crate::history_guard::HistoryGuard::new()));
+
+    let thought = "I need to verify a few more details before I can finalize the implementation";
+    // Scripts 1-3 spiral; the last script (repeated) is the final answer.
+    let provider = scripted_provider(vec![
+        sc_spiral_response("sp-1", 0, thought),
+        sc_spiral_response("sp-2", 1, thought),
+        sc_spiral_response("sp-3", 2, thought),
+        vec![crate::provider::ChatChunk::Content(
+            "Done investigating.".to_string(),
+        )],
+    ]);
+
+    super::run_agent_with_snapshot_with_provider(
+        provider,
+        spiral_test_context(),
+        "task".to_string(),
+        config,
+        PathBuf::from("."),
+        tool_registry,
+        hook_registry,
+        Vec::new(),
+        tx,
+        cancel_rx,
+        rtk_state,
+        history_guard,
+        Some(50),
+        Some("call-child".to_string()),
+    )
+    .await;
+
+    let mut saw_loop_detected = false;
+    let mut saw_removed = None;
+    let mut saw_done_ok = false;
+    for _ in 0..128 {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+            .await
+            .expect("timed out")
+            .expect("channel closed");
+        match &ev {
+            AgentEvent::LoopDetected { report } => {
+                assert_eq!(report.kind, LoopKind::Thinking);
+                saw_loop_detected = true;
+                saw_removed = report.removed;
+            }
+            AgentEvent::Done(Ok(())) => {
+                saw_done_ok = true;
+                break;
+            }
+            AgentEvent::Done(Err(e)) => panic!("child must not fail: {e:?}"),
+            _ => {}
+        }
+    }
+    assert!(saw_loop_detected, "subagent spiral must emit LoopDetected");
+    assert!(
+        saw_removed.is_some_and(|r| r > 0),
+        "self-recovery must report removed > 0, got {saw_removed:?}"
+    );
+    assert!(saw_done_ok, "subagent must continue to Done(Ok) after recovery");
+}
+
+/// `apply_self_thinking_loop_recovery` cuts at the first fuzzy-matching
+/// assistant message, resets guard + detector, and appends the prompt.
+#[test]
+fn apply_self_thinking_loop_recovery_cuts_and_appends_prompt() {
+    use std::sync::{Arc, Mutex};
+
+    let messages = vec![
+        AgentMessage::System {
+            content: "system".to_string(),
+        },
+        AgentMessage::user("task".to_string()),
+        AgentMessage::assistant(
+            String::new(),
+            "Distinct earlier thought about the layout module".to_string(),
+            Vec::new(),
+            None,
+        ),
+        AgentMessage::assistant(
+            String::new(),
+            "I need to verify a few more details — before I can finalize the implementation!"
+                .to_string(),
+            Vec::new(),
+            None,
+        ),
+        AgentMessage::assistant(
+            String::new(),
+            "I need to verify a few more details before I can finalize the implementation"
+                .to_string(),
+            Vec::new(),
+            None,
+        ),
+    ];
+    let mut context = messages.clone();
+    let mut digests: Vec<MessageDigest> = messages
+        .iter()
+        .map(crate::history_guard::message_digest)
+        .collect();
+    let guard = Arc::new(Mutex::new(HistoryGuard::new()));
+    guard.lock().unwrap().check_and_update(&digests);
+    let mut detector = crate::agent::loop_detector::ThinkingLoopDetector::new(4, 3);
+    let report = LoopReport {
+        kind: LoopKind::Thinking,
+        tool_name: "thinking".to_string(),
+        canonical_args: "I need to verify a few more details before I can finalize the implementation".to_string(),
+        args_preview: "I need to verify a few more details".to_string(),
+        count: 3,
+        removed: None,
+        window_start: None,
+    };
+
+    let removed = super::apply_self_thinking_loop_recovery(super::ThinkingRecoveryArgs {
+        context: &mut context,
+        digests: &mut digests,
+        history_guard: &guard,
+        detector: &mut detector,
+        report: &report,
+        thinking_window: 4,
+        recovery: 1,
+        max_recoveries: 3,
+    });
+
+    // Cut at index 3 (the first fuzzy variant): 5 - 3 = 2 removed, then the
+    // prompt is appended → len 4.
+    assert_eq!(removed, 2);
+    assert_eq!(context.len(), 4);
+    assert_eq!(digests.len(), 4);
+    assert!(
+        matches!(&context[3], AgentMessage::User { content } if content.contains("loop recovery"))
+    );
+}
+
+/// `find_context_thinking_cut_index` anchors at the first fuzzy match and
+/// returns `None` when nothing matches.
+#[test]
+fn find_context_thinking_cut_index_anchors_and_misses() {
+    let context = vec![
+        AgentMessage::System {
+            content: "system".to_string(),
+        },
+        AgentMessage::user("task".to_string()),
+        AgentMessage::assistant(
+            String::new(),
+            "Unrelated thought about token tracking".to_string(),
+            Vec::new(),
+            None,
+        ),
+        AgentMessage::assistant(
+            String::new(),
+            "I need to verify a few more details — before I can finalize the implementation!"
+                .to_string(),
+            Vec::new(),
+            None,
+        ),
+    ];
+    let idx = super::find_context_thinking_cut_index(
+        &context,
+        "I need to verify a few more details before I can finalize the implementation",
+        4,
+    );
+    assert_eq!(idx, Some(3));
+
+    let miss = super::find_context_thinking_cut_index(&context, "completely different subject matter entirely", 4);
+    assert_eq!(miss, None);
+}
+
+/// M-3: when the fuzzy anchor lands right after an assistant message
+/// carrying tool calls, the cut must extend backward over it so the tool
+/// call is not orphaned (its results would be truncated away).
+#[test]
+fn apply_self_thinking_loop_recovery_extends_cut_over_tool_call() {
+    use std::sync::{Arc, Mutex};
+
+    let tool_call = crate::session::ToolCall {
+        id: "call_1".to_string(),
+        name: "bash".to_string(),
+        arguments: serde_json::json!({}),
+    };
+    let messages = vec![
+        AgentMessage::System {
+            content: "system".to_string(),
+        },
+        AgentMessage::user("task".to_string()),
+        // Assistant carrying a tool call — its result follows at index 3.
+        AgentMessage::assistant(String::new(), String::new(), vec![tool_call], None),
+        AgentMessage::tool(
+            "call_1".to_string(),
+            "bash".to_string(),
+            serde_json::json!({}),
+            "output".to_string(),
+            Vec::new(),
+        ),
+        // The loop's first fuzzy variant.
+        AgentMessage::assistant(
+            String::new(),
+            "I need to verify a few more details — before I can finalize the implementation!"
+                .to_string(),
+            Vec::new(),
+            None,
+        ),
+        AgentMessage::assistant(
+            String::new(),
+            "I need to verify a few more details before I can finalize the implementation"
+                .to_string(),
+            Vec::new(),
+            None,
+        ),
+    ];
+    let mut context = messages.clone();
+    let mut digests: Vec<MessageDigest> = messages
+        .iter()
+        .map(crate::history_guard::message_digest)
+        .collect();
+    let guard = Arc::new(Mutex::new(HistoryGuard::new()));
+    guard.lock().unwrap().check_and_update(&digests);
+    let mut detector = crate::agent::loop_detector::ThinkingLoopDetector::new(4, 3);
+    let report = LoopReport {
+        kind: LoopKind::Thinking,
+        tool_name: "thinking".to_string(),
+        canonical_args: "I need to verify a few more details before I can finalize the implementation".to_string(),
+        args_preview: "I need to verify a few more details".to_string(),
+        count: 2,
+        removed: None,
+        window_start: None,
+    };
+
+    // Cut lands at index 4; the backward walk steps over the tool result
+    // (idx 3) and the assistant tool call (idx 2) so the pair is removed
+    // together — no orphaned tool call (6 - 2 = 4 removed, + prompt → len 3).
+    let removed = super::apply_self_thinking_loop_recovery(super::ThinkingRecoveryArgs {
+        context: &mut context,
+        digests: &mut digests,
+        history_guard: &guard,
+        detector: &mut detector,
+        report: &report,
+        thinking_window: 4,
+        recovery: 1,
+        max_recoveries: 3,
+    });
+
+    assert_eq!(removed, 4);
+    assert_eq!(context.len(), 3);
+    // No orphaned tool call: the remaining context must not contain any
+    // assistant message with tool calls whose results are gone.
+    assert!(
+        !context.iter().any(|m| matches!(
+            m,
+            AgentMessage::Assistant { content, .. }
+                if content.iter().any(|b| matches!(b, crate::session::ContentBlock::ToolCall { .. }))
+        )),
+        "the tool-call assistant message must have been cut too"
+    );
+}

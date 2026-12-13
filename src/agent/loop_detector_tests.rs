@@ -3,8 +3,10 @@
 use serde_json::json;
 
 use crate::agent::loop_detector::{
-    LoopDetector, LoopKind, TextLoopDetector, canonical_args, loop_recovery_prompt, normalize_text,
-    preview_args, text_loop_recovery_prompt,
+    DEFAULT_THINKING_THRESHOLD, DEFAULT_THINKING_WINDOW, LoopDetector, LoopKind, LoopReport,
+    TextLoopDetector, ThinkingLoopDetector, canonical_args, jaccard_similarity,
+    loop_recovery_prompt, normalize_text, preview_args, text_loop_recovery_prompt,
+    thinking_loop_recovery_prompt, tokenize_thinking,
 };
 
 /// Build a detector with the default window/threshold.
@@ -730,4 +732,206 @@ fn cut_index_returns_none_when_no_match() {
     let target = canonical_args(&json!({"command": "grep -n foo"}));
     let idx = find_context_loop_cut_index(&ctx, "bash", &target);
     assert_eq!(idx, None);
+}
+
+// ---------------------------------------------------------------------------
+// tokenize_thinking / jaccard_similarity
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tokenize_splits_lowercases_dedups() {
+    let tokens = tokenize_thinking("Hello, world! hello World");
+    assert_eq!(tokens, vec!["hello".to_string(), "world".to_string()]);
+}
+
+#[test]
+fn tokenize_splits_on_punctuation_and_underscores() {
+    let tokens = tokenize_thinking("read-file.ts: check `src/lib.rs` — done");
+    assert_eq!(
+        tokens,
+        vec![
+            "check".to_string(),
+            "done".to_string(),
+            "file".to_string(),
+            "lib".to_string(),
+            "read".to_string(),
+            "rs".to_string(),
+            "src".to_string(),
+            "ts".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn tokenize_empty_text_yields_no_tokens() {
+    assert_eq!(tokenize_thinking(""), Vec::<String>::new());
+    assert_eq!(tokenize_thinking("  \n— "), Vec::<String>::new());
+}
+
+#[test]
+fn jaccard_identical_is_one() {
+    let a = tokenize_thinking("I need to verify a few more details");
+    let b = tokenize_thinking("I need to verify a few more details");
+    assert!((jaccard_similarity(&a, &b) - 1.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn jaccard_disjoint_is_zero() {
+    let a = tokenize_thinking("alpha beta gamma");
+    let b = tokenize_thinking("delta epsilon zeta");
+    assert!((jaccard_similarity(&a, &b)).abs() < f64::EPSILON);
+}
+
+#[test]
+fn jaccard_both_empty_is_one() {
+    let empty: Vec<String> = Vec::new();
+    assert!((jaccard_similarity(&empty, &empty) - 1.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn jaccard_partial_overlap() {
+    // {a,b,c} vs {b,c,d}: inter=2, union=4 → 0.5
+    let a = tokenize_thinking("a b c");
+    let b = tokenize_thinking("b c d");
+    assert!((jaccard_similarity(&a, &b) - 0.5).abs() < f64::EPSILON);
+}
+
+// ---------------------------------------------------------------------------
+// ThinkingLoopDetector
+// ---------------------------------------------------------------------------
+
+/// Build a thinking detector with the default window/threshold.
+fn thinking_detector() -> ThinkingLoopDetector {
+    ThinkingLoopDetector::new(DEFAULT_THINKING_WINDOW, DEFAULT_THINKING_THRESHOLD)
+}
+
+/// The canonical repeated thought from the sample session's spiral.
+const SPIRAL_THOUGHT: &str =
+    "I need to verify a few more details before I can finalize the implementation";
+
+#[test]
+fn thinking_detector_identical_repeats_trip_at_threshold() {
+    let mut det = thinking_detector();
+    assert_eq!(det.record(SPIRAL_THOUGHT), None);
+    assert_eq!(det.record(SPIRAL_THOUGHT), None);
+    let report = det.record(SPIRAL_THOUGHT);
+    let report = report.expect("third identical block must trip");
+    assert_eq!(report.kind, LoopKind::Thinking);
+    assert_eq!(report.tool_name, "thinking");
+    assert_eq!(report.count, 3);
+    assert_eq!(report.canonical_args, SPIRAL_THOUGHT);
+}
+
+#[test]
+fn thinking_detector_variant_repeats_trip() {
+    // The sample session's repeats carried backtick/em-dash/whitespace
+    // variants — an exact-key detector would miss this case.
+    let mut det = thinking_detector();
+    let _ = det.record(SPIRAL_THOUGHT);
+    let _ = det.record("I need to verify a few more details — before I can finalize the implementation!");
+    let report = det.record("I need to verify a few more details, before I can finalize `the implementation`...");
+    let report = report.expect("fuzzy variants must trip");
+    assert_eq!(report.kind, LoopKind::Thinking);
+    assert_eq!(report.count, 3);
+}
+
+#[test]
+fn thinking_detector_distinct_thoughts_never_trip() {
+    let mut det = thinking_detector();
+    let thoughts = [
+        "First I will read the config file to understand the current settings",
+        "Now I should check the session manager for persistence logic",
+        "The token tracker lives in the context module, let me examine it",
+        "I need to look at how compaction rewrites the history file",
+        "Next step is reviewing the event loop drain behavior",
+        "Let me check the status bar rendering code for usage display",
+        "The provider layer handles SSE parsing and cancellation",
+        "Finally I will verify the test suite covers these paths",
+        "Reading the agent loop retry logic now",
+        "Examining the history guard digest computation",
+    ];
+    for t in thoughts {
+        assert_eq!(det.record(t), None, "distinct thought tripped: {t}");
+    }
+}
+
+#[test]
+fn thinking_detector_empty_thinking_not_recorded() {
+    let mut det = thinking_detector();
+    assert_eq!(det.record(""), None);
+    assert_eq!(det.record("   \n  "), None);
+    // Empty records must not count toward the threshold.
+    assert_eq!(det.record(SPIRAL_THOUGHT), None);
+    assert_eq!(det.record(""), None);
+    assert_eq!(det.record(SPIRAL_THOUGHT), None);
+}
+
+#[test]
+fn thinking_detector_window_eviction_drops_old_repeats() {
+    // Window 3, threshold 3: three identical blocks, then enough distinct
+    // blocks to evict all of them — no trip.
+    let mut det = ThinkingLoopDetector::new(3, 3);
+    let _ = det.record(SPIRAL_THOUGHT);
+    let _ = det.record(SPIRAL_THOUGHT);
+    let _ = det.record(SPIRAL_THOUGHT);
+    // The third record trips (window full of repeats).
+    // Now evict: record distinct thoughts until the repeats are gone.
+    let mut det2 = ThinkingLoopDetector::new(3, 3);
+    let _ = det2.record(SPIRAL_THOUGHT);
+    let _ = det2.record(SPIRAL_THOUGHT);
+    assert_eq!(det2.record("completely different reasoning about the layout module"), None);
+    assert_eq!(det2.record("another distinct thought about session persistence"), None);
+    assert_eq!(det2.record("yet another unrelated thought about token tracking"), None);
+    let _ = det; // silence unused after the trip above
+}
+
+#[test]
+fn thinking_detector_reset_clears_window() {
+    let mut det = thinking_detector();
+    let _ = det.record(SPIRAL_THOUGHT);
+    let _ = det.record(SPIRAL_THOUGHT);
+    det.reset();
+    // After reset the two prior repeats are gone: one more record is not a trip.
+    assert_eq!(det.record(SPIRAL_THOUGHT), None);
+}
+
+#[test]
+fn thinking_detector_threshold_boundary() {
+    // Exactly threshold similar blocks trip; threshold - 1 does not.
+    let mut det = ThinkingLoopDetector::new(10, 3);
+    assert_eq!(det.record(SPIRAL_THOUGHT), None);
+    assert_eq!(det.record(SPIRAL_THOUGHT), None);
+    assert!(det.record(SPIRAL_THOUGHT).is_some());
+}
+
+#[test]
+fn thinking_detector_zero_window_and_threshold_clamped() {
+    let mut det = ThinkingLoopDetector::new(0, 0);
+    assert!(det.record(SPIRAL_THOUGHT).is_some());
+}
+
+#[test]
+fn thinking_loop_recovery_prompt_names_reasoning_and_budget() {
+    let prompt = thinking_loop_recovery_prompt("I need to verify…", 4, 1, 3);
+    assert!(prompt.contains("I need to verify…"));
+    assert!(prompt.contains("4 times"));
+    assert!(prompt.contains("1 of 3"));
+    assert!(prompt.contains("DIFFERENT action"));
+}
+
+#[test]
+fn loop_report_summary_thinking_variant() {
+    let report = LoopReport {
+        kind: LoopKind::Thinking,
+        tool_name: "thinking".to_string(),
+        canonical_args: SPIRAL_THOUGHT.to_string(),
+        args_preview: "I need to verify a few more details".to_string(),
+        count: 3,
+        removed: None,
+        window_start: None,
+    };
+    assert_eq!(
+        report.summary(),
+        "repeated reasoning \"I need to verify a few more details\""
+    );
 }

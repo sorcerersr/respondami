@@ -4,6 +4,7 @@
 use super::{
     AgentMessage, RequestTokenUsage, SessionEntry, SessionStore, TokenRateEntry,
     build_context_from_entries, find_loop_cut_index, find_text_loop_cut_index,
+    find_thinking_loop_cut_index,
 };
 use crate::agent::canonical_args;
 use crate::agent::token_estimation::{TokenEstimator, estimate_tokens_from_messages};
@@ -2092,4 +2093,136 @@ fn display_and_custom_entries_never_enter_context() {
     assert_eq!(context.len(), 2, "only the user + assistant messages");
     assert!(matches!(context[0], AgentMessage::User { .. }));
     assert!(matches!(context[1], AgentMessage::Assistant { .. }));
+}
+
+// ---------------------------------------------------------------------------
+// find_thinking_loop_cut_index
+// ---------------------------------------------------------------------------
+
+/// An assistant message carrying a thinking block (no text, no tool calls).
+fn thinking_assistant(thinking: &str) -> AgentMessage {
+    AgentMessage::assistant_with_blocks(
+        vec![ContentBlock::Thinking {
+            thinking: thinking.to_string(),
+        }],
+        None,
+    )
+}
+
+/// The canonical repeated thought used by the cut-locator tests.
+const CUT_SPIRAL_THOUGHT: &str =
+    "I need to verify a few more details before I can finalize the implementation";
+
+#[test]
+fn find_thinking_cut_index_anchors_at_first_fuzzy_match() {
+    // The detector matched fuzzily; the anchor must too — the first variant
+    // (em-dash) differs from the reported thought and an exact match would
+    // miss it.
+    let entries = vec![
+        SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
+        SessionEntry::new_message(None, AgentMessage::user("task".into())),
+        // Pre-loop work: distinct thinking (must be preserved).
+        SessionEntry::new_message(None, thinking_assistant("Reading the config file to understand the current settings")),
+        // The loop's first occurrence: a textual variant of the repeated thought.
+        SessionEntry::new_message(None, thinking_assistant("I need to verify a few more details — before I can finalize the implementation!")),
+        SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
+    ];
+    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10);
+    assert_eq!(
+        cut, 3,
+        "cut must land on the first fuzzy variant, not the exact repeat"
+    );
+}
+
+#[test]
+fn find_thinking_cut_index_floors_at_last_user_message() {
+    // The repeated thought only appears before the last user message (its
+    // first occurrence was compacted away). The cut must floor at the last
+    // user message, never delete it, and never land before it.
+    let entries = vec![
+        SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
+        SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
+        SessionEntry::new_message(None, AgentMessage::user("new task".into())),
+        SessionEntry::new_message(None, thinking_assistant("Something completely unrelated to the loop")),
+    ];
+    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10);
+    assert_eq!(cut, 2, "no match after the floor → cut at the floor");
+}
+
+#[test]
+fn find_thinking_cut_index_no_user_message_cuts_after_header() {
+    let entries = vec![
+        SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
+        SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
+    ];
+    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10);
+    assert_eq!(cut, 1, "no user message → cut just after the header");
+}
+
+#[test]
+fn find_thinking_cut_index_ignores_subagent_messages() {
+    // A subagent-tagged message carrying the repeated thought must never
+    // anchor a main-thread cut.
+    let entries = vec![
+        SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
+        SessionEntry::new_message(None, AgentMessage::user("task".into())),
+        SessionEntry::new_subagent_message(
+            "sub1".to_string(),
+            None,
+            thinking_assistant(CUT_SPIRAL_THOUGHT),
+        ),
+        SessionEntry::new_message(None, thinking_assistant("Distinct subagent-adjacent thought here")),
+    ];
+    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10);
+    assert_eq!(
+        cut, 1,
+        "subagent match ignored → floor at the last user message"
+    );
+}
+
+#[test]
+fn find_thinking_cut_index_ignores_text_and_tool_blocks() {
+    // Only Thinking blocks participate; an identical string in a Text block
+    // must not anchor.
+    let entries = vec![
+        SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
+        SessionEntry::new_message(None, AgentMessage::user("task".into())),
+        SessionEntry::new_message(None, AgentMessage::assistant(CUT_SPIRAL_THOUGHT.to_string(), String::new(), vec![], None)),
+        SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
+    ];
+    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10);
+    assert_eq!(cut, 3, "text block must not anchor; only the thinking block does");
+}
+
+#[test]
+fn find_thinking_cut_index_horizon_excludes_older_matches() {
+    // M-2: a legitimate *older* message that happens to be ≥0.75 similar to
+    // the looped thought must not anchor the cut once it falls outside the
+    // detector's window — the scan starts at the window_size-th newest
+    // thinking-bearing assistant message.
+    let entries = vec![
+        SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
+        SessionEntry::new_message(None, AgentMessage::user("task".into())),
+        // Legitimate early occurrence — high similarity, but old.
+        SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
+        // Legitimate intervening work (distinct thoughts).
+        SessionEntry::new_message(None, thinking_assistant("Reading the config file to understand the current settings")),
+        SessionEntry::new_message(None, thinking_assistant("Editing the parser module to handle the new syntax")),
+        SessionEntry::new_message(None, thinking_assistant("Running the test suite to check for regressions")),
+        SessionEntry::new_message(None, thinking_assistant("Updating the documentation for the new flag")),
+        SessionEntry::new_message(None, thinking_assistant("Reviewing the diff before committing")),
+        SessionEntry::new_message(None, thinking_assistant("Checking the status bar rendering")),
+        SessionEntry::new_message(None, thinking_assistant("Verifying the scroll model behavior")),
+        // The actual loop (inside the window).
+        SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
+        SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
+    ];
+    // Window of 3: the horizon is the 3rd-newest thinking message (the
+    // "Checking the status bar" entry) — the early occurrence at index 2 is
+    // outside it and must not anchor.
+    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 3);
+    assert_eq!(
+        cut, 10,
+        "the early high-similarity message must not anchor; the cut lands inside the window"
+    );
 }

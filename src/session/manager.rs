@@ -146,6 +146,100 @@ pub fn find_loop_cut_index(
     floor
 }
 
+/// Locate the session cut index for a detected thinking loop.
+///
+/// The detector matched *fuzzily* (the sample session's repeats carried
+/// backtick/em-dash variants), so the anchor is fuzzy too: the first assistant
+/// message whose thinking block is ≥ [`DEFAULT_THINKING_SIMILARITY`] Jaccard-
+/// similar to the repeated thought. An exact-match anchor would miss the run's
+/// first textual variant.
+///
+/// The scan is bounded by an *evidence horizon*: it starts at the
+/// `window_size`-th newest thinking-bearing assistant message (never before
+/// the last-user-message floor). The detector only saw the thoughts inside
+/// its window, so a high-similarity message *older* than the horizon is not
+/// evidence of the loop — anchoring there would delete legitimate work
+/// between the anchor and the loop (review M-2, mirroring the text locator's
+/// `window_start` bound).
+///
+/// If no matching thinking block is found inside the horizon (the loop's
+/// first occurrence predates it), the last user message is returned as the
+/// floor. If there is no user message at all, the cut is entry 1 (just after
+/// the session header) so the header is always preserved.
+#[must_use]
+pub fn find_thinking_loop_cut_index(
+    entries: &[SessionEntry],
+    repeated_thought: &str,
+    window_size: usize,
+) -> usize {
+    // Floor: the last user message, if any. Subagent-tagged messages are
+    // display-only and must never anchor a main-thread cut.
+    let floor = entries
+        .iter()
+        .rposition(|e| {
+            matches!(
+                e,
+                SessionEntry::Message {
+                    message: AgentMessage::User { .. },
+                    subagent_id: None,
+                    ..
+                }
+            )
+        })
+        .unwrap_or(1);
+
+    // Evidence horizon: the index of the (`window_size` - 1)-th newest
+    // thinking-bearing assistant message. The detector records the tripping
+    // response's thinking *before* that response's assistant message is
+    // saved, so at detection time only `window_size - 1` of the thoughts in
+    // its window are saved — the horizon must match that count, or it lands
+    // one message older than the detector's actual evidence and a legitimate
+    // near-window thought can anchor the cut (review M-1/pass-2). The scan
+    // starts here (bounded by the floor).
+    let horizon = entries
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, e)| {
+            matches!(
+                e,
+                SessionEntry::Message {
+                    message: AgentMessage::Assistant { content, .. },
+                    subagent_id: None,
+                    ..
+                } if content.iter().any(|b| matches!(b, ContentBlock::Thinking { .. }))
+            )
+        })
+        .nth(window_size.saturating_sub(2))
+        .map_or(floor, |(i, _)| i)
+        .max(floor);
+
+    let target = crate::agent::tokenize_thinking(repeated_thought);
+
+    // Scan forward from the horizon for the first assistant message carrying
+    // a thinking block similar enough to the repeated thought.
+    for (i, entry) in entries.iter().enumerate().skip(horizon) {
+        if let SessionEntry::Message {
+            message: AgentMessage::Assistant { content, .. },
+            subagent_id: None,
+            ..
+        } = entry
+            && content.iter().any(|block| {
+                if let ContentBlock::Thinking { thinking } = block {
+                    let tokens = crate::agent::tokenize_thinking(thinking);
+                    crate::agent::jaccard_similarity(&tokens, &target)
+                        >= crate::agent::DEFAULT_THINKING_SIMILARITY
+                } else {
+                    false
+                }
+            })
+        {
+            return i;
+        }
+    }
+    floor
+}
+
 /// Locate the session cut index for a detected text-echo loop.
 ///
 /// The cut is the user message immediately preceding the first assistant

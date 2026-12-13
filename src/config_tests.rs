@@ -583,6 +583,8 @@ fn loop_detection_config_default_values() {
     assert_eq!(config.reset_after_calls, 50);
     assert_eq!(config.text_window, 10);
     assert_eq!(config.text_threshold, 3);
+    assert_eq!(config.thinking_window, 10);
+    assert_eq!(config.thinking_threshold, 3);
 }
 
 #[test]
@@ -594,7 +596,9 @@ fn loop_detection_config_custom_values() {
     "max_recoveries": 1,
     "reset_after_calls": 100,
     "text_window": 20,
-    "text_threshold": 5
+    "text_threshold": 5,
+    "thinking_window": 15,
+    "thinking_threshold": 4
 }"#;
     let config: LoopDetectionConfig = serde_json::from_str(json).unwrap();
     assert!(!config.enabled);
@@ -604,6 +608,8 @@ fn loop_detection_config_custom_values() {
     assert_eq!(config.reset_after_calls, 100);
     assert_eq!(config.text_window, 20);
     assert_eq!(config.text_threshold, 5);
+    assert_eq!(config.thinking_window, 15);
+    assert_eq!(config.thinking_threshold, 4);
 }
 
 #[test]
@@ -616,6 +622,26 @@ fn loop_detection_config_missing_uses_defaults() {
     assert_eq!(config.reset_after_calls, 50);
     assert_eq!(config.text_window, 10);
     assert_eq!(config.text_threshold, 3);
+    assert_eq!(config.thinking_window, 10);
+    assert_eq!(config.thinking_threshold, 3);
+}
+
+#[test]
+fn loop_detection_config_legacy_block_without_thinking_keys_loads() {
+    // Backward compat (R-5): a `loop_detection` block written before the
+    // thinking keys existed must load with defaults.
+    let json = r#"{
+    "enabled": true,
+    "window": 20,
+    "threshold": 8,
+    "max_recoveries": 3,
+    "reset_after_calls": 50,
+    "text_window": 10,
+    "text_threshold": 3
+}"#;
+    let config: LoopDetectionConfig = serde_json::from_str(json).unwrap();
+    assert_eq!(config.thinking_window, 10);
+    assert_eq!(config.thinking_threshold, 3);
 }
 
 #[test]
@@ -649,6 +675,14 @@ fn config_full_roundtrip_with_loop_detection() {
     assert_eq!(
         decoded.loop_detection.text_threshold,
         config.loop_detection.text_threshold
+    );
+    assert_eq!(
+        decoded.loop_detection.thinking_window,
+        config.loop_detection.thinking_window
+    );
+    assert_eq!(
+        decoded.loop_detection.thinking_threshold,
+        config.loop_detection.thinking_threshold
     );
 }
 

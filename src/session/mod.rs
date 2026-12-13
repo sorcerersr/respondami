@@ -25,7 +25,7 @@ pub use entry::{
 #[doc(inline)]
 pub use manager::{
     SessionLoadError, SessionMeta, SessionStore, build_context_from_entries, find_loop_cut_index,
-    find_text_loop_cut_index,
+    find_text_loop_cut_index, find_thinking_loop_cut_index,
 };
 
 #[cfg(test)]

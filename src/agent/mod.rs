@@ -24,9 +24,11 @@ mod token_estimation_tests;
 
 #[doc(inline)]
 pub use loop_detector::{
-    DEFAULT_TEXT_THRESHOLD, DEFAULT_TEXT_WINDOW, DEFAULT_THRESHOLD, DEFAULT_WINDOW, LoopDetector,
-    LoopKind, LoopReport, TextLoopDetector, canonical_args, find_context_loop_cut_index,
-    loop_recovery_prompt, normalize_text, text_loop_recovery_prompt,
+    DEFAULT_TEXT_THRESHOLD, DEFAULT_TEXT_WINDOW, DEFAULT_THINKING_SIMILARITY,
+    DEFAULT_THINKING_THRESHOLD, DEFAULT_THINKING_WINDOW, DEFAULT_THRESHOLD, DEFAULT_WINDOW,
+    LoopDetector, LoopKind, LoopReport, TextLoopDetector, ThinkingLoopDetector, canonical_args,
+    find_context_loop_cut_index, jaccard_similarity, loop_recovery_prompt, normalize_text,
+    text_loop_recovery_prompt, thinking_loop_recovery_prompt, tokenize_thinking,
 };
 #[doc(inline)]
 pub use prompts::get_system_prompt;
@@ -305,6 +307,18 @@ async fn run_agent_loop(
         LoopDetector::new(
             config.loop_detection.window,
             config.loop_detection.threshold,
+        )
+    });
+
+    // Thinking-loop detector: a sliding window of recent thinking blocks,
+    // compared fuzzily (token-set Jaccard). Same `enabled` gate as the
+    // tool-call detector; records each accepted response's thinking before
+    // its tool calls execute, so a trip cuts before the spiral's calls are
+    // spent.
+    let mut thinking_detector = config.loop_detection.enabled.then(|| {
+        ThinkingLoopDetector::new(
+            config.loop_detection.thinking_window,
+            config.loop_detection.thinking_threshold,
         )
     });
 
@@ -697,6 +711,46 @@ async fn run_agent_loop(
         // the history guard's drift warning for the next request is expected.
         if config.provider.strip_images_after_view {
             strip_seen_images(&mut current_context, &mut context_digests, &tx).await;
+        }
+
+        // Thinking-loop detection: record this response's thinking block and
+        // check for a spiral. Placed *before* tool execution so a tripped
+        // detector cuts before the spiral's tool calls are spent. Empty
+        // thinking is not recorded (nothing to loop on).
+        if let Some(detector) = thinking_detector.as_mut()
+            && let Some(report) = detector.record(&response.thinking())
+        {
+            if subagent_id.is_some() {
+                loop_recoveries += 1;
+                let max_recoveries = config.loop_detection.max_recoveries;
+                if loop_recoveries > max_recoveries {
+                    let _ = tx
+                        .send(AgentEvent::Done(Err(AbortReason::Error(format!(
+                            "thinking loop detected after {max_recoveries} recovery attempts: {}",
+                            report.summary()
+                        )))))
+                        .await;
+                    return;
+                }
+                let removed = apply_self_thinking_loop_recovery(ThinkingRecoveryArgs {
+                    context: &mut current_context,
+                    digests: &mut context_digests,
+                    history_guard: &history_guard,
+                    detector,
+                    report: &report,
+                    thinking_window: config.loop_detection.thinking_window,
+                    recovery: loop_recoveries,
+                    max_recoveries,
+                });
+                let mut report = report;
+                report.removed = Some(removed);
+                let _ = tx.send(AgentEvent::LoopDetected { report }).await;
+                // Continue with the recovered context: a fresh request
+                // carries the re-orienting prompt.
+                continue;
+            }
+            let _ = tx.send(AgentEvent::LoopDetected { report }).await;
+            return;
         }
 
         // Reasoning-only response: model thought but produced no visible output.
@@ -1879,6 +1933,144 @@ fn apply_self_loop_recovery(
     current_context.push(user_msg);
 
     removed
+}
+
+/// Everything `apply_self_thinking_loop_recovery` needs to cut + re-orient.
+struct ThinkingRecoveryArgs<'a> {
+    context: &'a mut Vec<AgentMessage>,
+    digests: &'a mut Vec<MessageDigest>,
+    history_guard: &'a Arc<Mutex<HistoryGuard>>,
+    detector: &'a mut ThinkingLoopDetector,
+    report: &'a LoopReport,
+    thinking_window: usize,
+    recovery: u32,
+    max_recoveries: u32,
+}
+
+/// Subagent in-place recovery for a *thinking* loop: cut the in-memory
+/// context at the first assistant message whose thinking block is ≥ 0.75
+/// Jaccard-similar to the repeated thought, reset the guard + detector, and
+/// append the re-orienting prompt.
+///
+/// Mirrors [`apply_self_loop_recovery`] (the tool-call variant); the only
+/// differences are the cut anchor (fuzzy thinking match instead of exact
+/// tool-call match) and the prompt wording.
+fn apply_self_thinking_loop_recovery(args: ThinkingRecoveryArgs<'_>) -> u32 {
+    let cut_index = find_context_thinking_cut_index(
+        args.context,
+        &args.report.canonical_args,
+        args.thinking_window,
+    );
+
+    // M-3: the fuzzy anchor can land mid-pair — if the message just before
+    // the cut is a tool *result*, its assistant tool call (which precedes it)
+    // would be orphaned in the live context. Extend the cut backward over
+    // tool results AND their assistant tool-call message so `assistant →
+    // tool` alternation is preserved.
+    let cut_index = cut_index.map(|idx| {
+        let mut start = idx;
+        while start > 0 && matches!(&args.context[start - 1], AgentMessage::Tool { .. }) {
+            start -= 1;
+        }
+        // If the message before the (now tool-free) tail is an assistant
+        // carrying tool calls, cut it too — its results are gone.
+        if start > 0
+            && matches!(
+                &args.context[start - 1],
+                AgentMessage::Assistant { content, .. }
+                    if content.iter().any(|b| matches!(b, ContentBlock::ToolCall { .. }))
+            )
+        {
+            start -= 1;
+        }
+        start
+    });
+
+    let removed = if let Some(idx) = cut_index {
+        let removed = (args.context.len() - idx) as u32;
+        args.context.truncate(idx);
+        args.digests.truncate(idx);
+        removed
+    } else {
+        tracing::warn!(
+            "subagent thinking-loop recovery: no matching thinking block found in context (loop predates window)"
+        );
+        0
+    };
+
+    args.history_guard
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .reset();
+    args.detector.reset();
+
+    let prompt = thinking_loop_recovery_prompt(
+        &args.report.args_preview,
+        args.report.count,
+        args.recovery,
+        args.max_recoveries,
+    );
+    let user_msg = AgentMessage::user(prompt);
+    args.digests.push(message_digest(&user_msg));
+    args.context.push(user_msg);
+
+    removed
+}
+
+/// Find the cut index within the child's in-memory context for a *thinking*
+/// loop recovery.
+///
+/// Scans for the first assistant message (floor: index 2 — system=0,
+/// user=1) carrying a thinking block ≥ [`DEFAULT_THINKING_SIMILARITY`]
+/// Jaccard-similar to the repeated thought. The scan is bounded by an
+/// *evidence horizon* — the `window_size`-th newest thinking-bearing
+/// assistant message — so a legitimate older occurrence cannot anchor the
+/// cut and delete intervening work (review M-2, mirroring the session
+/// locator's bound). Returns `None` when no matching block exists inside
+/// the horizon (loop predates the detector window).
+#[must_use]
+pub(crate) fn find_context_thinking_cut_index(
+    context: &[AgentMessage],
+    repeated_thought: &str,
+    window_size: usize,
+) -> Option<usize> {
+    // Evidence horizon: the index of the (`window_size` - 1)-th newest
+    // thinking-bearing assistant message. The detector records the tripping
+    // response's thinking *before* that response is pushed into the live
+    // context, so only `window_size - 1` of the thoughts in its window are
+    // present — the horizon must match that count (review M-1/pass-2).
+    let horizon = context
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(i, msg)| {
+            *i >= 2
+                && matches!(
+                    msg,
+                    AgentMessage::Assistant { content, .. }
+                        if content.iter().any(|b| matches!(b, ContentBlock::Thinking { .. }))
+                )
+        })
+        .nth(window_size.saturating_sub(2))
+        .map_or(2, |(i, _)| i)
+        .max(2);
+
+    let target = tokenize_thinking(repeated_thought);
+    for (i, msg) in context.iter().enumerate().skip(horizon) {
+        if let AgentMessage::Assistant { content, .. } = msg
+            && content.iter().any(|block| {
+                if let ContentBlock::Thinking { thinking } = block {
+                    let tokens = tokenize_thinking(thinking);
+                    jaccard_similarity(&tokens, &target) >= DEFAULT_THINKING_SIMILARITY
+                } else {
+                    false
+                }
+            })
+        {
+            return Some(i);
+        }
+    }
+    None
 }
 
 /// Canonical assistant content blocks for one tool call of a multi-tool response.

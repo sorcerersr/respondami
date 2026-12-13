@@ -1273,3 +1273,152 @@ async fn tool_bearing_turn_clears_text_loop_window() {
         "the tool-bearing turn must clear the window — the third identical response must not trip"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Thinking-loop recovery (decide_loop_recovery, Thinking kind)
+// ---------------------------------------------------------------------------
+
+/// An assistant message carrying a thinking block (no text, no tool calls).
+fn thinking_assistant_msg(thinking: &str) -> crate::session::AgentMessage {
+    crate::session::AgentMessage::assistant_with_blocks(
+        vec![crate::session::ContentBlock::Thinking {
+            thinking: thinking.to_string(),
+        }],
+        None,
+    )
+}
+
+/// A report for a repeated-thinking loop (the sample session's thought).
+fn thinking_report() -> crate::agent::LoopReport {
+    crate::agent::LoopReport {
+        kind: crate::agent::LoopKind::Thinking,
+        tool_name: "thinking".to_string(),
+        canonical_args: "I need to verify a few more details before I can finalize the implementation".to_string(),
+        args_preview: "I need to verify a few more details".to_string(),
+        count: 5,
+        removed: None,
+        window_start: None,
+    }
+}
+
+/// Build an app with a session: user task, a pre-loop distinct-thinking turn,
+/// then the repeated-thought spiral (a textual variant first, then the exact
+/// thought — the cut must anchor at the variant).
+async fn app_with_thinking_loop_session() -> (App, tempfile::TempDir) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut app = App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
+    app.session
+        .session_store
+        .create_session("model".to_string(), 32768, "/".to_string())
+        .unwrap();
+    app.session
+        .session_store
+        .append_message(None, crate::session::AgentMessage::user("task".into()))
+        .unwrap();
+    app.session
+        .session_store
+        .append_message(
+            None,
+            thinking_assistant_msg("Reading the config file to understand the current settings"),
+        )
+        .unwrap();
+    app.session
+        .session_store
+        .append_message(
+            None,
+            thinking_assistant_msg(
+                "I need to verify a few more details — before I can finalize the implementation!",
+            ),
+        )
+        .unwrap();
+    app.session
+        .session_store
+        .append_message(
+            None,
+            thinking_assistant_msg(
+                "I need to verify a few more details before I can finalize the implementation",
+            ),
+        )
+        .unwrap();
+    (app, dir)
+}
+
+/// `LoopDetected` (Thinking) within budget: the cut is applied anchored at
+/// the first fuzzy variant, the recovery counter increments, and the
+/// thinking-specific prompt is returned.
+#[tokio::test]
+async fn thinking_loop_recovery_within_budget_cuts_and_restarts() {
+    let (mut app, _dir) = app_with_thinking_loop_session().await;
+    let report = thinking_report();
+
+    let decision = super::agent_events::decide_loop_recovery(&mut app, &report);
+
+    match decision {
+        super::agent_events::LoopRecoveryDecision::Recover { prompt, removed } => {
+            // The variant + exact repeat are cut (2 entries); the pre-loop
+            // distinct-thinking turn survives.
+            assert_eq!(removed, 2, "the repeated-thought entries must be cut");
+            assert!(
+                prompt.contains("repeating the same reasoning"),
+                "prompt must be the thinking variant"
+            );
+            assert!(prompt.contains("I need to verify a few more details"));
+        }
+        other => panic!("expected Recover, got {other:?}"),
+    }
+    assert_eq!(app.loop_recovery_count, 1);
+
+    // The pre-loop thinking survives; the spiral is gone.
+    let context = app.session.session_store.build_context();
+    let thoughts: Vec<String> = context
+        .iter()
+        .filter_map(|m| {
+            if let crate::session::AgentMessage::Assistant { content, .. } = m {
+                content.iter().find_map(|b| {
+                    if let crate::session::ContentBlock::Thinking { thinking } = b {
+                        Some(thinking.clone())
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        thoughts.len(),
+        1,
+        "only the pre-loop thought must survive, got {thoughts:?}"
+    );
+    assert!(thoughts[0].contains("Reading the config file"));
+}
+
+/// `LoopDetected` (Thinking) with the budget already spent: `Exhausted`, no
+/// cut, counter unchanged.
+#[tokio::test]
+async fn thinking_loop_recovery_exhausted_stops_without_cut() {
+    let (mut app, _dir) = app_with_thinking_loop_session().await;
+    app.loop_recovery_count = app.config.config.loop_detection.max_recoveries;
+    let entries_before = app.session.session_store.entries().len();
+    let report = thinking_report();
+
+    let decision = super::agent_events::decide_loop_recovery(&mut app, &report);
+
+    assert!(
+        matches!(
+            decision,
+            super::agent_events::LoopRecoveryDecision::Exhausted
+        ),
+        "budget spent → Exhausted"
+    );
+    assert_eq!(
+        app.session.session_store.entries().len(),
+        entries_before,
+        "no cut must be applied when exhausted"
+    );
+    assert_eq!(
+        app.loop_recovery_count,
+        app.config.config.loop_detection.max_recoveries
+    );
+}
