@@ -231,7 +231,15 @@ pub fn spawn_subagent(
     provider_override: Option<Provider>,
 ) -> SubagentHandle {
     let registry = build_filtered_registry(full_registry, subagent);
-    let system_prompt = subagent.system_prompt.to_string();
+    // Build the child's system prompt the same way the main agent's is
+    // built: the subagent's static role prompt plus AGENTS.md and the
+    // `<available_skills>` block. Without the skills list the child cannot
+    // discover skills at all (e.g. the review subagent skipping guideline
+    // skills because it cannot see them), even though `activate_skill` is
+    // in its toolset and `skills` is passed for activation lookups.
+    let (system_prompt, _load_error) =
+        super::build_system_prompt_with_agents_md(&cwd, &skills);
+    let system_prompt = format!("{}\n\n{}", subagent.system_prompt, system_prompt);
     let context = vec![AgentMessage::system(system_prompt)];
     let task = task.to_string();
     let (child_tx, mut child_rx) = mpsc::channel::<AgentEvent>(256);

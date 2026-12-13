@@ -983,6 +983,125 @@ async fn spawn_cancel_channel_is_independent_of_parent() {
     handle.task.await.expect("task panicked");
 }
 
+/// A provider that records the system message of the first request it sees,
+/// then streams a single text response. Used to assert what the child's
+/// system prompt actually contains.
+struct CapturingProvider {
+    system: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+#[async_trait]
+impl ProviderTrait for CapturingProvider {
+    fn clone_box(&self) -> Box<dyn ProviderTrait> {
+        Box::new(CapturingProvider {
+            system: Arc::clone(&self.system),
+        })
+    }
+    async fn stream_chat(
+        &self,
+        req: &ChatRequest,
+        tx: mpsc::Sender<ChatChunk>,
+        _cancel_rx: watch::Receiver<bool>,
+    ) -> Result<(), ProviderError> {
+        if let Some(crate::provider::Message::System { content }) = req.messages.first() {
+            *self.system.lock().expect("system lock poisoned") = Some(content.clone());
+        }
+        for chunk in text_chunks("done") {
+            tx.send(chunk).await.map_err(|_e| ProviderError::IncompleteStream {
+                detail: "channel closed".into(),
+            })?;
+        }
+        Ok(())
+    }
+    async fn complete(&self, _req: &ChatRequest) -> Result<CompletionResponse, ProviderError> {
+        Ok(CompletionResponse {
+            content: String::new(),
+            usage: None,
+        })
+    }
+    async fn ping(&self, _model: &str) -> Result<(), ProviderError> {
+        Ok(())
+    }
+    async fn list_models(&self) -> Result<Vec<crate::provider::DiscoveredModel>, ProviderError> {
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn child_system_prompt_carries_role_prompt_and_skills_list() {
+    // Regression: the child's system prompt must contain both its static role
+    // prompt and the `<available_skills>` block — without the list the child
+    // cannot discover skills (e.g. the review subagent reporting guideline
+    // skills as unavailable).
+    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+    let dir = tempfile::TempDir::new().unwrap();
+    let skills = vec![crate::skills::Skill {
+        name: "java-guidelines".to_string(),
+        description: "Java style rules".to_string(),
+        license: None,
+        metadata: std::collections::HashMap::new(),
+        hooks: Vec::new(),
+        file_path: dir.path().join("skills/java-guidelines/SKILL.md"),
+        base_dir: dir.path().join("skills/java-guidelines"),
+        source: crate::skills::SkillSource::Global,
+        embedded_body: None,
+    }];
+    let captured = Arc::new(std::sync::Mutex::new(None));
+    let child = Provider::from_trait(Box::new(CapturingProvider {
+        system: Arc::clone(&captured),
+    }));
+    let review = find_subagent("review").unwrap();
+    let handle = spawn_subagent(
+        review,
+        "review the staged changes",
+        fast_fail_config(),
+        dir.path().to_path_buf(),
+        &ToolRegistry::new(),
+        skills,
+        tx,
+        crate::tools::rtk::RtkState {
+            path: None,
+            version_ok: false,
+        },
+        "call-sysprompt".to_string(),
+        Some(2),
+        Some(child),
+    );
+
+    // Drain until the child is done.
+    loop {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+            .await
+            .expect("timed out")
+            .expect("channel closed");
+        if let AgentEvent::Subagent { inner, .. } = &ev
+            && matches!(&**inner, AgentEvent::Done(_))
+        {
+            break;
+        }
+    }
+    let _ = handle.outcome.await;
+    handle.task.await.expect("task panicked");
+
+    let system = captured
+        .lock()
+        .expect("system lock poisoned")
+        .clone()
+        .expect("no request captured");
+    assert!(
+        system.contains("You are a code review agent"),
+        "role prompt missing from child system prompt"
+    );
+    assert!(
+        system.contains("<available_skills>"),
+        "skills list missing from child system prompt"
+    );
+    assert!(
+        system.contains("<name>java-guidelines</name>"),
+        "skill entry missing from child system prompt"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // R-2: subagent stream retry (transient 400) and exhaustion note
 // ---------------------------------------------------------------------------
