@@ -88,6 +88,8 @@ fn sanitize_session_id(id: &str) -> String {
             'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' => c,
             _ => '_',
         })
+        // 32 chars (review L-16): bounds filename length; a 36-char UUID is
+        // truncated to its first 32 chars (dashes included).
         .take(32)
         .collect()
 }
@@ -117,6 +119,9 @@ pub fn init() -> Option<SseDebugConfig> {
         return None;
     }
 
+    // Note (review L-1/pass-25): this log runs before the tracing subscriber
+    // is installed by `logging::init`, so it is not captured in the file log.
+    // The config itself is still set; only the notification is lost.
     tracing::info!(dir = %dir.display(), "SSE debug capture enabled");
     Some(SseDebugConfig {
         dir,
@@ -152,8 +157,7 @@ impl std::fmt::Debug for TurnCapture {
 /// Shared reference to a turn capture. `Arc` allows cloning across spawned tasks.
 pub type TurnCaptureRef = Arc<TurnCapture>;
 
-/// Global holder for the current turn's capture.
-/// the request body. Cleared at the end of the turn.
+/// Global holder for the current turn's capture. Cleared at the end of the turn.
 static CURRENT_TURN: Mutex<Option<TurnCaptureRef>> = Mutex::new(None);
 
 /// Set the current turn capture. Returns a guard that clears on drop.
@@ -184,7 +188,10 @@ impl std::fmt::Debug for TurnCaptureGuard {
 impl Drop for TurnCaptureGuard {
     fn drop(&mut self) {
         let mut guard = CURRENT_TURN.lock().expect("CURRENT_TURN lock");
-        if guard.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(c, &self.capture)) {
+        if guard
+            .as_ref()
+            .is_some_and(|c| std::sync::Arc::ptr_eq(c, &self.capture))
+        {
             *guard = None;
         }
     }
@@ -192,10 +199,7 @@ impl Drop for TurnCaptureGuard {
 
 /// Get the current turn capture, if one is active.
 pub fn current_turn() -> Option<TurnCaptureRef> {
-    CURRENT_TURN
-        .lock()
-        .expect("CURRENT_TURN lock")
-        .clone()
+    CURRENT_TURN.lock().expect("CURRENT_TURN lock").clone()
 }
 
 impl TurnCapture {

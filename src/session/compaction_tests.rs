@@ -12,9 +12,7 @@ use tempfile::TempDir;
 
 fn make_message_entry(content: &str, role: &str) -> SessionEntry {
     let message = match role {
-        "user" => AgentMessage::User {
-            content: content.to_string(),
-        },
+        "user" => AgentMessage::user(content.to_string()),
         "assistant" => AgentMessage::Assistant {
             content: vec![ContentBlock::Text {
                 text: content.to_string(),
@@ -30,6 +28,9 @@ fn make_message_entry(content: &str, role: &str) -> SessionEntry {
             tool_arguments: serde_json::json!({}),
             result: content.to_string(),
             images: Vec::new(),
+            has_error: false,
+            cancelled: false,
+            rtk_original: None,
         },
         _ => panic!("unknown role: {role}"),
     };
@@ -581,6 +582,7 @@ fn make_test_skill_file(tmp: &TempDir, name: &str, body: &str) -> (Skill, std::p
             file_path: path.clone(),
             base_dir: dir,
             source: SkillSource::Global,
+            embedded_body: None,
         },
         path,
     )
@@ -608,6 +610,7 @@ fn format_active_skills_skips_missing_and_unreadable() {
         file_path: tmp.path().join("gone").join("SKILL.md"),
         base_dir: tmp.path().join("gone"),
         source: SkillSource::Global,
+        embedded_body: None,
     };
     let skills = vec![found, gone];
     // "missing" is not in the skills vec at all.
@@ -796,5 +799,53 @@ async fn compute_compaction_orphaned_first_kept_id_recovers() {
              pre-compaction history is out of scope",
         plan.cut_index,
         compaction_idx
+    );
+}
+
+#[test]
+fn estimate_tokens_from_entries_ignores_subagent_usage() {
+    // M-15 regression: a subagent-tagged Assistant message must not supply
+    // `tokens_before` for the main session's compaction estimate — mirror
+    // of `SessionStore::estimate_context_tokens`'s `subagent_id: None` filter.
+    let mut entries = vec![SessionEntry::new_session(
+        "session_1".to_string(),
+        "2024-01-01T00:00:00Z".to_string(),
+        "/cwd".to_string(),
+        "model".to_string(),
+        32768,
+    )];
+    entries.push(SessionEntry::new_message(
+        None,
+        AgentMessage::assistant(
+            "main reply".to_string(),
+            String::new(),
+            vec![],
+            Some(crate::session::Usage {
+                prompt_tokens: 500,
+                completion_tokens: 10,
+                total_tokens: 510,
+            }),
+        ),
+    ));
+    // Newest Assistant message is subagent-tagged with a huge usage value.
+    entries.push(SessionEntry::new_subagent_message(
+        "sub_1".to_string(),
+        None,
+        AgentMessage::assistant(
+            "subagent reply".to_string(),
+            String::new(),
+            vec![],
+            Some(crate::session::Usage {
+                prompt_tokens: 99999,
+                completion_tokens: 10,
+                total_tokens: 100009,
+            }),
+        ),
+    ));
+
+    let tokens = LlmCompaction::estimate_tokens_from_entries(&entries, 0);
+    assert_eq!(
+        tokens, 500,
+        "subagent usage must not feed the main estimate"
     );
 }

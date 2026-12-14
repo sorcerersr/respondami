@@ -8,7 +8,7 @@
 use std::fmt;
 
 use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::Backend;
 
 use crate::session::CompactionPlan;
 use crate::tui::{App, AppState, Theme};
@@ -50,11 +50,14 @@ impl fmt::Display for CompactionResult {
 /// # Errors
 ///
 /// Returns an error if the terminal draw operation fails.
-pub fn draw_frame(
+pub fn draw_frame<B: Backend>(
     app: &mut App,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    terminal: &mut Terminal<B>,
     theme: &Theme,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<()>
+where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     terminal.draw(|frame| {
         let height = frame.area().height as usize;
         app.ui.terminal_height = height;
@@ -134,6 +137,21 @@ pub async fn handle_compaction_result(
             ) {
                 Ok((tb, ta, mr)) => {
                     app.add_compaction_message(tb.saturating_sub(ta), mr);
+                    // The compaction rewrite invalidates the provider's prefix
+                    // cache, so the post-compaction prompt is genuinely new
+                    // input: add its base (`ta`) to the cumulative before the
+                    // boundary snapshot, so resume restores the corrected
+                    // number. Subsequent Usage deltas telescope from the `ta`
+                    // baseline set below, making this segment contribute its
+                    // actual max prompt.
+                    app.session.cumulative_usage.input_tokens += ta;
+                    // Snapshot the live counters at the compaction boundary so
+                    // resume restores them exactly even if the tail is later
+                    // cut (the snapshot sits at the file's tail and survives
+                    // the next compaction's rewrite).
+                    app.session
+                        .session_store
+                        .append_usage_snapshot(crate::agent_events::usage_snapshot(&app.session));
                     // Fire the PostCompact hooks (side-effect-only). The trigger
                     // is carried on the App by the compaction launcher. A blocked
                     // PostCompact (exit 2) cannot undo the compaction, so it is
@@ -155,6 +173,13 @@ pub async fn handle_compaction_result(
                     // outgoing prefix is legitimately different, so reset the
                     // history guard baseline (see `crate::history_guard`).
                     app.session.reset_history_guard();
+                    // Compaction rewrote the entry list: the text-loop
+                    // detector's stamped absolute entry indices are stale
+                    // (review M-1/pass-7). Reset the window so the next
+                    // detection re-stamps fresh indices. This is the single
+                    // application point for both trigger paths (agent-loop
+                    // poll and manual /compact), so both are covered.
+                    app.text_loop_detector.reset();
                     // `strip_images_after_view`: the compaction rewrite is
                     // already in flight, so strip images from the kept
                     // entries here too (the summary is text, so images never
@@ -167,9 +192,12 @@ pub async fn handle_compaction_result(
                             .iter()
                             .filter_map(|e| {
                                 if let crate::session::SessionEntry::Message {
-                                    message: crate::session::AgentMessage::Tool {
-                                        tool_call_id, images, ..
-                                    },
+                                    message:
+                                        crate::session::AgentMessage::Tool {
+                                            tool_call_id,
+                                            images,
+                                            ..
+                                        },
                                     ..
                                 } = e
                                     && !images.is_empty()
@@ -191,7 +219,7 @@ pub async fn handle_compaction_result(
                     // rewrite immediately (avoids the 0% flicker and the
                     // stuck pre-compaction value — `accumulate_token_usage`
                     // never decreases). The next real Usage event corrects it
-                    // via the max+delta pattern.
+                    // via the max() pattern.
                     app.session.current_request_usage = crate::session::RequestTokenUsage {
                         input_tokens: ta,
                         output_tokens: 0,
@@ -210,6 +238,11 @@ pub async fn handle_compaction_result(
                 }
                 Err(e) => {
                     app.add_system_message(&format!("Compaction failed: {e}"));
+                    // `apply_compaction` mutates the in-memory entry list
+                    // before the rewrite, so even a failed rewrite leaves the
+                    // detector's stamped absolute indices stale (review
+                    // M-1/pass-9). Reset on every outcome.
+                    app.text_loop_detector.reset();
                     if pinned_scroll_guard {
                         app.maybe_auto_scroll();
                     } else {
@@ -278,10 +311,13 @@ pub enum CompactionPollResult {
 /// compaction) or launches the agent for the deferred pre-prompt turn.
 /// A failed or panicked compaction still launches the pending turn — the
 /// agent loop's overflow path is the fallback.
-pub async fn poll_compaction_task(
+pub async fn poll_compaction_task<B: Backend>(
     app: &mut App,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-) -> CompactionPollResult {
+    terminal: &mut Terminal<B>,
+) -> CompactionPollResult
+where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     if !app
         .compaction_task
         .as_ref()
@@ -314,7 +350,7 @@ pub async fn poll_compaction_task(
     CompactionPollResult::Idle
 }
 
-/// Transition the app to idle state and reset the compaction task.
+/// Transition the app to idle state.
 ///
 /// Common cleanup when compaction finishes with an error (or is cancelled).
 pub fn transition_to_idle(app: &mut App) {

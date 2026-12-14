@@ -9,10 +9,10 @@ use ratatui::layout::Rect;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use crate::config::Config;
-use crate::hooks::{Hook, HookEvent, HookSource, ToolMatcher};
+use crate::hooks::{Hook, HookEvent, HookKind, HookSource, ToolMatcher};
 use crate::session::{CompactionPlan, SessionStore};
 use crate::skills::{Skill, SkillHook, SkillSource};
-use crate::tui::{App, AppState, ChatMessage, HookDisplay};
+use crate::tui::{App, AppState, ChatMessage, HookDisplay, WorkMode};
 use crate::turn::{
     PendingTurn, restart_agent, rollback_pending_turn, run_turn_with_input, start_turn,
     undo_turn_setup,
@@ -38,14 +38,14 @@ fn make_terminal() -> Terminal<CrosstermBackend<std::io::Stdout>> {
     .expect("test terminal")
 }
 
-fn make_app() -> App {
+async fn make_app() -> App {
     // The session store is re-pointed at a temp dir: tests that create a
     // session must not write into the real `.respondami/sessions/` (the
     // mtime-sorted /resume dialog would show them on top of real sessions).
     // `keep` keeps the dir alive without threading a TempDir through
     // every call site; the leftover /tmp dir is harmless.
     let dir = tempfile::tempdir().unwrap().keep();
-    let mut app = App::new(Config::default(), PathBuf::from("."));
+    let mut app = App::new(Config::default(), PathBuf::from(".")).await;
     app.session.session_store = SessionStore::new(&dir);
     app
 }
@@ -76,6 +76,9 @@ fn make_hook(event: HookEvent, name: &str, command: &str) -> Hook {
         skill_name: None,
         skill_dir: None,
         matcher: ToolMatcher::All,
+        kind: HookKind::Command,
+        native_fn: None,
+        native_args: Vec::new(),
     }
 }
 
@@ -83,7 +86,7 @@ fn make_hook(event: HookEvent, name: &str, command: &str) -> Hook {
 
 #[tokio::test]
 async fn start_turn_blocked_while_compaction_in_progress() {
-    let mut app = make_app();
+    let mut app = make_app().await;
     app.compaction_task = Some(never_finishes_task());
     app.editor.input_buffer = "hello world".to_string();
     let mut terminal = make_terminal();
@@ -108,7 +111,7 @@ async fn start_turn_blocked_while_compaction_in_progress() {
 
 #[tokio::test]
 async fn run_turn_with_input_blocked_while_compaction_in_progress() {
-    let mut app = make_app();
+    let mut app = make_app().await;
     app.compaction_task = Some(never_finishes_task());
     let pre_len = app.chat.chat_messages.len();
     let mut terminal = make_terminal();
@@ -140,7 +143,7 @@ async fn run_turn_with_input_blocked_while_compaction_in_progress() {
 #[tokio::test]
 async fn run_turn_defers_to_background_compaction_when_near_threshold() {
     let dir = TempDir::new().unwrap();
-    let mut app = App::new(deferral_config(), PathBuf::from("."));
+    let mut app = App::new(deferral_config(), PathBuf::from(".")).await;
     app.session.session_store = SessionStore::new(dir.path());
     let pre_len = app.chat.chat_messages.len();
     let mut terminal = make_terminal();
@@ -185,7 +188,7 @@ async fn run_turn_defers_to_background_compaction_when_near_threshold() {
 #[tokio::test]
 async fn deferral_keeps_typed_text_for_restore_but_launches_with_llm_input() {
     let dir = TempDir::new().unwrap();
-    let mut app = App::new(deferral_config(), PathBuf::from("."));
+    let mut app = App::new(deferral_config(), PathBuf::from(".")).await;
     app.session.session_store = SessionStore::new(dir.path());
     let mut terminal = make_terminal();
 
@@ -227,7 +230,7 @@ async fn deferral_keeps_typed_text_for_restore_but_launches_with_llm_input() {
 #[tokio::test]
 async fn run_turn_ups_hook_stdout_not_injected_into_model_input() {
     let dir = TempDir::new().unwrap();
-    let mut app = App::new(deferral_config(), PathBuf::from("."));
+    let mut app = App::new(deferral_config(), PathBuf::from(".")).await;
     app.session.session_store = SessionStore::new(dir.path());
     app.config.hook_registry.add(make_hook(
         HookEvent::UserPromptSubmit,
@@ -269,7 +272,7 @@ async fn run_turn_ups_hook_stdout_not_injected_into_model_input() {
 #[tokio::test]
 async fn run_turn_ups_hook_empty_stdout_not_injected() {
     let dir = TempDir::new().unwrap();
-    let mut app = App::new(deferral_config(), PathBuf::from("."));
+    let mut app = App::new(deferral_config(), PathBuf::from(".")).await;
     app.session.session_store = SessionStore::new(dir.path());
     app.config
         .hook_registry
@@ -299,7 +302,7 @@ async fn run_turn_ups_hook_empty_stdout_not_injected() {
 #[tokio::test]
 async fn run_turn_precompact_blocked_undoes_turn_setup() {
     let dir = TempDir::new().unwrap();
-    let mut app = App::new(deferral_config(), PathBuf::from("."));
+    let mut app = App::new(deferral_config(), PathBuf::from(".")).await;
     app.session.session_store = SessionStore::new(dir.path());
     app.config.hook_registry.add(make_hook(
         HookEvent::PreCompact,
@@ -340,7 +343,7 @@ async fn run_turn_precompact_blocked_undoes_turn_setup() {
 #[tokio::test]
 async fn run_turn_precompact_stdout_captured_for_summary() {
     let dir = TempDir::new().unwrap();
-    let mut app = App::new(deferral_config(), PathBuf::from("."));
+    let mut app = App::new(deferral_config(), PathBuf::from(".")).await;
     app.session.session_store = SessionStore::new(dir.path());
     app.config.hook_registry.add(make_hook(
         HookEvent::PreCompact,
@@ -384,7 +387,7 @@ async fn restart_agent_creates_sse_guard_when_enabled() {
     let config = crate::sse_debug::SseDebugConfig::new(tmp.path().to_path_buf());
     crate::logging::set_sse_debug_for_test(config);
 
-    let mut app = make_app();
+    let mut app = make_app().await;
     let agent = restart_agent(&mut app, "hello".to_string());
 
     // The restart path now carries the SSE capture guard (M1: it was only
@@ -401,7 +404,7 @@ async fn restart_agent_creates_sse_guard_when_enabled() {
 
 #[tokio::test]
 async fn run_tui_hooks_hidden_suppresses_messages() {
-    let mut app = make_app();
+    let mut app = make_app().await;
     app.config.hook_display = HookDisplay::Hidden;
     app.config
         .hook_registry
@@ -429,7 +432,7 @@ async fn run_tui_hooks_hidden_suppresses_messages() {
 
 #[tokio::test]
 async fn run_tui_hooks_visible_pushes_messages() {
-    let mut app = make_app();
+    let mut app = make_app().await;
     // Default display mode is Minimal (visible).
     app.config
         .hook_registry
@@ -467,7 +470,7 @@ async fn skill_activation_persists_to_session_header() {
     .unwrap();
 
     let dir = TempDir::new().unwrap();
-    let mut app = App::new(deferral_config(), PathBuf::from("."));
+    let mut app = App::new(deferral_config(), PathBuf::from(".")).await;
     app.session.session_store = SessionStore::new(dir.path());
     app.config.skills = vec![Skill {
         name: "my-skill".to_string(),
@@ -478,6 +481,7 @@ async fn skill_activation_persists_to_session_header() {
         file_path: skill_path,
         base_dir: skill_dir,
         source: SkillSource::Global,
+        embedded_body: None,
     }];
     // Existing session: the header must receive the activation.
     app.session
@@ -516,7 +520,7 @@ async fn unknown_skill_returns_not_found() {
     // to `handle_skill_activation`, which must stop the turn with a
     // not-found system message (no fall-through to `run_turn_with_input`).
     let dir = TempDir::new().unwrap();
-    let mut app = App::new(Config::default(), PathBuf::from("."));
+    let mut app = App::new(Config::default(), PathBuf::from(".")).await;
     app.session.session_store = SessionStore::new(dir.path());
     app.editor.input_buffer = "/zzz".to_string();
     let mut terminal = make_terminal();
@@ -543,9 +547,9 @@ async fn unknown_skill_returns_not_found() {
 
 // ---- Rollback ----
 
-#[test]
-fn rollback_pending_turn_restores_pre_turn_state() {
-    let mut app = make_app();
+#[tokio::test]
+async fn rollback_pending_turn_restores_pre_turn_state() {
+    let mut app = make_app().await;
     let pre_len = app.chat.chat_messages.len();
 
     // Simulate the state a deferred turn leaves behind: user message +
@@ -569,7 +573,7 @@ fn rollback_pending_turn_restores_pre_turn_state() {
         pre_turn_skills: HashSet::new(),
     });
 
-    rollback_pending_turn(&mut app);
+    rollback_pending_turn(&mut app).await;
 
     assert!(app.pending_turn.is_none());
     assert_eq!(app.chat.chat_messages.len(), pre_len);
@@ -580,9 +584,9 @@ fn rollback_pending_turn_restores_pre_turn_state() {
     assert_eq!(app.editor.cursor_pos, "typed question".len());
 }
 
-#[test]
-fn rollback_pending_turn_keeps_existing_session_when_not_created_by_turn() {
-    let mut app = make_app();
+#[tokio::test]
+async fn rollback_pending_turn_keeps_existing_session_when_not_created_by_turn() {
+    let mut app = make_app().await;
     let pre_len = app.chat.chat_messages.len();
 
     // Session existed before the turn (created_session = false) — rollback
@@ -607,7 +611,7 @@ fn rollback_pending_turn_keeps_existing_session_when_not_created_by_turn() {
         pre_turn_skills: HashSet::new(),
     });
 
-    rollback_pending_turn(&mut app);
+    rollback_pending_turn(&mut app).await;
 
     assert!(app.session.session_store.has_active_session());
     assert_eq!(
@@ -618,13 +622,13 @@ fn rollback_pending_turn_keeps_existing_session_when_not_created_by_turn() {
     assert_eq!(app.editor.input_buffer, "typed question");
 }
 
-#[test]
-fn rollback_pending_turn_is_noop_when_nothing_pending() {
-    let mut app = make_app();
+#[tokio::test]
+async fn rollback_pending_turn_is_noop_when_nothing_pending() {
+    let mut app = make_app().await;
     let pre_len = app.chat.chat_messages.len();
     app.editor.input_buffer = "keep me".to_string();
 
-    rollback_pending_turn(&mut app);
+    rollback_pending_turn(&mut app).await;
 
     assert!(app.pending_turn.is_none());
     assert_eq!(app.chat.chat_messages.len(), pre_len);
@@ -634,8 +638,8 @@ fn rollback_pending_turn_is_noop_when_nothing_pending() {
 // ---- undo_turn_setup: hook registry re-sync ----
 
 /// A skill with one `PreToolUse` hook, loaded into the app's skill set.
-fn app_with_hooked_skill() -> App {
-    let mut app = make_app();
+async fn app_with_hooked_skill() -> App {
+    let mut app = make_app().await;
     // Hermetic: drop any directory hooks loaded from the real config dir so
     // the exact-count assertions below are environment-independent.
     app.config.hook_registry = crate::hooks::HookRegistry::new();
@@ -648,17 +652,21 @@ fn app_with_hooked_skill() -> App {
             event: HookEvent::PreToolUse,
             command: "sh /skills/refine/scripts/enforce.sh".to_string(),
             matcher: None,
+            kind: HookKind::Command,
+            native_fn: None,
+            native_args: Vec::new(),
         }],
         file_path: PathBuf::from("/skills/refine/SKILL.md"),
         base_dir: PathBuf::from("/skills/refine"),
         source: SkillSource::Global,
+        embedded_body: None,
     }];
     app
 }
 
-#[test]
-fn undo_turn_setup_removes_rolled_back_skill_hooks() {
-    let mut app = app_with_hooked_skill();
+#[tokio::test]
+async fn undo_turn_setup_removes_rolled_back_skill_hooks() {
+    let mut app = app_with_hooked_skill().await;
     let pre_len = app.chat.chat_messages.len();
 
     // The turn activated `/refine` (the `/skillname` path) and its hooks
@@ -675,16 +683,17 @@ fn undo_turn_setup_removes_rolled_back_skill_hooks() {
         false,
         "typed question".to_string(),
         HashSet::new(),
-    );
+    )
+    .await;
 
     assert!(app.active_skills.is_empty());
     assert_eq!(app.config.hook_registry.total_count(), 0);
     assert_eq!(app.editor.input_buffer, "typed question");
 }
 
-#[test]
-fn undo_turn_setup_keeps_pre_turn_skill_hooks() {
-    let mut app = app_with_hooked_skill();
+#[tokio::test]
+async fn undo_turn_setup_keeps_pre_turn_skill_hooks() {
+    let mut app = app_with_hooked_skill().await;
     let pre_len = app.chat.chat_messages.len();
 
     // The skill was active before the turn and must survive the rollback,
@@ -692,7 +701,7 @@ fn undo_turn_setup_keeps_pre_turn_skill_hooks() {
     app.activate_skill("refine");
     let pre_turn_skills = app.active_skills.clone();
 
-    undo_turn_setup(&mut app, pre_len, false, "x".to_string(), pre_turn_skills);
+    undo_turn_setup(&mut app, pre_len, false, "x".to_string(), pre_turn_skills).await;
 
     assert!(app.active_skills.contains("refine"));
     assert_eq!(
@@ -703,15 +712,15 @@ fn undo_turn_setup_keeps_pre_turn_skill_hooks() {
 
 // ---- End-to-end regression: /skillname + re-activation survive restart ----
 
-#[test]
-fn skillname_activation_then_reactivation_survives_agent_restart() {
+#[tokio::test]
+async fn skillname_activation_then_reactivation_survives_agent_restart() {
     // The reported bug: `/refine` (TUI path) never registered hooks into the
     // TUI registry; the model's `activate_skill` call then found the skill
     // already active and the `insert` gate skipped registration. After
     // compaction, the agent restarted from the empty registry and the hooks
     // were gone. This test simulates the full sequence and asserts the
     // restart clone (what `restart_agent` builds) carries the hook.
-    let mut app = app_with_hooked_skill();
+    let mut app = app_with_hooked_skill().await;
 
     // 1. `/refine` — the TUI activation path.
     assert!(app.activate_skill("refine"));
@@ -735,8 +744,193 @@ fn skillname_activation_then_reactivation_survives_agent_restart() {
 
 // ---- PendingTurn ----
 
-#[test]
-fn pending_turn_derives_debug() {
+// ---- SDD first-prompt refine prepend (R-5) ----
+
+/// An app in SDD mode with a `refine` skill that has a body and a config that
+/// forces the pre-prompt compaction deferral (so the model input is captured in
+/// `pending_turn` without launching the agent).
+async fn sdd_app_with_refine() -> App {
+    let dir = tempfile::tempdir().unwrap().keep();
+    let mut app = App::new(deferral_config(), PathBuf::from(".")).await;
+    app.session.session_store = SessionStore::new(&dir);
+    app.config.skills = vec![Skill {
+        name: "refine".to_string(),
+        description: "test".to_string(),
+        license: None,
+        metadata: std::collections::HashMap::new(),
+        hooks: Vec::new(),
+        file_path: PathBuf::from("/skills/refine/SKILL.md"),
+        base_dir: PathBuf::from("/skills/refine"),
+        source: SkillSource::Embedded,
+        embedded_body: Some("Refine skill body.".to_string()),
+    }];
+    app.mode = WorkMode::Sdd;
+    app
+}
+
+#[tokio::test]
+async fn sdd_first_prompt_prepend() {
+    let mut app = sdd_app_with_refine().await;
+    app.editor.input_buffer = "do the thing".to_string();
+    let mut terminal = make_terminal();
+
+    let quit = start_turn(&mut app, &mut terminal)
+        .await
+        .expect("start_turn");
+
+    assert!(!quit);
+    let pending = app.pending_turn.take().expect("pending turn captured");
+
+    // The model input is the mandatory header + refine body prepended to the
+    // raw prompt (the same shape as `/refine <prompt>`).
+    assert!(
+        pending.input.starts_with(
+            "The refine skill is now active. You MUST follow the refine skill \
+             instructions below for the user's request before doing anything \
+             else.\n\nSkill: refine\n\nRefine skill body."
+        ),
+        "model input must open with the mandatory header + refine body: {}",
+        pending.input
+    );
+    assert!(
+        pending.input.ends_with("\n\nUser: do the thing"),
+        "raw prompt must follow the body: {}",
+        pending.input
+    );
+
+    // The chat shows the raw prompt (not the injected prompt).
+    assert!(
+        app.chat
+            .chat_messages
+            .iter()
+            .any(|m| matches!(m, ChatMessage::User(u) if u.content == "do the thing")),
+        "display must be the raw prompt"
+    );
+
+    // Refine is marked active.
+    assert!(app.active_skills.contains("refine"));
+
+    if let Some(task) = app.compaction_task.take() {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn skillname_args_includes_mandatory_header() {
+    // The `/skillname <args>` path must open the model input with the same
+    // mandatory header as the SDD prepend (R-1, R-2).
+    let dir = tempfile::tempdir().unwrap().keep();
+    let mut app = App::new(deferral_config(), PathBuf::from(".")).await;
+    app.session.session_store = SessionStore::new(&dir);
+    app.config.skills = vec![Skill {
+        name: "my-skill".to_string(),
+        description: "test".to_string(),
+        license: None,
+        metadata: std::collections::HashMap::new(),
+        hooks: Vec::new(),
+        file_path: PathBuf::from("/skills/my-skill/SKILL.md"),
+        base_dir: PathBuf::from("/skills/my-skill"),
+        source: SkillSource::Embedded,
+        embedded_body: Some("My skill body.".to_string()),
+    }];
+    app.mode = WorkMode::Normal;
+
+    app.editor.input_buffer = "/my-skill do the thing".to_string();
+    let mut terminal = make_terminal();
+
+    let quit = start_turn(&mut app, &mut terminal)
+        .await
+        .expect("start_turn");
+
+    assert!(!quit);
+    let pending = app.pending_turn.take().expect("pending turn captured");
+    assert!(
+        pending.input.starts_with(
+            "The my-skill skill is now active. You MUST follow the my-skill skill instructions below for the user's request before doing anything else.\n\nSkill: my-skill\n\nMy skill body."
+        ),
+        "model input must open with the mandatory header + skill body: {}",
+        pending.input
+    );
+    assert!(
+        pending.input.ends_with("\n\nUser: do the thing"),
+        "raw args must follow the body: {}",
+        pending.input
+    );
+
+    // The chat shows the typed text (not the injected prompt).
+    assert!(
+        app.chat
+            .chat_messages
+            .iter()
+            .any(|m| matches!(m, ChatMessage::User(u) if u.content == "/my-skill do the thing")),
+        "display must be the typed /skillname text"
+    );
+
+    if let Some(task) = app.compaction_task.take() {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn sdd_second_prompt_no_reprepend() {
+    let mut app = sdd_app_with_refine().await;
+    // An existing session with a prior message = not the first prompt.
+    app.session
+        .session_store
+        .create_session("model".to_string(), 32768, ".".to_string())
+        .unwrap();
+    let parent = app.session.session_store.last_entry_id();
+    app.session
+        .session_store
+        .append_message(
+            parent,
+            crate::session::AgentMessage::user("earlier".to_string()),
+        )
+        .unwrap();
+
+    app.editor.input_buffer = "second prompt".to_string();
+    let mut terminal = make_terminal();
+
+    let quit = start_turn(&mut app, &mut terminal)
+        .await
+        .expect("start_turn");
+
+    assert!(!quit);
+    let pending = app.pending_turn.take().expect("pending turn captured");
+    assert_eq!(
+        pending.input, "second prompt",
+        "second prompt must not re-prepend"
+    );
+    assert!(!app.active_skills.contains("refine"));
+
+    if let Some(task) = app.compaction_task.take() {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn normal_mode_never_prepends() {
+    let mut app = sdd_app_with_refine().await;
+    app.mode = WorkMode::Normal;
+    app.editor.input_buffer = "hello".to_string();
+    let mut terminal = make_terminal();
+
+    let quit = start_turn(&mut app, &mut terminal)
+        .await
+        .expect("start_turn");
+
+    assert!(!quit);
+    let pending = app.pending_turn.take().expect("pending turn captured");
+    assert_eq!(pending.input, "hello", "normal mode must never prepend");
+    assert!(!app.active_skills.contains("refine"));
+
+    if let Some(task) = app.compaction_task.take() {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn pending_turn_derives_debug() {
     let pending = PendingTurn {
         input: "input".to_string(),
         restore_input: "restore".to_string(),

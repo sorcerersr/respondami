@@ -21,6 +21,9 @@ pub struct UIState {
     /// `None` inner value means "not a git repo / git not found". Re-detected
     /// when older than `status_bar::GIT_BRANCH_TTL`.
     pub(crate) git_branch_cache: Option<(Option<GitBranch>, Instant)>,
+    /// Cached planning sub-phase (N/M) for the status bar, with the time it
+    /// was read. Re-read when older than `status_bar::PHASE_TTL`.
+    pub(crate) phase_cache: Option<(Option<(usize, usize)>, Instant)>,
 }
 
 impl UIState {
@@ -36,6 +39,7 @@ impl UIState {
             should_quit: false,
             input_area_width: 80,
             git_branch_cache: None,
+            phase_cache: None,
         }
     }
 }

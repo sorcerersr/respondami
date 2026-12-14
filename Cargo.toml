@@ -4,7 +4,7 @@ default-members = [".", "crates/*"]
 
 [package]
 name = "respondami"
-version = "0.3.0"
+version = "0.4.0"
 description = "A privacy-first coding agent. One binary, no telemetry, skills-driven."
 edition = "2024"
 license = "MIT"
@@ -24,7 +24,7 @@ dirs = "7"
 dashmap = "6"
 fastrand = "2"
 ignore = "0.4"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 libc = "0.2"
 futures-util = "0.3"
 reqwest = { version = "0.13", features = ["json", "stream", "rustls"], default-features = false }
@@ -36,6 +36,7 @@ ratatui = "0.30.0"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 noyalib = "0.0"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs", "io-util", "macros", "process"] }

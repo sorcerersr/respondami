@@ -21,7 +21,8 @@ const RESPONDAMI_DIR: &str = ".respondami";
 /// re-include the project-config locations so they can be committed. Each
 /// location needs both `!dir/` and `!dir/**` because a directory-only negation
 /// does not re-include files inside it.
-pub(crate) const GITIGNORE_CONTENT: &str = "*\n!skills/\n!skills/**\n!hooks/\n!hooks/**\n!AGENTS.md\n!config.json\n";
+pub(crate) const GITIGNORE_CONTENT: &str =
+    "*\n!skills/\n!skills/**\n!hooks/\n!hooks/**\n!AGENTS.md\n!config.json\n";
 
 /// Ensure `<cwd>/.respondami/` exists and contains a `.gitignore`.
 ///

@@ -161,7 +161,8 @@ fn no_plan_block_is_unchanged() {
     let with_plan = merge_previous(prev, fresh, 120);
     // A summary that merely contains the marker text as plain prose (not a
     // well-formed block) must be treated as plain text, not carried verbatim.
-    let prose = "[Session Goal]\n- goal A\n\n---\n\n[user] saw ===BEGIN PLAN DATA=== once".to_string();
+    let prose =
+        "[Session Goal]\n- goal A\n\n---\n\n[user] saw ===BEGIN PLAN DATA=== once".to_string();
     let merged = merge_previous(prev, &prose, 120);
     assert!(merged.contains("saw ===BEGIN PLAN DATA=== once"));
     assert!(

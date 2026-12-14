@@ -19,6 +19,7 @@ use super::messages::{
     ToolCallMessage, ToolCallVariant, UserMessage,
 };
 use super::modal_state::ModalState;
+use super::mode::WorkMode;
 use super::session_state::SessionState;
 use super::ui_state::UIState;
 use crate::config::Config;
@@ -52,6 +53,10 @@ pub struct App {
     pub config: ConfigState,
     pub ui: UIState,
     pub tool_registry: ToolRegistry,
+    /// Work mode (`sdd`/`normal`). Live state, mirrored to `config.config.mode`
+    /// on toggle so `save_config()` persists it. A policy for future turns —
+    /// it never activates or deactivates a currently-active skill.
+    pub mode: WorkMode,
     /// Set of skill names that have been activated (by user command or model tool call).
     /// Only activated skills have their hooks fire.
     pub active_skills: HashSet<String>,
@@ -90,6 +95,42 @@ pub struct App {
     /// loop iteration; `None` once delivered (or if the sender was dropped
     /// without a result).
     pub model_fetch: Option<ModelFetch>,
+    /// Loop-recovery budget spent this task: number of loop cuts performed
+    /// since the last genuine user message. When it reaches
+    /// `loop_detection.max_recoveries`, the next detected loop hard-stops
+    /// instead of cutting again. Reset on a new user turn and by counter decay.
+    pub loop_recovery_count: u32,
+    /// Loop-free tool calls since the last loop recovery. When it reaches
+    /// `loop_detection.reset_after_calls` (with a non-zero recovery count), the
+    /// recovery counter resets so a later, distinct loop gets a fresh budget.
+    pub loop_free_tool_calls: usize,
+    /// Text-echo loop detector: watches the model's text-only final responses
+    /// across turns (the loop spans agent re-spawns, so it lives here, not in
+    /// the agent loop). Fed at `Done(Ok)`; a turn with tool activity clears it.
+    pub text_loop_detector: crate::agent::TextLoopDetector,
+    /// The active subagent (the `agent` tool's child run). `Some` while the
+    /// child is running: routes Esc to the child's cancel channel and holds
+    /// the card's `chat_messages` index. `None` when no subagent is active.
+    pub subagent: super::subagent_state::SubagentState,
+    /// Per-subagent loop recovery counter (keyed by subagent id / `tool_call_id`).
+    /// Incremented on each wrapped `LoopDetected` for display purposes.
+    pub subagent_loop_recoveries: std::collections::HashMap<String, u32>,
+}
+
+impl App {
+    /// Loop-recovery counter decay: called on every `ToolCallDone`. After
+    /// `reset_after_calls` loop-free tool calls (with a non-zero recovery
+    /// count), the recovery counter resets so a later, distinct loop gets a
+    /// fresh budget in long sessions. No-op until a recovery has happened.
+    pub(crate) fn apply_loop_decay(&mut self) {
+        if self.loop_recovery_count > 0 {
+            self.loop_free_tool_calls += 1;
+            if self.loop_free_tool_calls >= self.config.config.loop_detection.reset_after_calls {
+                self.loop_recovery_count = 0;
+                self.loop_free_tool_calls = 0;
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for App {
@@ -103,6 +144,7 @@ impl std::fmt::Debug for App {
             .field("config", &self.config)
             .field("ui", &self.ui)
             .field("tool_registry", &self.tool_registry)
+            .field("mode", &self.mode)
             .field("active_skills", &self.active_skills)
             .field("compaction_task", &self.compaction_task.is_some())
             .field("token_stats_task", &self.token_stats_task.is_some())
@@ -114,12 +156,16 @@ impl std::fmt::Debug for App {
             .field("compaction_trigger", &self.compaction_trigger)
             .field("endpoint_rx", &self.endpoint_rx.is_some())
             .field("model_fetch", &self.model_fetch.is_some())
+            .field("loop_recovery_count", &self.loop_recovery_count)
+            .field("loop_free_tool_calls", &self.loop_free_tool_calls)
+            .field("text_loop_detector", &self.text_loop_detector)
+            .field("subagent", &self.subagent.active.is_some())
             .finish()
     }
 }
 
 impl App {
-    pub fn new(config: Config, cwd: PathBuf) -> Self {
+    pub async fn new(config: Config, cwd: PathBuf) -> Self {
         // The `llamacpp` provider autodetects its model at startup (resolved
         // non-blocking by the event loop). Until then it shows a `…`
         // placeholder with the graceful defaults. The `openai` provider reads
@@ -146,6 +192,9 @@ impl App {
         let thinking_display = config.ui.thinking_display;
         let tool_output_expanded = config.ui.tool_output_expanded;
         let hook_display = config.ui.hook_display;
+        let work_mode = config.mode;
+        let text_window = config.loop_detection.text_window;
+        let text_threshold = config.loop_detection.text_threshold;
 
         // Load AGENTS.md — capture path for welcome screen, set state for popup
         let (state, agents_md_path) = match crate::agents_md::load_agents_md(&cwd) {
@@ -178,7 +227,7 @@ impl App {
         }
 
         // Load hooks from directory-based sources
-        let hook_registry = crate::hooks::load_all_hooks(&Config::config_dir(), &cwd);
+        let hook_registry = crate::hooks::load_all_hooks(&Config::config_dir(), &cwd).await;
 
         Self {
             editor: EditorState::new(),
@@ -210,6 +259,7 @@ impl App {
                 ..UIState::new()
             },
             tool_registry: ToolRegistry::new(),
+            mode: work_mode,
             active_skills: HashSet::new(),
             compaction_task: None,
             token_stats_task: None,
@@ -218,6 +268,11 @@ impl App {
             compaction_trigger: "auto",
             endpoint_rx: None,
             model_fetch: None,
+            loop_recovery_count: 0,
+            loop_free_tool_calls: 0,
+            text_loop_detector: crate::agent::TextLoopDetector::new(text_window, text_threshold),
+            subagent: super::subagent_state::SubagentState::new(),
+            subagent_loop_recoveries: std::collections::HashMap::new(),
         }
     }
 
@@ -225,6 +280,20 @@ impl App {
     pub fn restore_tracker(&mut self, session_tokens: u32, session_seconds: f64) {
         self.agent.tracker =
             crate::context::TokenRateTracker::restore(session_tokens, session_seconds);
+    }
+
+    /// Toggle the work mode (`sdd` ⇄ `normal`) and persist it.
+    ///
+    /// Flips the live `mode`, mirrors it into `config.config.mode`, and saves
+    /// the config. A policy for future turns only — it never activates or
+    /// deactivates a currently-active skill. A save failure is logged (the
+    /// in-memory flip still takes effect for this run).
+    pub fn toggle_mode(&mut self) {
+        self.mode = self.mode.toggled();
+        self.config.config.mode = self.mode;
+        if let Err(e) = self.save_config() {
+            tracing::warn!("Failed to persist mode toggle: {e}");
+        }
     }
 
     /// Activate a skill by name. Returns true if the skill was not already active.
@@ -248,6 +317,7 @@ impl App {
             self.modal.state,
             super::mode::AppState::Streaming
                 | super::mode::AppState::ToolExec
+                | super::mode::AppState::Subagent
                 | super::mode::AppState::Compacting
         )
     }
@@ -277,6 +347,11 @@ impl App {
 
     /// Push a token to the streaming content and update display.
     pub fn push_token(&mut self, token: &str) {
+        // Defensive: an empty token must not create an empty Assistant message
+        // (the SSE layer already filters these; this guards any other path).
+        if token.is_empty() {
+            return;
+        }
         self.agent.streaming_content.push_str(token);
         // Ensure the last message is an Assistant message.
         // After tool execution, the last message is a Tool result,
@@ -294,6 +369,10 @@ impl App {
                     }));
             }
         }
+        // The last message is the one that changed (append or new) — mark it stale.
+        self.chat
+            .heights
+            .invalidate(self.chat.chat_messages.len().saturating_sub(1));
     }
 
     /// Add a user message to chat.
@@ -310,7 +389,9 @@ impl App {
         self.agent.streaming_content.clear();
         self.agent.pending_tool_calls.clear();
         self.agent.pending_tool_call_ids.clear();
+        self.agent.tool_activity_this_turn = false;
         self.agent.current_user_message = Some(user_message.to_string());
+        self.mark_model_loaded();
     }
 
     /// Add a pending (executing) tool call message.
@@ -345,13 +426,18 @@ impl App {
     /// Finds the most recent Pending variant and appends text to its output field.
     pub fn append_tool_output(&mut self, text: &str) {
         // Find the last Pending message (tool calls execute sequentially)
-        for msg in self.chat.chat_messages.iter_mut().rev() {
-            if let ChatMessage::ToolCall(tool_msg) = msg
+        if let Some(idx) = self.chat.chat_messages.iter().rposition(|m| {
+            matches!(
+                m,
+                ChatMessage::ToolCall(t) if matches!(t.variant, ToolCallVariant::Pending { .. })
+            )
+        }) {
+            if let ChatMessage::ToolCall(tool_msg) = &mut self.chat.chat_messages[idx]
                 && let ToolCallVariant::Pending { output, .. } = &mut tool_msg.variant
             {
                 output.push_str(text);
-                return;
             }
+            self.chat.heights.invalidate(idx);
         }
     }
 
@@ -396,6 +482,7 @@ impl App {
                     rtk_original,
                 ),
             });
+            self.chat.heights.invalidate(idx);
         }
     }
 
@@ -419,6 +506,47 @@ impl App {
             rtk_original,
             self.config.tool_output_expanded,
         )
+    }
+
+    /// Locate the active subagent's card in `chat_messages`.
+    ///
+    /// Returns `None` when no subagent is active or its card was removed
+    /// (e.g. `clear_chat`).
+    pub fn subagent_card_mut(
+        &mut self,
+    ) -> Option<&mut super::messages::tool_call::SubagentToolCall> {
+        let idx = self.subagent.active.as_ref()?.card_index;
+        match self.chat.chat_messages.get_mut(idx) {
+            Some(ChatMessage::ToolCall(msg)) => match &mut msg.variant {
+                ToolCallVariant::Subagent(card) => Some(card),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Invalidate the active subagent card's cached height.
+    ///
+    /// The card is mutated in place by the subagent event paths (nested tool
+    /// rows, streamed text, context %). The `HeightCache` only recomputes
+    /// stale entries, so every such mutation must mark the card's entry
+    /// stale or the card's height stays frozen at its initial value and the
+    /// newest work renders below the fold (the live view never grows).
+    ///
+    /// Uses `active.card_index` while the subagent is running, and falls back
+    /// to `last_card_index` after `Subagent{Done}` has cleared `active` (the
+    /// parent's `ToolCallDone` sets `card.result` there, which switches the
+    /// card from its fixed-height live body to the unbounded finished result).
+    pub fn invalidate_subagent_card(&mut self) {
+        let idx = self
+            .subagent
+            .active
+            .as_ref()
+            .map(|a| a.card_index)
+            .or(self.subagent.last_card_index);
+        if let Some(idx) = idx {
+            self.chat.heights.invalidate(idx);
+        }
     }
 
     /// Add a compaction message.
@@ -463,14 +591,16 @@ impl App {
 
     /// Append reasoning text to the most recent Thinking message.
     pub fn push_reasoning(&mut self, text: &str) {
-        if let Some(ChatMessage::Thinking(msg)) = self
+        if let Some(idx) = self
             .chat
             .chat_messages
-            .iter_mut()
-            .rev()
-            .find(|m| matches!(m, ChatMessage::Thinking(_)))
+            .iter()
+            .rposition(|m| matches!(m, ChatMessage::Thinking(_)))
         {
-            msg.reasoning.push_str(text);
+            if let ChatMessage::Thinking(msg) = &mut self.chat.chat_messages[idx] {
+                msg.reasoning.push_str(text);
+            }
+            self.chat.heights.invalidate(idx);
         }
     }
 
@@ -481,27 +611,47 @@ impl App {
     ///
     /// Mirrors zed's `accumulate_token_usage` pattern.
     pub fn accumulate_token_usage(&mut self, usage: &Usage) {
+        Self::accumulate_usage_into(
+            &mut self.session.current_request_usage,
+            &mut self.session.cumulative_usage,
+            usage,
+        );
+    }
+
+    /// Max+delta accumulation against an arbitrary tracker pair.
+    ///
+    /// `tracker` holds the current request's running max (within-request
+    /// dedup); `cumulative` receives the deltas. Shared by the parent path
+    /// (`accumulate_token_usage`) and the subagent path
+    /// (`SubagentState::current_request`), so both streams count identically.
+    ///
+    /// Input uses max+delta: each request re-sends the conversation prefix,
+    /// and the provider's prompt cache serves the repeated part, so only the
+    /// growth between requests is genuinely new. Output sums every completion:
+    /// completions are generated fresh per request and never cached, so each
+    /// request's completion tokens are all new (the max+delta pattern would
+    /// silently drop earlier requests' completions on multi-request turns).
+    ///
+    /// The output side assumes exactly one `Usage` event per request — the
+    /// agent loop emits usage once per response (`src/agent/mod.rs`) and the
+    /// SSE layer overwrites rather than re-emits (`src/agent/streaming.rs`).
+    /// A future emitter that re-emits mid-request would double-count output.
+    /// Returns the delta that was added.
+    pub(crate) fn accumulate_usage_into(
+        tracker: &mut RequestTokenUsage,
+        cumulative: &mut RequestTokenUsage,
+        usage: &Usage,
+    ) -> RequestTokenUsage {
         let current = RequestTokenUsage {
-            input_tokens: self
-                .session
-                .current_request_usage
-                .input_tokens
-                .max(usage.prompt_tokens),
-            output_tokens: self
-                .session
-                .current_request_usage
-                .output_tokens
-                .max(usage.completion_tokens),
+            input_tokens: tracker.input_tokens.max(usage.prompt_tokens),
+            output_tokens: tracker.output_tokens + usage.completion_tokens,
             estimated: false,
         };
-
-        // Add only the delta to cumulative
-        let delta = current.delta(&self.session.current_request_usage);
-        self.session.cumulative_usage.input_tokens += delta.input_tokens;
-        self.session.cumulative_usage.output_tokens += delta.output_tokens;
-
-        // Clear the estimated flag — we now have real usage data.
-        self.session.current_request_usage = current;
+        let delta = current.delta(tracker);
+        cumulative.input_tokens += delta.input_tokens;
+        cumulative.output_tokens += delta.output_tokens;
+        *tracker = current;
+        delta
     }
 
     /// Reset current request usage at the start of a new turn.
@@ -521,6 +671,15 @@ impl App {
     /// Clear chat display (preserves session).
     pub fn clear_chat(&mut self) {
         self.chat.chat_messages.clear();
+        self.chat.heights.invalidate_all();
+        // Reset all scroll state (review M-21): a stale `pinned_scroll`
+        // silently disables auto-scroll re-arming for the rest of the
+        // session, and a stale offset freezes the viewport while the new
+        // conversation streams below it.
+        self.chat.scroll_offset = 0;
+        self.chat.auto_scroll = true;
+        self.chat.pinned_scroll = false;
+        self.chat.last_total_height = 0;
     }
 
     /// Discover entries for @-autocomplete.
@@ -533,15 +692,20 @@ impl App {
 
     /// Toggle expand/collapse state for all tool call output messages.
     /// Flips the global state and applies it to all completed tool calls.
-    /// Pending messages are skipped (not expandable).
+    /// Pending messages are skipped (not expandable). Subagent cards are
+    /// deliberately unaffected: a running card always shows its transcript and
+    /// a finished card always shows its full result.
     pub fn toggle_all_tool_output(&mut self) {
         self.config.tool_output_expanded = !self.config.tool_output_expanded;
         let expanded = self.config.tool_output_expanded;
+        // Toggling changes the rendered height of every affected tool call — drop all cached heights.
+        self.chat.heights.invalidate_all();
 
         use super::messages::tool_call::ToolCallRender;
         for msg in &mut self.chat.chat_messages {
             if let ChatMessage::ToolCall(tool_msg) = msg {
                 match &mut tool_msg.variant {
+                    ToolCallVariant::Subagent(_card) => {}
                     ToolCallVariant::Bash(m) => {
                         if m.content_lines().len() > MAX_CONTENT_LINES {
                             m.expanded = expanded;
@@ -654,6 +818,7 @@ impl App {
             // aborts the task and rolls back any pending turn.
             super::mode::AppState::Streaming
             | super::mode::AppState::ToolExec
+            | super::mode::AppState::Subagent
             | super::mode::AppState::Compacting => StateHandler::Idle,
             super::mode::AppState::SessionSelect => StateHandler::SessionSelect,
             super::mode::AppState::InitPopup => StateHandler::InitPopup,
@@ -702,6 +867,11 @@ impl App {
                 self.config.context_window = model.context_window;
                 self.config.vision = model.vision;
             }
+            // Review M-22: persist the selection so it survives restarts
+            // (warn-on-failure, matching toggle_mode).
+            if let Err(e) = self.save_config() {
+                tracing::warn!("Failed to persist model switch: {e}");
+            }
         }
         self.modal.state = super::mode::AppState::Idle;
         self.add_system_message(&format!("Model switched to: {model_name}"));
@@ -728,15 +898,14 @@ impl App {
         ) {
             return;
         }
-        let provider = match crate::provider::Provider::from_settings(
-            &self.config.config.provider.settings,
-        ) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!("model fetch: provider not configured: {e}");
-                return;
-            }
-        };
+        let provider =
+            match crate::provider::Provider::from_settings(&self.config.config.provider.settings) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!("model fetch: provider not configured: {e}");
+                    return;
+                }
+            };
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.model_fetch = Some((rx, keep_current));
         tokio::spawn(async move {
@@ -765,7 +934,10 @@ impl App {
     /// as active. `keep_current` = `true` (refresh): keep the current
     /// `model_name` and re-resolve its attributes. An empty list keeps the
     /// last known state (graceful degradation).
-    #[allow(clippy::too_many_lines, reason = "two distinct branches (startup vs refresh) each set four fields; splitting would obscure the symmetry")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "two distinct branches (startup vs refresh) each set four fields; splitting would obscure the symmetry"
+    )]
     pub fn apply_fetched_models(
         &mut self,
         models: Vec<crate::provider::DiscoveredModel>,
@@ -795,6 +967,32 @@ impl App {
                 self.config.vision = vision;
                 self.config.loaded = loaded;
             }
+        }
+    }
+
+    /// Mark the active model as loaded on the server.
+    ///
+    /// Called at turn start: the model is about to process a request, so the
+    /// server has loaded it. One-way (stays loaded until a switch or re-fetch
+    /// reports otherwise). Updates both `config.loaded` (status bar) and the
+    /// matching `discovered_models` entry (picker) so the two stay consistent.
+    /// No-op for the `openai` provider, where the concept doesn't apply.
+    pub fn mark_model_loaded(&mut self) {
+        let is_llamacpp = matches!(
+            self.config.config.provider.settings,
+            crate::provider::ProviderSettings::LlamaCpp(_)
+        );
+        if !is_llamacpp {
+            return;
+        }
+        self.config.loaded = Some(true);
+        if let Some(dm) = self
+            .config
+            .discovered_models
+            .iter_mut()
+            .find(|m| m.name == self.config.model_name)
+        {
+            dm.loaded = Some(true);
         }
     }
 

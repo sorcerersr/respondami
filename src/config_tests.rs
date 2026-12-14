@@ -1,5 +1,6 @@
 use crate::config::{
-    CompactionConfig, CompactionMode, Config, ProviderConfig, RtkConfig, UiConfig, VccConfig,
+    CompactionConfig, CompactionMode, Config, LoopDetectionConfig, ProviderConfig, RtkConfig,
+    UiConfig, VccConfig,
 };
 use crate::provider::{OpenAISettings, ProviderSettings};
 use crate::tui::ThinkingDisplay;
@@ -48,8 +49,14 @@ fn provider_config_llamacpp_autodetect() {
 }"#;
     let config: ProviderConfig = serde_json::from_str(json).unwrap();
     assert_eq!(config.provider_type(), "llamacpp");
-    assert!(config.models.is_empty(), "llamacpp has no configured models");
-    assert_eq!(config.active_model, "", "llamacpp active model resolved at startup");
+    assert!(
+        config.models.is_empty(),
+        "llamacpp has no configured models"
+    );
+    assert_eq!(
+        config.active_model, "",
+        "llamacpp active model resolved at startup"
+    );
     let ProviderSettings::LlamaCpp(s) = &config.settings else {
         panic!("expected LlamaCpp settings");
     };
@@ -71,8 +78,14 @@ fn provider_config_llamacpp_roundtrip_skips_models() {
     };
     let json = serde_json::to_string(&config).unwrap();
     assert!(json.contains("\"type\":\"llamacpp\""), "{json}");
-    assert!(!json.contains("\"models\""), "llamacpp must not serialize models: {json}");
-    assert!(!json.contains("\"active_model\""), "llamacpp must not serialize active_model: {json}");
+    assert!(
+        !json.contains("\"models\""),
+        "llamacpp must not serialize models: {json}"
+    );
+    assert!(
+        !json.contains("\"active_model\""),
+        "llamacpp must not serialize active_model: {json}"
+    );
     let decoded: ProviderConfig = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded.provider_type(), "llamacpp");
     assert_eq!(decoded.models.len(), 0);
@@ -271,11 +284,10 @@ fn config_validate_https_url_ok() {
 fn config_validate_llamacpp_no_models_ok() {
     // `llamacpp` requires only a valid URL; no models needed.
     let mut config = Config::default();
-    config.provider.settings =
-        ProviderSettings::LlamaCpp(crate::provider::LlamaCppSettings {
-            url: "http://192.168.178.68:8080".to_string(),
-            api_key: "1234".to_string(),
-        });
+    config.provider.settings = ProviderSettings::LlamaCpp(crate::provider::LlamaCppSettings {
+        url: "http://192.168.178.68:8080".to_string(),
+        api_key: "1234".to_string(),
+    });
     config.provider.models.clear();
     config.provider.active_model.clear();
     config.validate().unwrap();
@@ -284,11 +296,10 @@ fn config_validate_llamacpp_no_models_ok() {
 #[test]
 fn config_validate_llamacpp_bad_url_rejects() {
     let mut config = Config::default();
-    config.provider.settings =
-        ProviderSettings::LlamaCpp(crate::provider::LlamaCppSettings {
-            url: "not-a-url".to_string(),
-            api_key: String::new(),
-        });
+    config.provider.settings = ProviderSettings::LlamaCpp(crate::provider::LlamaCppSettings {
+        url: "not-a-url".to_string(),
+        api_key: String::new(),
+    });
     assert!(config.validate().is_err());
 }
 
@@ -420,7 +431,16 @@ fn config_default_ui() {
     assert!(config.ui.file_show_hidden);
     assert_eq!(
         config.ui.file_always_visible,
-        vec!["docs/plans/", "docs/reviews/"]
+        vec![
+            "docs/plans/",
+            "docs/reviews/",
+            "*.png",
+            "*.jpg",
+            "*.jpeg",
+            "*.gif",
+            "*.webp",
+            "*.jsonl"
+        ]
     );
 }
 
@@ -459,7 +479,19 @@ fn config_full_roundtrip_with_ui() {
 fn ui_config_file_always_visible_serde_default() {
     let json = r"{}";
     let ui: UiConfig = serde_json::from_str(json).unwrap();
-    assert_eq!(ui.file_always_visible, vec!["docs/plans/", "docs/reviews/"]);
+    assert_eq!(
+        ui.file_always_visible,
+        vec![
+            "docs/plans/",
+            "docs/reviews/",
+            "*.png",
+            "*.jpg",
+            "*.jpeg",
+            "*.gif",
+            "*.webp",
+            "*.jsonl"
+        ]
+    );
 }
 
 #[test]
@@ -535,4 +567,192 @@ fn config_without_rtk_section_loads_defaults() {
 }"#;
     let config: Config = serde_json::from_str(json).unwrap();
     assert!(config.rtk.enabled);
+}
+
+// ---------------------------------------------------------------------------
+// LoopDetectionConfig
+// ---------------------------------------------------------------------------
+
+#[test]
+fn loop_detection_config_default_values() {
+    let config = LoopDetectionConfig::default();
+    assert!(config.enabled);
+    assert_eq!(config.window, 20);
+    assert_eq!(config.threshold, 8);
+    assert_eq!(config.max_recoveries, 3);
+    assert_eq!(config.reset_after_calls, 50);
+    assert_eq!(config.text_window, 10);
+    assert_eq!(config.text_threshold, 3);
+    assert_eq!(config.thinking_window, 10);
+    assert_eq!(config.thinking_threshold, 3);
+}
+
+#[test]
+fn loop_detection_config_custom_values() {
+    let json = r#"{
+    "enabled": false,
+    "window": 30,
+    "threshold": 5,
+    "max_recoveries": 1,
+    "reset_after_calls": 100,
+    "text_window": 20,
+    "text_threshold": 5,
+    "thinking_window": 15,
+    "thinking_threshold": 4
+}"#;
+    let config: LoopDetectionConfig = serde_json::from_str(json).unwrap();
+    assert!(!config.enabled);
+    assert_eq!(config.window, 30);
+    assert_eq!(config.threshold, 5);
+    assert_eq!(config.max_recoveries, 1);
+    assert_eq!(config.reset_after_calls, 100);
+    assert_eq!(config.text_window, 20);
+    assert_eq!(config.text_threshold, 5);
+    assert_eq!(config.thinking_window, 15);
+    assert_eq!(config.thinking_threshold, 4);
+}
+
+#[test]
+fn loop_detection_config_missing_uses_defaults() {
+    let config: LoopDetectionConfig = serde_json::from_str(r"{}").unwrap();
+    assert!(config.enabled);
+    assert_eq!(config.window, 20);
+    assert_eq!(config.threshold, 8);
+    assert_eq!(config.max_recoveries, 3);
+    assert_eq!(config.reset_after_calls, 50);
+    assert_eq!(config.text_window, 10);
+    assert_eq!(config.text_threshold, 3);
+    assert_eq!(config.thinking_window, 10);
+    assert_eq!(config.thinking_threshold, 3);
+}
+
+#[test]
+fn loop_detection_config_legacy_block_without_thinking_keys_loads() {
+    // Backward compat (R-5): a `loop_detection` block written before the
+    // thinking keys existed must load with defaults.
+    let json = r#"{
+    "enabled": true,
+    "window": 20,
+    "threshold": 8,
+    "max_recoveries": 3,
+    "reset_after_calls": 50,
+    "text_window": 10,
+    "text_threshold": 3
+}"#;
+    let config: LoopDetectionConfig = serde_json::from_str(json).unwrap();
+    assert_eq!(config.thinking_window, 10);
+    assert_eq!(config.thinking_threshold, 3);
+}
+
+#[test]
+fn config_default_includes_loop_detection() {
+    let config = Config::default();
+    assert!(config.loop_detection.enabled);
+}
+
+#[test]
+fn config_full_roundtrip_with_loop_detection() {
+    let config = Config::default();
+    let json = serde_json::to_string(&config).unwrap();
+    let decoded: Config = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded.loop_detection.window, config.loop_detection.window);
+    assert_eq!(
+        decoded.loop_detection.threshold,
+        config.loop_detection.threshold
+    );
+    assert_eq!(
+        decoded.loop_detection.max_recoveries,
+        config.loop_detection.max_recoveries
+    );
+    assert_eq!(
+        decoded.loop_detection.reset_after_calls,
+        config.loop_detection.reset_after_calls
+    );
+    assert_eq!(
+        decoded.loop_detection.text_window,
+        config.loop_detection.text_window
+    );
+    assert_eq!(
+        decoded.loop_detection.text_threshold,
+        config.loop_detection.text_threshold
+    );
+    assert_eq!(
+        decoded.loop_detection.thinking_window,
+        config.loop_detection.thinking_window
+    );
+    assert_eq!(
+        decoded.loop_detection.thinking_threshold,
+        config.loop_detection.thinking_threshold
+    );
+}
+
+#[test]
+fn config_without_loop_detection_section_loads_defaults() {
+    // Simulates a legacy config without the loop_detection section: the
+    // `#[serde(default)]` on the field must fill it in on upgrade-in-place.
+    let json = r#"{
+    "provider": {
+        "type": "llamacpp",
+        "url": "http://localhost:8080",
+        "model": "llama3.2",
+        "context_window": 32768
+    },
+    "compaction": {
+        "enabled": true,
+        "reserve_tokens": 8192,
+        "keep_recent_tokens": 16384
+    },
+    "ui": {
+        "thinking_display": "collapsed",
+        "thinking_max_lines": 5
+    }
+}"#;
+    let config: Config = serde_json::from_str(json).unwrap();
+    assert!(config.loop_detection.enabled);
+    assert_eq!(config.loop_detection.window, 20);
+}
+
+// AC-1: WorkMode deserialization (sdd, normal, invalid → sdd, absent → sdd)
+#[test]
+fn mode_deserialization() {
+    // "sdd" → Sdd
+    let mode: crate::tui::WorkMode = serde_json::from_str(r#""sdd""#).unwrap();
+    assert_eq!(mode, crate::tui::WorkMode::Sdd);
+    // "normal" → Normal
+    let mode: crate::tui::WorkMode = serde_json::from_str(r#""normal""#).unwrap();
+    assert_eq!(mode, crate::tui::WorkMode::Normal);
+    // invalid → Sdd (default via unwrap_or_default)
+    let mode: crate::tui::WorkMode = serde_json::from_str(r#""bogus""#).unwrap_or_default();
+    assert_eq!(mode, crate::tui::WorkMode::Sdd);
+}
+
+#[test]
+fn invalid_mode_rejects_config() {
+    let json = r#"{"mode": "bogus", "provider": {"type": "openai", "url": "http://x", "api_key": "k", "models": [{"name": "m", "context_window": 100, "vision": true}]}, "compaction": {"enabled": true, "mode": "vcc"}}"#;
+    let result: Result<crate::config::Config, _> = serde_json::from_str(json);
+    assert!(result.is_err(), "invalid mode should reject the config");
+}
+
+#[test]
+fn config_default_max_thinking_tokens_is_30000() {
+    assert_eq!(
+        crate::config::RetryConfig::default().max_thinking_tokens,
+        30_000
+    );
+}
+
+#[test]
+fn retry_config_deserializes_without_max_thinking_tokens() {
+    // Existing config files lack the field — serde default must keep 30_000.
+    let json = r#"{"enabled": true, "max_retries": 5, "base_delay_ms": 1000}"#;
+    let config: crate::config::RetryConfig = serde_json::from_str(json).unwrap();
+    assert_eq!(config.max_thinking_tokens, 30_000);
+    assert_eq!(config.max_retries, 5);
+}
+
+#[test]
+fn retry_config_deserializes_max_thinking_tokens_zero() {
+    let json = r#"{"max_thinking_tokens": 0}"#;
+    let config: crate::config::RetryConfig = serde_json::from_str(json).unwrap();
+    assert_eq!(config.max_thinking_tokens, 0);
 }

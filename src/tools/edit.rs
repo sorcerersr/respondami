@@ -104,8 +104,9 @@ fn prepare_args(args: &serde_json::Value) -> Result<PreparedArgs, String> {
     }
 
     if edits.is_empty() {
-        return Err("Edit tool input is invalid. edits must contain at least one replacement."
-            .to_string());
+        return Err(
+            "Edit tool input is invalid. edits must contain at least one replacement.".to_string(),
+        );
     }
 
     Ok(PreparedArgs { path, edits })
@@ -121,8 +122,7 @@ impl ToolHandler for EditTool {
         cancel: &CancelGuard,
     ) -> anyhow::Result<ToolOutput> {
         // Prepare and validate arguments
-        let prepared = prepare_args(&args)
-            .map_err(|e| anyhow::anyhow!(e))?;
+        let prepared = prepare_args(&args).map_err(|e| anyhow::anyhow!(e))?;
 
         let path = if Path::new(&prepared.path).is_absolute() {
             PathBuf::from(&prepared.path)
@@ -170,9 +170,9 @@ impl ToolHandler for EditTool {
             restored
         };
 
-        // Write the file (with per-file serialization, async)
+        // Write the file atomically with per-file serialization (review L-12)
         super::file_queue::with_file_queue(&path, async {
-            tokio::fs::write(&path, &final_content).await
+            super::atomic_write(&path, final_content.as_bytes()).await
         })
         .await??;
 

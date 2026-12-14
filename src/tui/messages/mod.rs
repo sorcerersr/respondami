@@ -6,21 +6,22 @@
 //! Rust guideline compliant 2026-02-21
 
 use super::app::App;
-use crate::agent::token_estimation::TokenEstimator;
-use ratatui_md::HeightAware;
+use super::height_cache::CacheKey;
 use super::hook_display::HookDisplay;
-use super::thinking_display::ThinkingDisplay;
 use super::theme::Theme;
-use welcome_screen::WelcomeScreen;
-use tool_call::ANIMATION_DURATION;
-use std::time::Instant;
+use super::thinking_display::ThinkingDisplay;
+use crate::agent::token_estimation::TokenEstimator;
+use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Text;
-use ratatui::widgets::Paragraph;
-use ratatui::Frame;
-use tachyonfx::{EffectTimer, fx, Interpolation};
+use ratatui::widgets::{Block, Paragraph, Widget};
+use ratatui_md::HeightAware;
+use std::time::Instant;
+use tachyonfx::{EffectTimer, Interpolation, fx};
+use tool_call::ANIMATION_DURATION;
+use welcome_screen::WelcomeScreen;
 
 // Submodules
 mod assistant_message;
@@ -81,13 +82,22 @@ pub enum ChatMessage {
 
 impl ChatMessage {
     /// Compute height. `display` controls `ThinkingMessage` height, `hook_display` controls `HookMessage` height.
+    /// `est` is the calibrated estimator the render path uses (`ThinkingMessage` header parity).
     #[must_use]
-    pub fn height(&self, width: usize, display: ThinkingDisplay, max_lines: usize, hook_display: HookDisplay, theme: &Theme) -> usize {
+    pub fn height(
+        &self,
+        width: usize,
+        display: ThinkingDisplay,
+        max_lines: usize,
+        hook_display: HookDisplay,
+        theme: &Theme,
+        est: &TokenEstimator,
+    ) -> usize {
         match self {
             ChatMessage::User(msg) => msg.height(width, theme),
             ChatMessage::Assistant(msg) => msg.height(width, theme),
             ChatMessage::ToolCall(msg) => msg.height(width, theme),
-            ChatMessage::Thinking(msg) => msg.height_with(width, display, max_lines, theme),
+            ChatMessage::Thinking(msg) => msg.height_with(width, display, max_lines, theme, est),
             ChatMessage::Compaction(msg) => msg.height(width, theme),
             ChatMessage::System(msg) => msg.height(width, theme),
             ChatMessage::Hook(msg) => msg.height(width, hook_display, theme),
@@ -96,14 +106,29 @@ impl ChatMessage {
     }
 
     /// Render this message into the given area using the buffer.
-    /// Messages render in full (no clipping — `ScrollView` handles viewport).
-    #[expect(clippy::too_many_arguments, reason = "render signature unified across all message types")]
-    pub fn render_into(&self, area: Rect, display: ThinkingDisplay, max_lines: usize, hook_display: HookDisplay, buf: &mut ratatui::buffer::Buffer, theme: &Theme, rtk_active: bool, est: &TokenEstimator) {
+    /// Renders into `area`, which the caller sizes to `height()`; rows beyond `area.height` are clipped — `height()` must never under-count.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "render signature unified across all message types"
+    )]
+    pub fn render_into(
+        &self,
+        area: Rect,
+        display: ThinkingDisplay,
+        max_lines: usize,
+        hook_display: HookDisplay,
+        buf: &mut ratatui::buffer::Buffer,
+        theme: &Theme,
+        rtk_active: bool,
+        est: &TokenEstimator,
+    ) {
         match self {
             ChatMessage::User(msg) => msg.render_into(area, buf, theme),
             ChatMessage::Assistant(msg) => msg.render_into(area, buf, theme),
-            ChatMessage::ToolCall(msg) => msg.render_into(area, buf, theme, rtk_active),
-            ChatMessage::Thinking(msg) => msg.render_into(area, display, max_lines, buf, theme, est),
+            ChatMessage::ToolCall(msg) => msg.render_into(area, buf, theme, rtk_active, est),
+            ChatMessage::Thinking(msg) => {
+                msg.render_into(area, display, max_lines, buf, theme, est);
+            }
             ChatMessage::Compaction(msg) => msg.render_into(area, buf, theme),
             ChatMessage::System(msg) => msg.render_into(area, buf, theme),
             ChatMessage::Hook(msg) => msg.render_into(area, hook_display, buf, theme),
@@ -139,12 +164,17 @@ impl ChatRenderer {
         let rtk_active = app.config.config.rtk.enabled && app.config.rtk_state.is_available();
         let est = app.session.session_store.cached_estimator();
         let width = area.width as usize;
+        let key = CacheKey::new(width, display, max_lines, hook_display);
 
-        // Compute heights for all messages
-        let msg_heights: usize = messages
-            .iter()
-            .map(|m| m.height(width, display, max_lines, hook_display, theme))
-            .sum();
+        // Compute heights for all messages (cached — steady-state cost is one
+        // cheap walk; `height()` is only called for stale entries such as the
+        // streaming tail).
+        let msg_heights = {
+            let heights = &mut app.chat.heights;
+            heights.total(messages.len(), key, |i| {
+                messages[i].height(width, display, max_lines, hook_display, theme, &est)
+            })
+        };
         // Separators between messages (N messages → N-1 separators)
         let separator_height: usize = messages.len().saturating_sub(1) * SEPARATOR_HEIGHT;
         let total_height = msg_heights + separator_height;
@@ -174,20 +204,21 @@ impl ChatRenderer {
 
         // Walk messages, track cumulative Y, render visible ones
         let mut row: usize = 0;
+        let heights = &mut app.chat.heights;
         for (i, message) in messages.iter().enumerate() {
             // Render separator before every message except the first
-            let sep_row = (i > 0).then(|| {
+            let sep_row = (i > 0).then_some(row);
+            if i > 0 {
                 row += SEPARATOR_HEIGHT;
-                row - SEPARATOR_HEIGHT
-            });
+            }
 
-            let msg_h = message.height(width, display, max_lines, hook_display, theme);
+            let msg_h = heights.get_or_compute(i, key, || {
+                message.height(width, display, max_lines, hook_display, theme, &est)
+            });
             let msg_end = row + msg_h;
 
             // Skip if entirely outside viewport
-            if msg_end <= visible_start
-                && sep_row.map_or(0, |sr| sr + SEPARATOR_HEIGHT) <= visible_start
-            {
+            if msg_end <= visible_start {
                 row = msg_end;
                 continue;
             }
@@ -226,7 +257,21 @@ impl ChatRenderer {
                     height: msg_h as u16,
                 };
                 let mut buf = Buffer::empty(temp_area);
-                message.render_into(temp_area, display, max_lines, hook_display, &mut buf, theme, rtk_active, &est);
+                // Pre-fill with theme.bg so any row a message fails to paint
+                // carries the theme background, never the terminal default.
+                Block::new()
+                    .style(Style::default().bg(theme.bg))
+                    .render(temp_area, &mut buf);
+                message.render_into(
+                    temp_area,
+                    display,
+                    max_lines,
+                    hook_display,
+                    &mut buf,
+                    theme,
+                    rtk_active,
+                    &est,
+                );
 
                 // Copy visible rows to frame
                 let target_y = (msg_visible_start - scroll_offset) as u16;
@@ -251,24 +296,41 @@ impl ChatRenderer {
 
     /// Build total height for scroll calculations.
     #[must_use]
-    pub fn total_height(messages: &[ChatMessage], width: usize, display: ThinkingDisplay, max_lines: usize, hook_display: HookDisplay, theme: &Theme) -> usize {
-        let msg_heights: usize = messages.iter().map(|m| m.height(width, display, max_lines, hook_display, theme)).sum();
+    pub fn total_height(
+        messages: &[ChatMessage],
+        width: usize,
+        display: ThinkingDisplay,
+        max_lines: usize,
+        hook_display: HookDisplay,
+        theme: &Theme,
+        est: &TokenEstimator,
+    ) -> usize {
+        let msg_heights: usize = messages
+            .iter()
+            .map(|m| m.height(width, display, max_lines, hook_display, theme, est))
+            .sum();
         let separator_height = messages.len().saturating_sub(1) * SEPARATOR_HEIGHT;
         msg_heights + separator_height
     }
 
     /// Add stretch effects for Pending tool calls within their animation window.
     fn process_effects(_frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
-        let messages = &mut app.chat.chat_messages;
+        let (messages, heights) = (&mut app.chat.chat_messages, &mut app.chat.heights);
         let display = app.config.thinking_display;
         let max_lines = app.config.config.ui.thinking_max_lines;
         let hook_display = app.config.hook_display;
         let width = area.width as usize;
+        let key = CacheKey::new(width, display, max_lines, hook_display);
         let scroll_offset = app.chat.scroll_offset;
+        let est = app.session.session_store.cached_estimator();
 
-        // Compute max offset for clamping
+        // Compute max offset for clamping (cached walk). Must match `render`'s
+        // total, which includes the N-1 separator rows, so the clamp agrees with
+        // the auto-scroll write-back of `scroll_offset`.
         let viewport_height = area.height as usize;
-        let total_height = Self::total_height(messages, width, display, max_lines, hook_display, theme);
+        let total_height = heights.total(messages.len(), key, |i| {
+            messages[i].height(width, display, max_lines, hook_display, theme, &est)
+        }) + messages.len().saturating_sub(1) * SEPARATOR_HEIGHT;
         let max_offset = total_height.saturating_sub(viewport_height);
         let clamped_offset = scroll_offset.min(max_offset);
         let visible_start = clamped_offset;
@@ -281,12 +343,19 @@ impl ChatRenderer {
             if i > 0 {
                 row += SEPARATOR_HEIGHT;
             }
-            let msg_h = message.height(width, display, max_lines, hook_display, theme);
+            let msg_h = heights.get_or_compute(i, key, || {
+                message.height(width, display, max_lines, hook_display, theme, &est)
+            });
             let msg_end = row + msg_h;
 
             // Add stretch effect once for Pending tool calls entering animation window
             if let ChatMessage::ToolCall(ToolCallMessage {
-                variant: ToolCallVariant::Pending { animation_start, effect_added, .. },
+                variant:
+                    ToolCallVariant::Pending {
+                        animation_start,
+                        effect_added,
+                        ..
+                    },
             }) = message
                 && !*effect_added
                 && animation_start

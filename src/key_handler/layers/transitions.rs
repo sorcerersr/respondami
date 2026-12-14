@@ -8,8 +8,8 @@
 //! outer handler should take. This avoids needing access to `terminal`
 //! inside callbacks (e.g., `start_turn` requires `terminal`).
 
-use crossterm::event::KeyEvent;
 use crate::tui::App;
+use crossterm::event::KeyEvent;
 
 #[derive(Debug, PartialEq)]
 /// Actions that the outer handler should execute after a transition.
@@ -63,8 +63,14 @@ impl std::fmt::Debug for StateTransitionLayer {
             .field("esc", &self.esc.as_ref().map(|_| "Some(callback)"))
             .field("ctrl_c", &self.ctrl_c.as_ref().map(|_| "Some(callback)"))
             .field("ctrl_k", &self.ctrl_k.as_ref().map(|_| "Some(callback)"))
-            .field("alt_enter", &self.alt_enter.as_ref().map(|_| "Some(callback)"))
-            .field("shift_enter", &self.shift_enter.as_ref().map(|_| "Some(callback)"))
+            .field(
+                "alt_enter",
+                &self.alt_enter.as_ref().map(|_| "Some(callback)"),
+            )
+            .field(
+                "shift_enter",
+                &self.shift_enter.as_ref().map(|_| "Some(callback)"),
+            )
             .field("ctrl_g", &self.ctrl_g.as_ref().map(|_| "Some(callback)"))
             .finish()
     }
@@ -139,7 +145,9 @@ impl StateTransitionLayer {
     pub fn handle(&mut self, app: &mut App, key: &KeyEvent) -> Option<TransitionAction> {
         // Ctrl+G
         if key.code == crossterm::event::KeyCode::Char('g')
-            && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
+            && key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL)
             && let Some(cb) = self.ctrl_g.take()
         {
             cb(app);
@@ -148,7 +156,9 @@ impl StateTransitionLayer {
 
         // Ctrl+C
         if key.code == crossterm::event::KeyCode::Char('c')
-            && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
+            && key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL)
             && let Some(cb) = self.ctrl_c.take()
         {
             cb(app);
@@ -157,7 +167,9 @@ impl StateTransitionLayer {
 
         // Ctrl+K
         if key.code == crossterm::event::KeyCode::Char('k')
-            && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
+            && key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL)
             && let Some(cb) = self.ctrl_k.take()
         {
             cb(app);
@@ -175,7 +187,9 @@ impl StateTransitionLayer {
 
         // Shift+Enter
         if key.code == crossterm::event::KeyCode::Enter
-            && key.modifiers.contains(crossterm::event::KeyModifiers::SHIFT)
+            && key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::SHIFT)
             && let Some(cb) = self.shift_enter.take()
         {
             cb(app);
@@ -192,7 +206,9 @@ impl StateTransitionLayer {
 
         // Enter (without Shift/Alt)
         if key.code == crossterm::event::KeyCode::Enter
-            && !key.modifiers.contains(crossterm::event::KeyModifiers::SHIFT)
+            && !key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::SHIFT)
             && !key.modifiers.contains(crossterm::event::KeyModifiers::ALT)
             && let Some(cb) = self.enter.take()
         {

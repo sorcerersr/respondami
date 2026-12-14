@@ -4,7 +4,7 @@ use std::fs;
 
 use tempfile::TempDir;
 
-use super::project_dir::{ensure_respondami_dir, GITIGNORE_CONTENT};
+use super::project_dir::{GITIGNORE_CONTENT, ensure_respondami_dir};
 
 #[test]
 fn creates_dir_and_gitignore() {

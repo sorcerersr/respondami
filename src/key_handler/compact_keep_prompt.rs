@@ -7,13 +7,14 @@
 
 use async_trait::async_trait;
 use crossterm::event::{KeyCode, KeyEvent};
-use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 
 use crate::commands::execute_compact;
 use crate::tui::{App, AppState};
 
 use super::KeyHandler;
+use super::plain_char;
 
 /// Handler for the keep-N compaction prompt state.
 #[derive(Debug)]
@@ -35,9 +36,14 @@ impl KeyHandler for CompactKeepPromptHandler {
             KeyCode::Enter => {
                 let keep: Option<usize> = app.modal.compact_keep_input.trim().parse().ok();
                 app.modal.compact_keep_input.clear();
-                execute_compact(app, keep).await?;
+                // A launch failure (e.g. provider config error) must not kill
+                // the app (review finding M-20): surface it and stay in place.
+                if let Err(e) = execute_compact(app, keep).await {
+                    app.add_system_message(&format!("⚠ Compaction failed: {e}"));
+                    app.chat.auto_scroll = true;
+                }
             }
-            KeyCode::Char(c) if c.is_ascii_digit() => {
+            KeyCode::Char(c) if c.is_ascii_digit() && plain_char(key) == Some(c) => {
                 app.modal.compact_keep_input.push(c);
             }
             _ => {}

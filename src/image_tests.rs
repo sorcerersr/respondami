@@ -1,5 +1,6 @@
 use super::image::{
-    ImageError, estimate_image_tokens, is_animated_gif, process_image, sniff_mime,
+    ImageError, estimate_image_tokens, is_animated_gif, process_image, process_image_bytes,
+    sniff_mime,
 };
 use base64::Engine;
 use image::RgbaImage;
@@ -70,7 +71,8 @@ fn encoded_static_gif_with_0x2c_lzw() -> Vec<u8> {
         ])
     });
     let mut buf = Cursor::new(Vec::new());
-    img.write_to(&mut buf, image::ImageFormat::Gif).expect("encode gif");
+    img.write_to(&mut buf, image::ImageFormat::Gif)
+        .expect("encode gif");
     buf.into_inner()
 }
 
@@ -106,6 +108,46 @@ fn sniff_riff_not_webp() {
     let mut b = b"RIFF".to_vec();
     b.extend_from_slice(&[0, 0, 0, 0]);
     b.extend_from_slice(b"AVI ");
+    assert_eq!(sniff_mime(&b), Err(ImageError::Unsupported));
+}
+
+#[test]
+fn sniff_bmp() {
+    // Valid BMP header: "BM" + LE file size (>= 18) + zeroed reserved fields
+    // + DIB header size 40 (review M-2/pass-19).
+    let mut b = b"BM".to_vec();
+    b.extend_from_slice(&18u32.to_le_bytes());
+    b.extend_from_slice(&[0; 4]); // reserved
+    b.extend_from_slice(&[0; 4]); // pixel-data offset
+    b.extend_from_slice(&40u32.to_le_bytes()); // DIB header size at 14..18
+    assert_eq!(sniff_mime(&b), Ok("image/bmp"));
+}
+
+#[test]
+fn sniff_bm_text_file_rejected() {
+    // Review M-7 regression: a text file starting with "BM" must NOT sniff as
+    // BMP — the 2-byte tag alone is too weak.
+    assert_eq!(sniff_mime(b"BM test file, not a bitmap"), Err(ImageError::Unsupported));
+    // "BM" + non-zero reserved fields → rejected.
+    let mut b = b"BM".to_vec();
+    b.extend_from_slice(&18u32.to_le_bytes());
+    b.extend_from_slice(&[1, 2, 3, 4]);
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&40u32.to_le_bytes());
+    assert_eq!(sniff_mime(&b), Err(ImageError::Unsupported));
+    // "BM" + implausible size → rejected.
+    let mut b = b"BM".to_vec();
+    b.extend_from_slice(&3u32.to_le_bytes());
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&40u32.to_le_bytes());
+    assert_eq!(sniff_mime(&b), Err(ImageError::Unsupported));
+    // "BM" + invalid DIB header size → rejected (review M-2/pass-19).
+    let mut b = b"BM".to_vec();
+    b.extend_from_slice(&18u32.to_le_bytes());
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&37u32.to_le_bytes());
     assert_eq!(sniff_mime(&b), Err(ImageError::Unsupported));
 }
 
@@ -161,7 +203,8 @@ fn process_static_gif() {
     write_image(&path, 100, 50, [10, 20, 30]);
 
     let img = process_image(&path).unwrap();
-    assert_eq!(img.mime_type, "image/gif");
+    // Review L-9: re-encoded to PNG, so the label is PNG.
+    assert_eq!(img.mime_type, "image/png");
     // re-encoded to PNG
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(&img.data)
@@ -189,7 +232,10 @@ fn process_static_gif_with_0x2c_lzw_accepted() {
     let bytes = encoded_static_gif_with_0x2c_lzw();
     // Sanity: the LZW data really does contain a 0x2C byte beyond the single
     // image-descriptor marker (the first 0x2C is the descriptor).
-    let first = bytes.iter().position(|&x| x == 0x2C).expect("image descriptor");
+    let first = bytes
+        .iter()
+        .position(|&x| x == 0x2C)
+        .expect("image descriptor");
     assert!(
         bytes[first + 1..].contains(&0x2C),
         "expected a 0x2C byte in the LZW data"
@@ -197,7 +243,8 @@ fn process_static_gif_with_0x2c_lzw_accepted() {
     std::fs::write(&path, &bytes).unwrap();
 
     let img = process_image(&path).unwrap();
-    assert_eq!(img.mime_type, "image/gif");
+    // Review L-9: re-encoded to PNG, so the label is PNG.
+    assert_eq!(img.mime_type, "image/png");
     assert_eq!(img.width, 32);
     assert_eq!(img.height, 32);
 }
@@ -227,12 +274,72 @@ fn is_animated_gif_malformed_is_false() {
 }
 
 #[test]
-fn process_bmp_rejected() {
+fn process_bmp_converted_to_png() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("test.bmp");
-    // BMP magic: "BM" + size
+    write_image(&path, 64, 32, [10, 20, 30]);
+
+    let img = process_image(&path).unwrap();
+    // Review L-9: `mime_type` reports the format actually written — BMP is
+    // re-encoded to PNG bytes, so the label is PNG.
+    assert_eq!(img.mime_type, "image/png");
+    assert_eq!((img.width, img.height), (64, 32));
+    // The re-encoded bytes are a valid PNG.
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(&img.data)
+        .unwrap();
+    assert!(decoded.starts_with(&[0x89, 0x50, 0x4E, 0x47]));
+}
+
+#[test]
+fn process_bytes_parity_with_file() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("parity.png");
+    write_image(&path, 120, 80, [1, 2, 3]);
+
+    let via_file = process_image(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let via_bytes = process_image_bytes(&bytes).unwrap();
+
+    // Same input bytes → identical normalized output (frozen base64).
+    assert_eq!(via_file, via_bytes);
+}
+
+#[test]
+fn process_bytes_unsupported() {
+    assert_eq!(
+        process_image_bytes(b"not an image"),
+        Err(ImageError::Unsupported)
+    );
+}
+
+#[test]
+fn process_truncated_bmp_is_unsupported() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("trunc.bmp");
+    // Review M-7 regression: "BM" + garbage no longer passes the sniff — the
+    // file falls through to the text path instead of a hard decode error.
     std::fs::write(&path, b"BM\x00\x00\x00\x00").unwrap();
     assert_eq!(process_image(&path), Err(ImageError::Unsupported));
+}
+
+#[test]
+fn process_corrupt_bmp_is_decode_failed() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("corrupt.bmp");
+    // Valid header shape (passes the sniff) but undecodable pixel data —
+    // review L-8: codec failure routes to DecodeFailed, not Io.
+    let mut b = b"BM".to_vec();
+    b.extend_from_slice(&82u32.to_le_bytes());
+    b.extend_from_slice(&[0; 4]); // reserved
+    b.extend_from_slice(&[0; 4]); // pixel-data offset
+    b.extend_from_slice(&40u32.to_le_bytes()); // DIB header size
+    b.extend_from_slice(&[0xFF; 64]);
+    std::fs::write(&path, &b).unwrap();
+    assert!(matches!(
+        process_image(&path),
+        Err(ImageError::DecodeFailed(_))
+    ));
 }
 
 #[test]

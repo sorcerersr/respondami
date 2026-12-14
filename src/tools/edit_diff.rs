@@ -14,17 +14,31 @@ pub enum EditError {
     #[error("oldText must not be empty in {path}")]
     EmptyOldText { path: String },
 
-    #[error("oldText not found in {path}. The text must match exactly including all whitespace and newlines.\n\noldText was:\n{old_text_preview}\n\nFirst 20 lines of file:\n{file_preview}")]
-    NotFound { path: String, old_text_preview: String, file_preview: String },
+    #[error(
+        "oldText not found in {path}. The text must match exactly including all whitespace and newlines.\n\noldText was:\n{old_text_preview}\n\nFirst 20 lines of file:\n{file_preview}"
+    )]
+    NotFound {
+        path: String,
+        old_text_preview: String,
+        file_preview: String,
+    },
 
-    #[error("Found {count} occurrences of the text in {path}. The text must be unique. Please provide more context (surrounding lines) to make it unique.")]
+    #[error(
+        "Found {count} occurrences of the text in {path}. The text must be unique. Please provide more context (surrounding lines) to make it unique."
+    )]
     NotUnique { path: String, count: usize },
 
     #[error("Two edits overlap in {path}. Merge them into one edit or target disjoint regions.")]
     Overlapping { path: String },
 
-    #[error("Internal line count mismatch in {path}: original has {original_lines} lines, normalized has {normalized_lines} lines. This indicates a bug in the edit tool.")]
-    InternalMismatch { path: String, original_lines: usize, normalized_lines: usize },
+    #[error(
+        "Internal line count mismatch in {path}: original has {original_lines} lines, normalized has {normalized_lines} lines. This indicates a bug in the edit tool."
+    )]
+    InternalMismatch {
+        path: String,
+        original_lines: usize,
+        normalized_lines: usize,
+    },
 
     #[error("No changes made to {path}. The replacement produced identical content.")]
     NoChange { path: String },
@@ -97,8 +111,7 @@ pub fn restore_line_endings(text: &str, ending: &str) -> String {
 /// - Special Unicode spaces → regular space
 pub fn normalize_for_fuzzy(text: &str) -> String {
     let nfkc: String = text.nfkc().collect();
-    nfkc
-        .split('\n')
+    nfkc.split('\n')
         .map(str::trim_end)
         .collect::<Vec<&str>>()
         .join("\n")
@@ -159,12 +172,14 @@ pub fn fuzzy_find_text<'a>(content: &'a str, old_text: &'a str) -> Option<FuzzyM
     let fuzzy_content = normalize_for_fuzzy(content);
     let fuzzy_old_text = normalize_for_fuzzy(old_text);
 
-    fuzzy_content.find(&fuzzy_old_text).map(|idx| FuzzyMatchResult {
-        index: idx,
-        match_length: fuzzy_old_text.len(),
-        used_fuzzy: true,
-        content_for_replacement: Cow::Owned(fuzzy_content),
-    })
+    fuzzy_content
+        .find(&fuzzy_old_text)
+        .map(|idx| FuzzyMatchResult {
+            index: idx,
+            match_length: fuzzy_old_text.len(),
+            used_fuzzy: true,
+            content_for_replacement: Cow::Owned(fuzzy_content),
+        })
 }
 
 /// Count occurrences of `old_text` in `content` using fuzzy normalization.
@@ -289,19 +304,18 @@ pub(crate) fn apply_replacements_preserving_unchanged_lines(
     let mut groups: Vec<ReplacementGroup<'_>> = Vec::new();
 
     for (match_index, match_length, new_text) in &sorted_replacements {
-        let range =
-            get_replacement_line_range(&base_line_spans, *match_index, *match_length).ok_or(
-                EditError::InternalMismatch {
-                    path: path.to_string(),
-                    original_lines: original_lines.len(),
-                    normalized_lines: base_line_spans.len(),
-                },
-            )?;
+        let range = get_replacement_line_range(&base_line_spans, *match_index, *match_length)
+            .ok_or(EditError::InternalMismatch {
+                path: path.to_string(),
+                original_lines: original_lines.len(),
+                normalized_lines: base_line_spans.len(),
+            })?;
 
         if let Some(last) = groups.last_mut().filter(|g| range.0 < g.end_line) {
             // Merge with previous group
             last.end_line = last.end_line.max(range.1);
-            last.replacements.push((*match_index, *match_length, new_text));
+            last.replacements
+                .push((*match_index, *match_length, new_text));
             continue;
         }
         groups.push(ReplacementGroup {
@@ -368,7 +382,9 @@ pub fn apply_edits(
     // Find each edit (exact → fuzzy)
     let mut matches: Vec<_> = Vec::new();
     for (i, (old_text, _)) in edits.iter().enumerate() {
-        if let Some(result) = fuzzy_find_text(content, old_text) { matches.push((i, result)) } else {
+        if let Some(result) = fuzzy_find_text(content, old_text) {
+            matches.push((i, result));
+        } else {
             // Build context: show the oldText being searched and first lines of the file
             let old_text_preview = old_text.lines().take(10).collect::<Vec<_>>().join("\n");
             let file_preview = content.lines().take(20).collect::<Vec<_>>().join("\n");
@@ -407,8 +423,7 @@ pub fn apply_edits(
             let Some(r) = fuzzy_find_text(&base_content, old_text) else {
                 // Shouldn't happen: the text was found in original space
                 // and normalization is deterministic, but guard anyway.
-                let old_text_preview =
-                    old_text.lines().take(10).collect::<Vec<_>>().join("\n");
+                let old_text_preview = old_text.lines().take(10).collect::<Vec<_>>().join("\n");
                 let file_preview = base_content.lines().take(20).collect::<Vec<_>>().join("\n");
                 return Err(EditError::NotFound {
                     path: path.to_string(),
@@ -488,5 +503,3 @@ pub fn generate_diff(old_content: &str, new_content: &str, path: &str) -> String
         output
     }
 }
-
-

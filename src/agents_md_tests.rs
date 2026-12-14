@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use tempfile::TempDir;
 
-use crate::agents_md::{load_agents_md, GENERATE_CHAT_MESSAGE, GENERATE_PROMPT};
+use crate::agents_md::{GENERATE_CHAT_MESSAGE, GENERATE_PROMPT, load_agents_md};
 
 #[test]
 fn load_agents_md_not_found() {

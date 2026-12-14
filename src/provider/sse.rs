@@ -65,7 +65,8 @@ pub(super) struct SseDelta {
     #[serde(default)]
     pub(super) reasoning_text: Option<String>,
     #[serde(default)]
-    pub(super) tool_calls: Option<Vec<async_openai::types::chat::ChatCompletionMessageToolCallChunk>>,
+    pub(super) tool_calls:
+        Option<Vec<async_openai::types::chat::ChatCompletionMessageToolCallChunk>>,
 }
 
 #[derive(serde::Deserialize, Debug)]
@@ -126,7 +127,8 @@ pub(crate) async fn process_sse_chunk(
             // duplication if the server populates multiple fields
             // (some misconfigured servers send the same content in
             // reasoning_content, reasoning, and reasoning_text).
-            let reasoning_text = delta.reasoning_content
+            let reasoning_text = delta
+                .reasoning_content
                 .as_ref()
                 .filter(|s| !s.is_empty())
                 .or(delta.reasoning.as_ref().filter(|s| !s.is_empty()))
@@ -149,8 +151,13 @@ pub(crate) async fn process_sse_chunk(
                     let _ = tx.send(ChatChunk::Thinking(false)).await;
                     state.in_thinking = false;
                 }
-                let _ = tx.send(ChatChunk::Content(text.clone())).await;
-                state.chunks_received += 1;
+                // Empty content deltas (e.g. qwen4's leading empty text block)
+                // must not create empty messages downstream — mirror the
+                // reasoning filter above.
+                if !text.is_empty() {
+                    let _ = tx.send(ChatChunk::Content(text.clone())).await;
+                    state.chunks_received += 1;
+                }
             }
 
             // Tool calls
@@ -159,14 +166,8 @@ pub(crate) async fn process_sse_chunk(
                     let tool_delta = ToolCallDelta {
                         index: tc.index,
                         id: tc.id.clone(),
-                        name: tc
-                            .function
-                            .as_ref()
-                            .and_then(|f| f.name.clone()),
-                        arguments: tc
-                            .function
-                            .as_ref()
-                            .and_then(|f| f.arguments.clone()),
+                        name: tc.function.as_ref().and_then(|f| f.name.clone()),
+                        arguments: tc.function.as_ref().and_then(|f| f.arguments.clone()),
                     };
                     let _ = tx.send(ChatChunk::ToolCall(tool_delta)).await;
                     state.chunks_received += 1;
@@ -177,11 +178,13 @@ pub(crate) async fn process_sse_chunk(
 
     // Usage
     if let Some(usage) = sse.usage {
-        let _ = tx.send(ChatChunk::Usage(Usage {
-            prompt_tokens: usage.prompt_tokens,
-            completion_tokens: usage.completion_tokens,
-            total_tokens: usage.total_tokens,
-        })).await;
+        let _ = tx
+            .send(ChatChunk::Usage(Usage {
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                total_tokens: usage.total_tokens,
+            }))
+            .await;
     }
 }
 
@@ -200,6 +203,70 @@ fn record_parse_error(state: &mut ParseState, data: &str, label: &str) {
             preview.chars().take(80).collect::<String>()
         ));
     }
+}
+
+/// Extract the payload of an SSE `data:` line, or `None` when the line is not
+/// a data line. L-14: the space after `data:` is optional per the SSE spec;
+/// a trailing `\r` (\r\n line endings) is trimmed before matching.
+#[must_use]
+pub(super) fn sse_data_line(line: &str) -> Option<&str> {
+    let line = line.trim_end_matches('\r');
+    let data = line.strip_prefix("data:")?;
+    Some(data.strip_prefix(' ').unwrap_or(data))
+}
+
+/// M-9: detect a context-overflow error carried in an SSE `data:` line.
+///
+/// Providers send error JSON instead of chat chunks in two shapes: the
+/// top-level `{"message":…}` and the OpenAI-standard nested
+/// `{"error":{"message":…}}`. Only context overflow is special-cased (it
+/// routes to compaction instead of burning the retry budget); other errors
+/// fall through to normal chunk parsing as before.
+#[must_use]
+pub(super) fn in_band_error(data: &str) -> Option<ProviderError> {
+    let error_obj = serde_json::from_str::<serde_json::Value>(data).ok()?;
+    // H-1 (review pass 5): gate on the presence of an error `message` field
+    // (top-level or nested) FIRST. Normal streaming chunks have neither, so
+    // the substring fallback in `is_context_overflow` can never misclassify a
+    // chunk whose content merely mentions "context window" or "too long".
+    let message = error_obj
+        .get("message")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            error_obj
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(|v| v.as_str())
+        });
+    let message = message?;
+    // M-1 (review pass 4): the FULL data line goes to `is_context_overflow` —
+    // its structured `error.type` check parses the body itself.
+    is_context_overflow(0, data).then(|| ProviderError::ContextOverflow {
+        detail: message.to_string(),
+    })
+}
+
+/// M-2 (review pass 6): extract the message of ANY in-band error shape
+/// (top-level `message` or nested `error.message`), overflow or not.
+///
+/// Without this, a non-overflow error line (e.g. `{"error":{"message":"bad
+/// api key"}}`) falls through to `SseChunk` parsing, succeeds with all
+/// fields defaulted, and surfaces as a misleading empty response. Callers
+/// turn the message into a real error; retry semantics are unchanged (the
+/// empty-response path was retryable too).
+#[must_use]
+pub(super) fn in_band_error_message(data: &str) -> Option<String> {
+    let error_obj = serde_json::from_str::<serde_json::Value>(data).ok()?;
+    error_obj
+        .get("message")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            error_obj
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(|v| v.as_str())
+        })
+        .map(ToString::to_string)
 }
 
 // ---------------------------------------------------------------------------
@@ -230,6 +297,9 @@ pub(super) async fn parse_sse_stream(
     // `from_utf8_lossy` per chunk would replace the split character with U+FFFD.
     let mut pending: Vec<u8> = Vec::new();
     let mut state = ParseState::new();
+    // 20 raw lines kept for diagnostics: enough context to diagnose a
+    // malformed stream tail (failures cluster at the end) without unbounded
+    // memory.
     let mut raw_buffer = RawLineBuffer::new(20);
 
     // Write response header before any SSE bytes
@@ -280,12 +350,14 @@ pub(super) async fn parse_sse_stream(
             let line = buffer[..newline_pos].to_string();
             buffer = buffer[newline_pos + 1..].to_string();
 
+            // L-14: tolerate \r\n line endings and the spec-optional space
+            // after `data:` (see `sse_data_line`).
             let line = line.trim_start();
             if line.is_empty() {
                 continue;
             }
 
-            if let Some(data) = line.strip_prefix("data: ") {
+            if let Some(data) = sse_data_line(line) {
                 raw_buffer.push(data.to_string());
                 if data == "[DONE]" {
                     // Don't return — some servers (llama.cpp) send usage after [DONE].
@@ -293,15 +365,18 @@ pub(super) async fn parse_sse_stream(
                     continue;
                 }
 
-                // Check for context overflow error in SSE data line.
-                // Some providers send error JSON instead of chat chunks.
-                if let Ok(error_obj) = serde_json::from_str::<serde_json::Value>(data)
-                    && let Some(message) = error_obj.get("message").and_then(|v| v.as_str())
-                    && is_context_overflow(0, message)
-                {
-                    return Err(ProviderError::ContextOverflow {
-                        detail: message.to_string(),
-                    });
+                // M-9: check for a context-overflow error in the SSE data line.
+                // Some providers send error JSON instead of chat chunks — in the
+                // top-level `{"message":…}` shape or the OpenAI-standard nested
+                // `{"error":{"message":…}}` shape.
+                if let Some(err) = in_band_error(data) {
+                    return Err(err);
+                }
+                // M-2 (review pass 6): a non-overflow in-band error must not
+                // fall through to SseChunk parsing (it would succeed with all
+                // fields defaulted and surface as a misleading empty response).
+                if let Some(msg) = in_band_error_message(data) {
+                    return Err(ProviderError::Network(std::io::Error::other(msg)));
                 }
 
                 match serde_json::from_str::<SseChunk>(data) {
@@ -322,9 +397,18 @@ pub(super) async fn parse_sse_stream(
     // Some servers don't terminate the final SSE event with \n.
     // Process ALL data types (content, tool calls, reasoning, usage) — not just usage.
     let remaining = buffer.trim();
-    if let Some(data) = remaining.strip_prefix("data: ")
+    if let Some(data) = sse_data_line(remaining)
         && data != "[DONE]"
     {
+        // M-9: the remaining-buffer path gets the same in-band error check
+        // as the per-line path (it previously checked nothing).
+        if let Some(err) = in_band_error(data) {
+            return Err(err);
+        }
+        // M-2 (review pass 6): same non-overflow surfacing as the per-line path.
+        if let Some(msg) = in_band_error_message(data) {
+            return Err(ProviderError::Network(std::io::Error::other(msg)));
+        }
         match serde_json::from_str::<SseChunk>(data) {
             Ok(sse) => process_sse_chunk(sse, &tx, &mut state).await,
             Err(e) => record_parse_error(&mut state, data, &format!("{e} (remaining buffer)")),
@@ -357,7 +441,8 @@ pub(super) async fn parse_sse_stream(
         } else {
             let detail = match &state.first_parse_error {
                 Some(err) => format!("SSE parse failed: {err}"),
-                None => "SSE stream ended with no content/tool-call chunks and no finish_reason".to_string(),
+                None => "SSE stream ended with no content/tool-call chunks and no finish_reason"
+                    .to_string(),
             };
             ProviderError::IncompleteStream { detail }
         };
@@ -422,9 +507,9 @@ fn is_incomplete_sequence(bytes: &[u8]) -> bool {
         return false;
     };
     let expected = match first {
-        0xC0..=0xDF => 2, // 2-byte start: 110xxxxx
-        0xE0..=0xEF => 3, // 3-byte start: 1110xxxx
-        0xF0..=0xF7 => 4, // 4-byte start: 11110xxx
+        0xC0..=0xDF => 2,  // 2-byte start: 110xxxxx
+        0xE0..=0xEF => 3,  // 3-byte start: 1110xxxx
+        0xF0..=0xF7 => 4,  // 4-byte start: 11110xxx
         _ => return false, // ASCII, orphan continuation byte, invalid start (F8-FF)
     };
     bytes[1..].iter().all(|b| b & 0b1100_0000 == 0b1000_0000) && bytes.len() < expected

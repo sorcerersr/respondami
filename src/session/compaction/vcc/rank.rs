@@ -7,14 +7,30 @@
 
 use super::brief::compile_brief;
 use super::normalize::VccBlock;
-use super::sections::extract_path;
+use super::sections::{FileActivity, extract_files, extract_path};
 
 const DEFAULT_MAX_BLOCKS: usize = 80;
 const DEFAULT_RECENT_BLOCKS: usize = 16;
 const TRIVIAL_BASH_PENALTY: i64 = 16;
 
-const EDIT_TOOLS: &[&str] = &["edit", "write", "multiedit", "quick_edit", "target_edit", "apply_patch"];
-const READ_TOOLS: &[&str] = &["read", "glob", "grep", "ls", "find", "semantic_query", "semantic_grep", "semantic_show"];
+const EDIT_TOOLS: &[&str] = &[
+    "edit",
+    "write",
+    "multiedit",
+    "quick_edit",
+    "target_edit",
+    "apply_patch",
+];
+const READ_TOOLS: &[&str] = &[
+    "read",
+    "glob",
+    "grep",
+    "ls",
+    "find",
+    "semantic_query",
+    "semantic_grep",
+    "semantic_show",
+];
 
 fn matches_any(tools: &[&str], name: &str) -> bool {
     tools.iter().any(|t| t.eq_ignore_ascii_case(name))
@@ -22,9 +38,11 @@ fn matches_any(tools: &[&str], name: &str) -> bool {
 
 fn is_test_command(cmd: &str) -> bool {
     let lower = cmd.to_lowercase();
-    let has_runner = ["bun", "npm", "pnpm", "yarn", "node", "pytest", "cargo", "go", "mvn", "gradle"]
-        .iter()
-        .any(|r| lower.contains(r));
+    let has_runner = [
+        "bun", "npm", "pnpm", "yarn", "node", "pytest", "cargo", "go", "mvn", "gradle",
+    ]
+    .iter()
+    .any(|r| lower.contains(r));
     let has_action = ["test", "spec", "check", "lint", "build", "tsc"]
         .iter()
         .any(|a| lower.contains(a));
@@ -34,10 +52,22 @@ fn is_test_command(cmd: &str) -> bool {
 fn is_workflow_command(cmd: &str) -> bool {
     let lower = cmd.to_lowercase();
     let git_actions = [
-        "commit", "push", "merge", "rebase", "revert", "cherry-pick", "tag", "reset", "checkout",
+        "commit",
+        "push",
+        "merge",
+        "rebase",
+        "revert",
+        "cherry-pick",
+        "tag",
+        "reset",
+        "checkout",
         "branch",
     ];
-    if lower.contains("git ") && git_actions.iter().any(|a| lower.contains(&format!("git {a}"))) {
+    if lower.contains("git ")
+        && git_actions
+            .iter()
+            .any(|a| lower.contains(&format!("git {a}")))
+    {
         return true;
     }
     lower.contains("gh pr ") || lower.contains("gh issue ")
@@ -77,7 +107,9 @@ fn bash_command_from_block(block: &VccBlock) -> Option<String> {
         VccBlock::Bash { command, .. } => Some(command.clone()),
         VccBlock::ToolCall { name, args } => {
             if name.eq_ignore_ascii_case("bash") {
-                args.get("command").and_then(serde_json::Value::as_str).map(str::to_string)
+                args.get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
             } else {
                 None
             }
@@ -89,13 +121,13 @@ fn bash_command_from_block(block: &VccBlock) -> Option<String> {
 fn path_from_block(block: &VccBlock) -> Option<String> {
     match block {
         VccBlock::ToolCall { args, .. } => extract_path(args),
-        VccBlock::Bash { command, .. } => {
-            command.split_whitespace().find_map(|tok| {
-                tok.contains('.')
-                    .then(|| tok.to_string())
-                    .filter(|t| t.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '.' || c == '/'))
+        VccBlock::Bash { command, .. } => command.split_whitespace().find_map(|tok| {
+            tok.contains('.').then(|| tok.to_string()).filter(|t| {
+                t.chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '.' || c == '/')
             })
-        }
+        }),
         _ => None,
     }
 }
@@ -106,13 +138,7 @@ struct RankedBlock {
 }
 
 /// Score a single block.
-fn score_block(
-    block: &VccBlock,
-    index: usize,
-    total: usize,
-    modified_files: &std::collections::HashSet<String>,
-    read_files: &std::collections::HashSet<String>,
-) -> i64 {
+fn score_block(block: &VccBlock, index: usize, total: usize, activity: &FileActivity) -> i64 {
     let mut score = 0i64;
     let recency = if total <= 1 {
         0
@@ -125,7 +151,9 @@ fn score_block(
         VccBlock::User { .. } => score += 18,
         VccBlock::Assistant { .. } => score += 10,
         VccBlock::ToolResult { .. } => score += 1,
-        VccBlock::Bash { command, exit_code, .. } => {
+        VccBlock::Bash {
+            command, exit_code, ..
+        } => {
             score += 8;
             if exit_code.is_some_and(|c| c != 0) {
                 score += 24;
@@ -162,10 +190,15 @@ fn score_block(
     }
 
     if let Some(path) = path_from_block(block) {
-        if modified_files.contains(&path) {
+        // Normalize the raw path the same way `extract_files` trims its sets
+        // (longest common directory prefix), so membership tests match
+        // (review M-1). The named `FileActivity` fields bind by name — no
+        // positional read/modified swap hazard (review L-2/pass-6).
+        let path = path.strip_prefix(&activity.common_prefix).unwrap_or(&path);
+        if activity.modified.contains(path) {
             score += 18;
         }
-        if read_files.contains(&path) {
+        if activity.read.contains(path) {
             score += 6;
         }
     }
@@ -181,23 +214,30 @@ fn score_block(
 
 /// A ranked selection of brief blocks.
 #[must_use]
-pub fn select_ranked_brief_blocks(blocks: &[VccBlock], max_brief_chars: Option<usize>) -> Vec<VccBlock> {
+pub fn select_ranked_brief_blocks(
+    blocks: &[VccBlock],
+    max_brief_chars: Option<usize>,
+) -> Vec<VccBlock> {
     let max_blocks = DEFAULT_MAX_BLOCKS;
     // Fast path: nothing to trim.
     if blocks.len() <= max_blocks && max_brief_chars.is_none() {
         return blocks.to_vec();
     }
 
-    let modified_files: std::collections::HashSet<String> =
-        blocks.iter().filter_map(path_from_block).collect();
-    let read_files: std::collections::HashSet<String> = modified_files.clone();
+    let activity = extract_files(blocks);
+    // Populate both sets from the section extractor so the read/modified
+    // distinction actually influences ranking (review L-24): previously
+    // `read_files` was a clone of `modified_files`, giving every
+    // path-bearing block the same +18/+6 bonuses uniformly. The prefix
+    // normalizes raw block paths so the trimmed set entries match the
+    // lookup keys (review M-1).
     let total = blocks.len();
     let scored: Vec<RankedBlock> = blocks
         .iter()
         .enumerate()
         .map(|(i, b)| RankedBlock {
             index: i,
-            score: score_block(b, i, total, &modified_files, &read_files),
+            score: score_block(b, i, total, &activity),
         })
         .collect();
 

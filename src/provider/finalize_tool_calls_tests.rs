@@ -12,7 +12,11 @@ fn partial(id: &str, name: &str, arguments: &str) -> PartialToolCall {
 
 #[test]
 fn finalize_passes_valid_call_through() {
-    let out = finalize_tool_calls(vec![partial("call_1", "read", r#"{"path": "src/main.rs"}"#)]);
+    let out = finalize_tool_calls(vec![partial(
+        "call_1",
+        "read",
+        r#"{"path": "src/main.rs"}"#,
+    )]);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].id, "call_1");
     assert_eq!(out[0].name, "read");

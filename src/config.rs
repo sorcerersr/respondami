@@ -11,7 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::provider::{LlamaCppSettings, OpenAISettings, ProviderSettings};
-use crate::tui::{HookDisplay, ThinkingDisplay};
+use crate::tui::{HookDisplay, ThinkingDisplay, WorkMode};
 
 /// Per-model configuration: the model name plus its context window and
 /// vision support. A provider can expose many models; each carries its own
@@ -128,9 +128,15 @@ impl<'de> Deserialize<'de> for ProviderConfig {
         // and is migrated to `openai`. A `type: llamacpp` config with no model
         // block is the new autodetecting provider. A no-type config is the
         // oldest legacy shape and also migrates to `openai`.
-        let has_model_block = ["models", "active_model", "model", "context_window", "vision"]
-            .iter()
-            .any(|k| obj.get(*k).is_some());
+        let has_model_block = [
+            "models",
+            "active_model",
+            "model",
+            "context_window",
+            "vision",
+        ]
+        .iter()
+        .any(|k| obj.get(*k).is_some());
 
         let provider_is_llamacpp = match obj.get("type").and_then(|v| v.as_str()) {
             Some("llamacpp") => !has_model_block,
@@ -346,8 +352,10 @@ pub struct UiConfig {
     #[serde(default = "default_file_show_hidden")]
     pub file_show_hidden: bool,
     /// Gitignore-style patterns whose matches remain visible in the file
-    /// autocomplete popup even when covered by the project `.gitignore`.
-    /// The config file value replaces this default wholesale.
+    /// autocomplete popup even when covered by the project `.gitignore` or
+    /// excluded by binary-file detection. The 1 MB size cap and hard-excluded
+    /// directories still apply. The config file value replaces this default
+    /// wholesale.
     #[serde(default = "default_file_always_visible")]
     pub file_always_visible: Vec<String>,
 }
@@ -365,7 +373,16 @@ fn default_file_show_hidden() -> bool {
 }
 
 fn default_file_always_visible() -> Vec<String> {
-    vec!["docs/plans/".to_string(), "docs/reviews/".to_string()]
+    vec![
+        "docs/plans/".to_string(),
+        "docs/reviews/".to_string(),
+        "*.png".to_string(),
+        "*.jpg".to_string(),
+        "*.jpeg".to_string(),
+        "*.gif".to_string(),
+        "*.webp".to_string(),
+        "*.jsonl".to_string(),
+    ]
 }
 
 impl Default for UiConfig {
@@ -415,6 +432,13 @@ pub struct RetryConfig {
     pub max_retries: u32,
     #[serde(default = "default_retry_base_delay_ms")]
     pub base_delay_ms: u64,
+    /// Token budget for a single thinking block in a thinking-only response.
+    ///
+    /// A response with no text and no tool calls whose thinking exceeds this
+    /// budget is treated like an empty response: dropped from context and
+    /// retried. `0` disables the guard.
+    #[serde(default = "default_retry_max_thinking_tokens")]
+    pub max_thinking_tokens: u32,
 }
 
 fn default_retry_enabled() -> bool {
@@ -429,12 +453,112 @@ fn default_retry_base_delay_ms() -> u64 {
     2000
 }
 
+fn default_retry_max_thinking_tokens() -> u32 {
+    // 30k tokens: far above any legitimate single thinking block observed in
+    // practice, low enough to catch the runaway-stall failure mode (a model
+    // emitting tens of thousands of thinking tokens with no output).
+    30_000
+}
+
 impl Default for RetryConfig {
     fn default() -> Self {
         Self {
             enabled: default_retry_enabled(),
             max_retries: default_retry_max_retries(),
             base_delay_ms: default_retry_base_delay_ms(),
+            max_thinking_tokens: default_retry_max_thinking_tokens(),
+        }
+    }
+}
+
+/// Loop-detection & automatic-recovery configuration.
+///
+/// Detects degenerate loops (the model repeating the exact same tool call, or
+/// the exact same text-only response) in unattended sessions and recovers by
+/// surgically cutting the looped history and restarting with a re-orienting
+/// prompt. See `docs/configuration.md`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoopDetectionConfig {
+    /// Master switch. When `false`, detection is skipped entirely.
+    #[serde(default = "default_loop_detection_enabled")]
+    pub enabled: bool,
+    /// Sliding window of recent tool calls to scan for repetition.
+    #[serde(default = "default_loop_detection_window")]
+    pub window: usize,
+    /// Same (name, args) at/above this many times in the window → loop.
+    #[serde(default = "default_loop_detection_threshold")]
+    pub threshold: usize,
+    /// Cuts allowed per task before a hard stop (manual intervention).
+    #[serde(default = "default_loop_detection_max_recoveries")]
+    pub max_recoveries: u32,
+    /// Loop-free tool calls after which the recovery counter resets, so a
+    /// later, distinct loop gets a fresh budget (long-session decay).
+    #[serde(default = "default_loop_detection_reset_after_calls")]
+    pub reset_after_calls: usize,
+    /// Sliding window of recent text-only responses to scan for repetition.
+    #[serde(default = "default_loop_detection_text_window")]
+    pub text_window: usize,
+    /// Same normalized text-only response at/above this many times in the
+    /// text window → text-echo loop.
+    #[serde(default = "default_loop_detection_text_threshold")]
+    pub text_threshold: usize,
+    /// Sliding window of recent thinking blocks to scan for repetition.
+    #[serde(default = "default_loop_detection_thinking_window")]
+    pub thinking_window: usize,
+    /// This many near-identical thinking blocks (Jaccard ≥ 0.75 to the
+    /// newest) within the thinking window → thinking loop.
+    #[serde(default = "default_loop_detection_thinking_threshold")]
+    pub thinking_threshold: usize,
+}
+
+fn default_loop_detection_enabled() -> bool {
+    true
+}
+
+fn default_loop_detection_window() -> usize {
+    crate::agent::DEFAULT_WINDOW
+}
+
+fn default_loop_detection_threshold() -> usize {
+    crate::agent::DEFAULT_THRESHOLD
+}
+
+fn default_loop_detection_max_recoveries() -> u32 {
+    3
+}
+
+fn default_loop_detection_reset_after_calls() -> usize {
+    50
+}
+
+fn default_loop_detection_text_window() -> usize {
+    crate::agent::DEFAULT_TEXT_WINDOW
+}
+
+fn default_loop_detection_text_threshold() -> usize {
+    crate::agent::DEFAULT_TEXT_THRESHOLD
+}
+
+fn default_loop_detection_thinking_window() -> usize {
+    crate::agent::DEFAULT_THINKING_WINDOW
+}
+
+fn default_loop_detection_thinking_threshold() -> usize {
+    crate::agent::DEFAULT_THINKING_THRESHOLD
+}
+
+impl Default for LoopDetectionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_loop_detection_enabled(),
+            window: default_loop_detection_window(),
+            threshold: default_loop_detection_threshold(),
+            max_recoveries: default_loop_detection_max_recoveries(),
+            reset_after_calls: default_loop_detection_reset_after_calls(),
+            text_window: default_loop_detection_text_window(),
+            text_threshold: default_loop_detection_text_threshold(),
+            thinking_window: default_loop_detection_thinking_window(),
+            thinking_threshold: default_loop_detection_thinking_threshold(),
         }
     }
 }
@@ -442,6 +566,10 @@ impl Default for RetryConfig {
 /// Full application configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
+    /// Work mode: `sdd` (workflow default) or `normal` (free-form).
+    /// Defaults to `sdd` when absent; an invalid value is a config error.
+    #[serde(default = "default_work_mode")]
+    pub mode: WorkMode,
     pub provider: ProviderConfig,
     pub compaction: CompactionConfig,
     #[serde(default)]
@@ -450,10 +578,21 @@ pub struct Config {
     pub rtk: RtkConfig,
     #[serde(default)]
     pub retry: RetryConfig,
+    #[serde(default)]
+    pub loop_detection: LoopDetectionConfig,
+    /// Test-only seam: when set, [`Self::save`] writes here instead of the
+    /// real config path, letting tests inject persistence failures (M-20
+    /// regression tests). Never populated in production.
+    #[serde(skip)]
+    pub(crate) config_path_override: Option<PathBuf>,
 }
 
 fn default_compaction_enabled() -> bool {
     true
+}
+
+fn default_work_mode() -> WorkMode {
+    WorkMode::Sdd
 }
 
 fn default_compaction_mode() -> CompactionMode {
@@ -479,6 +618,7 @@ fn default_keep_recent_tokens() -> u32 {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            mode: default_work_mode(),
             provider: ProviderConfig {
                 settings: ProviderSettings::OpenAI(OpenAISettings {
                     url: "http://localhost:8080".to_string(),
@@ -502,6 +642,8 @@ impl Default for Config {
             ui: UiConfig::default(),
             rtk: RtkConfig::default(),
             retry: RetryConfig::default(),
+            loop_detection: LoopDetectionConfig::default(),
+            config_path_override: None,
         }
     }
 }
@@ -553,7 +695,23 @@ impl Config {
             .with_context(|| format!("Failed to parse config {}", path.display()))?;
         let needs_migration = raw.get("ui").is_none()
             || raw.get("rtk").is_none()
-            || raw.get("provider").and_then(|p| p.get("models")).is_none()
+            || raw.get("loop_detection").is_none()
+            || raw.get("mode").is_none()
+            // Review L-31: scope the models check to non-llamacpp providers.
+            // Llamacpp configs intentionally omit `models`; requiring it would
+            // trigger a rewrite on every startup.
+            || {
+                let is_llamacpp = raw
+                    .get("provider")
+                    .and_then(|p| p.get("type"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("llamacpp");
+                !is_llamacpp
+                    && raw
+                        .get("provider")
+                        .and_then(|p| p.get("models"))
+                        .is_none()
+            }
             || raw
                 .get("provider")
                 .and_then(|p| p.get("strip_images_after_view"))
@@ -570,13 +728,21 @@ impl Config {
                     && p.and_then(|p| p.get("models")).is_some()
             };
 
-        let config: Self = serde_json::from_value(raw)
+        let mut config: Self = serde_json::from_value(raw)
             .with_context(|| format!("Failed to parse config {}", path.display()))?;
 
         config.validate()?;
 
+        // Migrate: upgrade old file_always_visible default to new expanded list
+        let old_default = vec!["docs/plans/", "docs/reviews/"];
+        let mut needs_save = needs_migration;
+        if config.ui.file_always_visible == old_default {
+            config.ui.file_always_visible = default_file_always_visible();
+            needs_save = true;
+        }
+
         // Migrate: write defaults if newer sections were absent
-        if needs_migration {
+        if needs_save {
             config.save()?;
         }
         Ok(config)
@@ -593,13 +759,33 @@ impl Config {
     /// - Serialization fails if the config contains non-serializable values.
     /// - File write fails due to I/O errors.
     pub fn save(&self) -> anyhow::Result<()> {
-        let path = Self::config_path();
+        let path = self
+            .config_path_override
+            .clone()
+            .unwrap_or_else(Self::config_path);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).context("Failed to create config dir")?;
         }
         let content = serde_json::to_string_pretty(self).context("Failed to serialize config")?;
-        fs::write(&path, content)
-            .with_context(|| format!("Failed to write config {}", path.display()))?;
+        // Review L-32: atomic write — write to a temp file, sync, then rename
+        // over the target. A crash mid-write leaves the old config intact.
+        let tmp_path = path.with_extension("json.tmp");
+        use std::io::Write;
+        let mut file = fs::File::create(&tmp_path)
+            .with_context(|| format!("Failed to create temp config {}", tmp_path.display()))?;
+        file.write_all(content.as_bytes())
+            .with_context(|| format!("Failed to write temp config {}", tmp_path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("Failed to sync temp config {}", tmp_path.display()))?;
+        if let Err(e) = fs::rename(&tmp_path, &path) {
+            // Best-effort cleanup of the temp file on rename failure.
+            let _ = fs::remove_file(&tmp_path);
+            return Err(anyhow::Error::new(e).context(format!("Failed to rename temp config to {}", path.display())));
+        }
+        // Sync the directory to make the rename durable.
+        if let Some(parent) = path.parent() {
+            let _ = fs::File::open(parent).and_then(|f| f.sync_all());
+        }
         Ok(())
     }
 

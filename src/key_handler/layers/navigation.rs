@@ -7,8 +7,10 @@
 //! - Selected index getter/setter
 //! - Execute callback (Enter)
 
-use crossterm::event::KeyEvent;
 use crate::tui::App;
+use crossterm::event::KeyEvent;
+
+use super::super::plain_char;
 
 /// Callback to get the total number of items in the list.
 pub type ItemCountGetter = dyn Fn(&App) -> usize;
@@ -53,17 +55,31 @@ impl NavigationLayer {
 
     /// Handle a key event. Returns `true` if the event caused a quit.
     pub fn handle(&mut self, app: &mut App, key: &KeyEvent) -> anyhow::Result<bool> {
+        // k/j navigation only fires for plain chars (review M-18): Ctrl+K
+        // means "clear input" in Idle and must not navigate. Up/Down always
+        // navigate; the Char arms only fire when the char is plain.
+        let vim_nav = plain_char(key);
         match key.code {
-            crossterm::event::KeyCode::Up | crossterm::event::KeyCode::Char('k') => {
+            crossterm::event::KeyCode::Up => {
                 self.navigate_up(app);
                 Ok(false)
             }
-            crossterm::event::KeyCode::Down | crossterm::event::KeyCode::Char('j') => {
+            crossterm::event::KeyCode::Down => {
+                self.navigate_down(app);
+                Ok(false)
+            }
+            crossterm::event::KeyCode::Char('k') if vim_nav == Some('k') => {
+                self.navigate_up(app);
+                Ok(false)
+            }
+            crossterm::event::KeyCode::Char('j') if vim_nav == Some('j') => {
                 self.navigate_down(app);
                 Ok(false)
             }
             crossterm::event::KeyCode::Tab
-                if key.modifiers.contains(crossterm::event::KeyModifiers::SHIFT) =>
+                if key
+                    .modifiers
+                    .contains(crossterm::event::KeyModifiers::SHIFT) =>
             {
                 self.navigate_up(app);
                 Ok(false)
@@ -83,11 +99,7 @@ impl NavigationLayer {
             return;
         }
         let current = (self.selected_getter)(app);
-        let new_index = if current > 0 {
-            current - 1
-        } else {
-            count - 1
-        };
+        let new_index = if current > 0 { current - 1 } else { count - 1 };
         (self.selected_setter)(app, new_index);
     }
 

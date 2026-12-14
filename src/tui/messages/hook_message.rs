@@ -14,8 +14,8 @@ use ratatui::widgets::Paragraph;
 
 use super::super::hook_display::HookDisplay;
 use super::super::theme::Theme;
-use ratatui_widgets::FilledHeaderBar;
 use crate::hooks::HookEvent;
+use ratatui_widgets::FilledHeaderBar;
 
 /// A hook message for display in the chat.
 #[derive(Debug, Clone)]
@@ -37,23 +37,29 @@ pub struct HookMessage {
 impl HookMessage {
     /// Compute the height of the message in lines.
     #[must_use]
+    /// Build the header text shared by `height` and `render_full` (review L-42).
+    fn header_text(&self) -> String {
+        let indicator = if self.success { "✓" } else { "✗" };
+        let event_str = format!("{}", self.event);
+        let tool_suffix = self
+            .tool_name
+            .as_ref()
+            .map(|t| format!(" ({t})"))
+            .unwrap_or_default();
+        format!(
+            "{} hook: {} - {}{}",
+            indicator, event_str, self.hook_name, tool_suffix
+        )
+    }
+
+    #[must_use]
     pub fn height(&self, width: usize, display: HookDisplay, _theme: &Theme) -> usize {
         match display {
-            HookDisplay::Hidden => 0, // never rendered
+            HookDisplay::Hidden => 0,  // never rendered
             HookDisplay::Minimal => 1, // single line
             HookDisplay::Full => {
                 // Full mode: always expanded purple box
-                let indicator = if self.success { "✓" } else { "✗" };
-                let event_str = format!("{}", self.event);
-                let tool_suffix = self
-                    .tool_name
-                    .as_ref()
-                    .map(|t| format!(" ({t})"))
-                    .unwrap_or_default();
-                let header_text = format!(
-                    "{} hook: {} - {}{}",
-                    indicator, event_str, self.hook_name, tool_suffix
-                );
+                let header_text = self.header_text();
 
                 let content_lines = self.build_content_lines();
                 let widget = FilledHeaderBar::new(&header_text)
@@ -138,17 +144,7 @@ impl HookMessage {
 
     /// Render in full mode: expanded purple box with output.
     fn render_full(&self, area: Rect, buf: &mut Buffer) {
-        let indicator = if self.success { "✓" } else { "✗" };
-        let event_str = format!("{}", self.event);
-        let tool_suffix = self
-            .tool_name
-            .as_ref()
-            .map(|t| format!(" ({t})"))
-            .unwrap_or_default();
-        let header_text = format!(
-            "{} hook: {} - {}{}",
-            indicator, event_str, self.hook_name, tool_suffix
-        );
+        let header_text = self.header_text();
 
         let content_lines = self.build_content_lines();
 

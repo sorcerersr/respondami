@@ -8,21 +8,21 @@ use crate::config::Config;
 use crate::key_handler::model_select::do_cancel_model_select;
 use crate::tui::{App, AppState};
 
-fn make_app() -> App {
-    App::new(Config::default(), std::path::PathBuf::from("."))
+async fn make_app() -> App {
+    App::new(Config::default(), std::path::PathBuf::from(".")).await
 }
 
-#[test]
-fn cancel_returns_to_idle() {
-    let mut app = make_app();
+#[tokio::test]
+async fn cancel_returns_to_idle() {
+    let mut app = make_app().await;
     app.modal.state = AppState::ModelSelect;
     do_cancel_model_select(&mut app);
     assert_eq!(app.modal.state, AppState::Idle);
 }
 
-#[test]
-fn cancel_adds_no_message_to_empty_chat() {
-    let mut app = make_app();
+#[tokio::test]
+async fn cancel_adds_no_message_to_empty_chat() {
+    let mut app = make_app().await;
     app.modal.state = AppState::ModelSelect;
     let before = app.chat.chat_messages.len();
     do_cancel_model_select(&mut app);
@@ -33,9 +33,9 @@ fn cancel_adds_no_message_to_empty_chat() {
     );
 }
 
-#[test]
-fn cancel_adds_no_message_to_nonempty_chat() {
-    let mut app = make_app();
+#[tokio::test]
+async fn cancel_adds_no_message_to_nonempty_chat() {
+    let mut app = make_app().await;
     app.add_user_message("hello");
     app.modal.state = AppState::ModelSelect;
     let before = app.chat.chat_messages.len();

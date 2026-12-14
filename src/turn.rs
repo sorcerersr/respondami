@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::Backend;
 
 use crate::agent::token_estimation::TokenEstimator;
 use crate::session::CompactionSettings;
@@ -68,10 +68,13 @@ pub struct PendingTurn {
 /// - Hook execution errors (exit code != 0).
 /// - Agent streaming errors (network, serialization, context overflow).
 /// - Session persistence errors (file I/O).
-pub async fn start_turn(
+pub async fn start_turn<B: Backend>(
     app: &mut App,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-) -> anyhow::Result<bool> {
+    terminal: &mut Terminal<B>,
+) -> anyhow::Result<bool>
+where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     // In-progress guard: compaction is running — keep the typed text in the
     // editor (buffer untouched) so a single Enter re-sends once it ends.
     if app.compaction_task.is_some() {
@@ -99,8 +102,60 @@ pub async fn start_turn(
         return Ok(result);
     }
 
+    // SDD mode: the first prompt of a session transparently prepends the
+    // `refine` skill body (exactly as `/refine <prompt>` does) and marks
+    // refine active. The user's own text is what displays in chat. A second
+    // prompt never re-prepends; normal mode never does (R-5).
+    if app.mode == crate::tui::WorkMode::Sdd
+        && app.active_skills.is_empty()
+        && is_first_prompt(app)
+        && let Some(skill) = app.config.skills.iter().find(|s| s.name == "refine")
+        && let Some(content) = skill.body()
+    {
+        let user_input = format!(
+            "The refine skill is now active. You MUST follow the refine skill instructions below for the user's request before doing anything else.\n\nSkill: refine\n\n{}\n\nUser: {}",
+            content.trim(),
+            input
+        );
+        let pre_turn_skills = app.active_skills.clone();
+        // Activate before the turn so the session header (the source of
+        // truth for compaction re-injection) carries refine, and so a
+        // cancelled deferred turn restores the pre-turn set (empty).
+        app.activate_skill("refine");
+        if let Err(e) = app.session.session_store.add_activated_skill("refine") {
+            // No session header yet is expected on the first prompt (the sync
+            // loop in run_turn_with_input persists it after session creation);
+            // a failure on an existing session is a real persistence error
+            // (review M-2/pass-5) and must be surfaced, not swallowed.
+            if app.session.session_store.has_active_session() {
+                tracing::warn!(error = %e, "Failed to persist refine skill activation");
+                app.add_system_message(
+                    "Warning: could not persist the refine skill activation to the session.",
+                );
+            } else {
+                tracing::debug!(error = %e, "Skill activation deferred (no session header yet)");
+            }
+        }
+        return run_turn_with_input(app, user_input, Some(input), pre_turn_skills, terminal).await;
+    }
+
     let pre_turn_skills = app.active_skills.clone();
     run_turn_with_input(app, input, None, pre_turn_skills, terminal).await
+}
+
+/// True if this would be the first user prompt of the session: no active
+/// session yet, or an active session with no message entries (a resumed
+/// session that landed on the welcome screen). Used by the SDD first-prompt
+/// refine prepend so a resumed conversation never re-prepends.
+fn is_first_prompt(app: &App) -> bool {
+    let store = &app.session.session_store;
+    if !store.has_active_session() {
+        return true;
+    }
+    !store
+        .entries()
+        .iter()
+        .any(|e| matches!(e, crate::session::SessionEntry::Message { .. }))
 }
 
 /// Parse a slash command from input. Returns (`command_id`, args) if matched.
@@ -140,11 +195,14 @@ fn parse_slash_command(input: &str) -> Option<(&'static str, String)> {
 }
 
 /// Handle `/skillname` activation. Returns `Some(quit)` if handled, `None` to continue.
-async fn handle_skill_activation(
+async fn handle_skill_activation<B: Backend>(
     app: &mut App,
     input: &str,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-) -> Option<bool> {
+    terminal: &mut Terminal<B>,
+) -> Option<bool>
+where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     let trimmed = input.trim();
     let rest = trimmed.strip_prefix('/')?;
     let (name, user_args) = if let Some(space_pos) = rest.find(' ') {
@@ -159,21 +217,25 @@ async fn handle_skill_activation(
     // Look up skill by name
     let skill = app.config.skills.iter().find(|s| s.name == name);
     if let Some(skill) = skill {
-        // Read SKILL.md and inject as user message
-        let content = match std::fs::read_to_string(&skill.file_path) {
-            Ok(c) => c,
-            Err(e) => {
-                app.add_system_message(&format!("Could not read skill \"{name}\": {e}"));
-                app.chat.auto_scroll = true;
-                return Some(false);
-            }
+        // Read the skill body (frontmatter stripped) and inject as user message.
+        // `body()` handles both file-based and embedded (compile-time) skills.
+        let content = if let Some(c) = skill.body() {
+            c
+        } else {
+            app.add_system_message(&format!("Could not read skill \"{name}\""));
+            app.chat.auto_scroll = true;
+            return Some(false);
         };
 
+        let header = format!(
+            "The {name} skill is now active. You MUST follow the {name} skill instructions below for the user's request before doing anything else."
+        );
         let user_input = if user_args.is_empty() {
-            format!("Skill: {}\n\n{}", name, content.trim())
+            format!("{}\n\nSkill: {}\n\n{}", header, name, content.trim())
         } else {
             format!(
-                "Skill: {}\n\n{}\n\nUser: {}",
+                "{}\n\nSkill: {}\n\n{}\n\nUser: {}",
+                header,
                 name,
                 content.trim(),
                 user_args
@@ -187,7 +249,20 @@ async fn handle_skill_activation(
         // Activate the skill (in-memory set + session header, so the header
         // stays the source of truth for compaction re-injection).
         app.activate_skill(name);
-        app.session.session_store.add_activated_skill(name);
+        if let Err(e) = app.session.session_store.add_activated_skill(name) {
+            // No session header yet is expected on the first message (the sync
+            // loop in run_turn_with_input persists it after session creation);
+            // a failure on an existing session is a real persistence error
+            // (review M-2/pass-5) and must be surfaced, not swallowed.
+            if app.session.session_store.has_active_session() {
+                tracing::warn!(error = %e, skill = name, "Failed to persist skill activation");
+                app.add_system_message(&format!(
+                    "Warning: could not persist the '{name}' skill activation to the session."
+                ));
+            } else {
+                tracing::debug!(error = %e, skill = name, "Skill activation deferred (no session header yet)");
+            }
+        }
 
         // Delegate to run_turn_with_input
         // Display only the original user input (e.g. "/refine some prompt") in chat.
@@ -244,13 +319,16 @@ async fn handle_skill_activation(
     clippy::implicit_hasher,
     reason = "skill-name set; the default hasher is the only sensible representation"
 )]
-pub async fn run_turn_with_input(
+pub async fn run_turn_with_input<B: Backend>(
     app: &mut App,
     input: String,
     display_text: Option<String>,
     pre_turn_skills: HashSet<String>,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-) -> anyhow::Result<bool> {
+    terminal: &mut Terminal<B>,
+) -> anyhow::Result<bool>
+where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     // @path references are sent literally to the model.
     // The model uses `read` for files and `ls` for directories.
 
@@ -314,7 +392,9 @@ pub async fn run_turn_with_input(
         // header yet). Sync the header so it stays the source of truth for
         // compaction re-injection.
         for name in &app.active_skills {
-            app.session.session_store.add_activated_skill(name);
+            if let Err(e) = app.session.session_store.add_activated_skill(name) {
+                tracing::error!(error = %e, skill = %name, "Failed to persist skill activation on session sync");
+            }
         }
     }
 
@@ -353,7 +433,8 @@ pub async fn run_turn_with_input(
                     created_session,
                     display,
                     pre_turn_skills,
-                );
+                )
+                .await;
                 // Added after the truncation so the block note survives.
                 app.add_system_message(&format!(
                     "Compaction blocked by hook: {precompact_blocked_error}"
@@ -417,7 +498,7 @@ pub async fn run_turn_with_input(
 /// Truncates chat to the pre-turn length, discards an auto-created
 /// session, restores active skills, and puts the typed text back in the
 /// editor. No-op if no turn is pending.
-pub fn rollback_pending_turn(app: &mut App) {
+pub async fn rollback_pending_turn(app: &mut App) {
     let Some(pending) = app.pending_turn.take() else {
         return;
     };
@@ -427,7 +508,8 @@ pub fn rollback_pending_turn(app: &mut App) {
         pending.created_session,
         pending.restore_input,
         pending.pre_turn_skills,
-    );
+    )
+    .await;
 }
 
 /// Undo the setup a turn performed before it was launched: truncate chat to
@@ -442,7 +524,7 @@ pub fn rollback_pending_turn(app: &mut App) {
 /// Shared by `rollback_pending_turn` (compaction cancel) and the blocked
 /// `PreCompact` pre-prompt path (a hook vetoed compaction, so the turn must
 /// not proceed).
-pub(crate) fn undo_turn_setup(
+pub(crate) async fn undo_turn_setup(
     app: &mut App,
     pre_turn_chat_len: usize,
     created_session: bool,
@@ -471,7 +553,8 @@ pub(crate) fn undo_turn_setup(
         &app.active_skills,
         &crate::config::Config::config_dir(),
         &app.config.cwd,
-    );
+    )
+    .await;
     app.editor.input_buffer = restore_input;
     app.editor.cursor_pos = app.editor.input_buffer.len();
 }
@@ -540,7 +623,7 @@ pub(crate) fn restart_agent(app: &mut App, user_msg: String) -> RestartedAgent {
         app.chat.auto_scroll = true;
     }
 
-    // Save user message to session (session_store stays in app)
+    // Save user message to session (session_store stays in app).
     if app.session.session_store.has_active_session() {
         let parent_id = app.session.session_store.last_entry_id();
         if let Err(e) = app.session.session_store.append_message(
@@ -561,7 +644,6 @@ pub(crate) fn restart_agent(app: &mut App, user_msg: String) -> RestartedAgent {
     let skills = app.config.skills.clone();
     let history_guard = app.session.history_guard.clone();
 
-    let agent_tx = tx.clone();
     let agent_cancel_rx = cancel_rx.clone();
     let agent_handle = tokio::spawn(async move {
         crate::agent::run_agent_with_snapshot(
@@ -572,10 +654,12 @@ pub(crate) fn restart_agent(app: &mut App, user_msg: String) -> RestartedAgent {
             agent_tool_registry,
             hook_registry,
             skills,
-            agent_tx,
+            tx,
             agent_cancel_rx,
             rtk_state,
             history_guard,
+            None, // main agent: no step budget
+            None, // main agent: no subagent id (TUI-orchestrated compaction)
         )
         .await;
     });
@@ -597,16 +681,30 @@ pub(crate) fn restart_agent(app: &mut App, user_msg: String) -> RestartedAgent {
 ///
 /// - Session persistence errors (file I/O).
 /// - Agent streaming errors (network, serialization, context overflow).
-pub async fn launch_agent_turn(
+pub async fn launch_agent_turn<B: Backend>(
     app: &mut App,
     user_msg: String,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-) -> anyhow::Result<bool> {
+    terminal: &mut Terminal<B>,
+) -> anyhow::Result<bool>
+where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    // A genuine user message starts a fresh task: reset the loop-recovery
+    // budget, the loop-free decay counter, and the text-echo detector window.
+    // (Loop-recovery and compaction restarts go through `restart_agent`
+    // directly and must NOT reset these — they are continuations of the same
+    // task.)
+    app.loop_recovery_count = 0;
+    app.loop_free_tool_calls = 0;
+    app.text_loop_detector.reset();
+
     let agent = restart_agent(app, user_msg);
 
-    // Process agent events while maintaining TUI responsiveness
-    process_agent_events(app, agent.handle, agent.cancel_tx, agent.rx, terminal).await;
+    // Process agent events while maintaining TUI responsiveness.
+    // The bool is the force-quit signal (Ctrl+D mid-turn, M-2): true means
+    // the caller must tear down and exit.
+    let quit = process_agent_events(app, agent.handle, agent.cancel_tx, agent.rx, terminal).await;
 
     app.modal.state = AppState::Idle;
-    Ok(false)
+    Ok(quit)
 }

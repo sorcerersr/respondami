@@ -181,9 +181,7 @@ pub fn cursor_end(input: &str, pos: usize) -> usize {
 
 /// Delete the character before the cursor. Handles line joining at line start.
 ///
-/// # Panics
-///
-/// - If `prev_char_offset` returns `None` for a non-empty string with cursor > 0.
+/// No-ops when the cursor is at the start or the input is empty.
 pub fn cursor_backspace(input: &mut String, pos: &mut usize) {
     if *pos == 0 || input.is_empty() {
         return;
@@ -194,7 +192,9 @@ pub fn cursor_backspace(input: &mut String, pos: &mut usize) {
         input.remove(*pos);
         *pos -= 1;
     } else {
-        let Some((offset, width)) = prev_char_offset(input, *pos) else { return; };
+        let Some((offset, width)) = prev_char_offset(input, *pos) else {
+            return;
+        };
         input.remove(offset);
         *pos -= width;
     }

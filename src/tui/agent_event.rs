@@ -34,10 +34,14 @@ pub enum AgentEvent {
     /// Reasoning text delta — hidden by default, counted for t/s.
     Reasoning(String),
     /// A tool call is about to be executed; show a pending message.
+    /// `cancel_tx` is the child's cancel channel for the `agent` tool
+    /// (the subagent's run); `None` for every other tool. The TUI stores it
+    /// in `App.subagent` so Esc routes to the child, not the parent.
     ToolCallStart {
         tool_call_id: String,
         tool_name: String,
         tool_args: serde_json::Value,
+        cancel_tx: Option<tokio::sync::watch::Sender<bool>>,
     },
     /// Incremental output from a running tool call; append to pending message.
     ToolOutput(String),
@@ -74,6 +78,12 @@ pub enum AgentEvent {
         tool_args: serde_json::Value,
         result: String,
         images: Vec<ImageContent>,
+        /// Whether the tool call errored (persisted for reload fidelity).
+        has_error: bool,
+        /// Whether the tool call was cancelled by the user (Esc).
+        cancelled: bool,
+        /// The pre-rewrite command when RTK rewrote a bash command.
+        rtk_original: Option<String>,
     },
     /// Images were stripped from the live context (the model has seen them;
     /// `strip_images_after_view` workaround). Apply the identical transform
@@ -88,6 +98,27 @@ pub enum AgentEvent {
         reason: CompactionReason,
         /// User message to retry after compaction (only for Overflow).
         retry_user_message: Option<String>,
+    },
+    /// A subagent compacted its own context in place and continues. The TUI
+    /// mirrors the result into the subagent's grouped entries (a tagged
+    /// `Compaction` entry replaces the cut entries). Only ever wrapped in
+    /// `Subagent` — the main agent never self-compacts (it uses the TUI's
+    /// `NeedsCompaction` path).
+    CompactionApplied {
+        /// The compaction summary (with `PreCompact` hook stdout appended).
+        summary: String,
+        /// The cut point, relative to the subagent's own entry group.
+        cut_index: usize,
+        /// Context tokens before compaction.
+        tokens_before: u32,
+    },
+    /// A degenerate loop was detected: the model repeated the same tool call
+    /// at the threshold. The agent task has stopped (no `Done` follows), so the
+    /// Stop hook never fires. The TUI decides: cut the looped history and
+    /// restart (within budget) or stop (budget exhausted).
+    LoopDetected {
+        /// The detected loop (repeated tool name + canonical args + count).
+        report: crate::agent::LoopReport,
     },
     /// Progress update during compaction LLM call.
     CompactionProgress { message: String },
@@ -119,6 +150,16 @@ pub enum AgentEvent {
     },
     /// Skill activation — display a skill activation message and update `active_skills`.
     SkillActivation { skill_name: String },
+    /// A subagent (child agent loop) event, wrapped with the subagent's id
+    /// (the parent `agent` tool call's `tool_call_id`). The TUI unwraps it to
+    /// render the nested subagent card and to persist the inner save events
+    /// tagged with the id. The id drives persistence and card routing; the
+    /// inner event is otherwise identical to a main-conversation event.
+    /// `Box` breaks the enum's self-recursion (Rust enums can't be recursive).
+    Subagent { id: String, inner: Box<AgentEvent> },
+    /// The subagent's step budget was exhausted; the run ends with a partial
+    /// answer. (Only ever seen wrapped in `Subagent`.)
+    StepLimitReached,
 }
 
 /// Reason the agent run was aborted.
@@ -130,6 +171,12 @@ pub enum AbortReason {
     StreamAborted,
     /// An actual error occurred (with message).
     Error(String),
+    /// The stream retry budget was exhausted (with message).
+    ///
+    /// Set only by `handle_retry` on exhaustion, so downstream consumers
+    /// (e.g. the subagent forwarder) can label the failure as transient
+    /// without string-sniffing the message.
+    RetriesExhausted(String),
 }
 
 impl std::fmt::Display for AbortReason {
@@ -138,6 +185,7 @@ impl std::fmt::Display for AbortReason {
             AbortReason::UserCancelled => write!(f, "Operation cancelled by user"),
             AbortReason::StreamAborted => write!(f, "Streaming aborted"),
             AbortReason::Error(msg) => write!(f, "{msg}"),
+            AbortReason::RetriesExhausted(msg) => write!(f, "{msg}"),
         }
     }
 }

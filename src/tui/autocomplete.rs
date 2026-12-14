@@ -6,8 +6,11 @@
 use crossterm::event::KeyEvent;
 
 use super::app::App;
-use super::editor::{cursor_backspace, FileMatch};
+use super::editor::{
+    FILE_POPUP_PAGE_SIZE as EDITOR_FILE_POPUP_PAGE_SIZE, FileMatch, cursor_backspace,
+};
 use super::mode::AutocompleteMode;
+use crate::key_handler::plain_char;
 
 /// Get the query text after a trigger character.
 #[must_use]
@@ -19,8 +22,10 @@ pub fn get_query_after_char(input: &str, trigger: char) -> String {
     }
 }
 
-const FILE_POPUP_PAGE_SIZE: usize = 10;
-const SKILL_POPUP_PAGE_SIZE: usize = 10;
+/// Page sizes for the popups (review L-38): the file popup shares the
+/// editor renderer's constant; the skill popup keeps its own.
+const FILE_POPUP_PAGE_SIZE: usize = EDITOR_FILE_POPUP_PAGE_SIZE;
+pub(crate) const SKILL_POPUP_PAGE_SIZE: usize = 10;
 
 /// Clamp `scroll_offset` so the selected item is always visible within the page.
 pub(crate) fn clamp_scroll(selected: usize, offset: usize, page_size: usize) -> usize {
@@ -79,20 +84,32 @@ pub fn handle_file_autocomplete(
             app.editor.autocomplete_mode = AutocompleteMode::None;
             return Ok(true);
         }
-        crossterm::event::KeyCode::Char('c') if key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL) => {
+        crossterm::event::KeyCode::Char('c')
+            if key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL) =>
+        {
             app.editor.input_buffer.clear();
             app.editor.cursor_pos = 0;
             app.editor.autocomplete_mode = AutocompleteMode::None;
             return Ok(true);
         }
-        crossterm::event::KeyCode::Char('k') if key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL) => {
+        crossterm::event::KeyCode::Char('k')
+            if key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL) =>
+        {
             app.editor.input_buffer.clear();
             app.editor.cursor_pos = 0;
             app.editor.autocomplete_mode = AutocompleteMode::None;
             return Ok(true);
         }
         // Ctrl+. toggles hidden files visibility
-        crossterm::event::KeyCode::Char('.') if key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL) => {
+        crossterm::event::KeyCode::Char('.')
+            if key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL) =>
+        {
             let new_show_hidden = !show_hidden;
             app.config.config.ui.file_show_hidden = new_show_hidden;
             let _ = app.save_config();
@@ -107,7 +124,11 @@ pub fn handle_file_autocomplete(
             return Ok(true);
         }
         crossterm::event::KeyCode::Up => {
-            let new_sel = if selected > 0 { selected - 1 } else { matches.len().saturating_sub(1) };
+            let new_sel = if selected > 0 {
+                selected - 1
+            } else {
+                matches.len().saturating_sub(1)
+            };
             let new_scroll = clamp_scroll(new_sel, scroll_offset, FILE_POPUP_PAGE_SIZE);
             app.editor.autocomplete_mode = AutocompleteMode::File {
                 matches: matches.to_vec(),
@@ -118,7 +139,11 @@ pub fn handle_file_autocomplete(
             return Ok(true);
         }
         crossterm::event::KeyCode::Down => {
-            let new_sel = if selected < matches.len().saturating_sub(1) { selected + 1 } else { 0 };
+            let new_sel = if selected < matches.len().saturating_sub(1) {
+                selected + 1
+            } else {
+                0
+            };
             let new_scroll = clamp_scroll(new_sel, scroll_offset, FILE_POPUP_PAGE_SIZE);
             app.editor.autocomplete_mode = AutocompleteMode::File {
                 matches: matches.to_vec(),
@@ -128,9 +153,11 @@ pub fn handle_file_autocomplete(
             };
             return Ok(true);
         }
-        crossterm::event::KeyCode::Char(c) => {
+        crossterm::event::KeyCode::Char(c) if plain_char(key) == Some(c) => {
             let char_width = c.len_utf8();
-            app.editor.input_buffer.insert_str(app.editor.cursor_pos, c.encode_utf8(&mut [0; 4]));
+            app.editor
+                .input_buffer
+                .insert_str(app.editor.cursor_pos, c.encode_utf8(&mut [0; 4]));
             app.editor.cursor_pos += char_width;
             let query = get_query_after_char(&app.editor.input_buffer, '@');
             let new_matches = app.fuzzy_match_files(&query, show_hidden);
@@ -229,20 +256,32 @@ pub fn handle_skill_autocomplete(
             app.editor.autocomplete_mode = AutocompleteMode::None;
             return Ok(true);
         }
-        crossterm::event::KeyCode::Char('c') if key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL) => {
+        crossterm::event::KeyCode::Char('c')
+            if key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL) =>
+        {
             app.editor.input_buffer.clear();
             app.editor.cursor_pos = 0;
             app.editor.autocomplete_mode = AutocompleteMode::None;
             return Ok(true);
         }
-        crossterm::event::KeyCode::Char('k') if key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL) => {
+        crossterm::event::KeyCode::Char('k')
+            if key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL) =>
+        {
             app.editor.input_buffer.clear();
             app.editor.cursor_pos = 0;
             app.editor.autocomplete_mode = AutocompleteMode::None;
             return Ok(true);
         }
         crossterm::event::KeyCode::Up => {
-            let new_sel = if selected > 0 { selected - 1 } else { matches.len().saturating_sub(1) };
+            let new_sel = if selected > 0 {
+                selected - 1
+            } else {
+                matches.len().saturating_sub(1)
+            };
             let new_scroll = clamp_scroll(new_sel, scroll_offset, SKILL_POPUP_PAGE_SIZE);
             app.editor.autocomplete_mode = AutocompleteMode::Skill {
                 matches: matches.to_vec(),
@@ -252,7 +291,11 @@ pub fn handle_skill_autocomplete(
             return Ok(true);
         }
         crossterm::event::KeyCode::Down => {
-            let new_sel = if selected < matches.len().saturating_sub(1) { selected + 1 } else { 0 };
+            let new_sel = if selected < matches.len().saturating_sub(1) {
+                selected + 1
+            } else {
+                0
+            };
             let new_scroll = clamp_scroll(new_sel, scroll_offset, SKILL_POPUP_PAGE_SIZE);
             app.editor.autocomplete_mode = AutocompleteMode::Skill {
                 matches: matches.to_vec(),
@@ -261,17 +304,21 @@ pub fn handle_skill_autocomplete(
             };
             return Ok(true);
         }
-        crossterm::event::KeyCode::Char(c) => {
+        crossterm::event::KeyCode::Char(c) if plain_char(key) == Some(c) => {
             // Dismiss popup on space — user is typing their prompt
             if c == ' ' {
                 let char_width = c.len_utf8();
-                app.editor.input_buffer.insert_str(app.editor.cursor_pos, c.encode_utf8(&mut [0; 4]));
+                app.editor
+                    .input_buffer
+                    .insert_str(app.editor.cursor_pos, c.encode_utf8(&mut [0; 4]));
                 app.editor.cursor_pos += char_width;
                 app.editor.autocomplete_mode = AutocompleteMode::None;
                 return Ok(true);
             }
             let char_width = c.len_utf8();
-            app.editor.input_buffer.insert_str(app.editor.cursor_pos, c.encode_utf8(&mut [0; 4]));
+            app.editor
+                .input_buffer
+                .insert_str(app.editor.cursor_pos, c.encode_utf8(&mut [0; 4]));
             app.editor.cursor_pos += char_width;
             let query = get_query_after_char(&app.editor.input_buffer, '/');
             let new_matches = fuzzy_match_skills(&query, &app.config.skills);

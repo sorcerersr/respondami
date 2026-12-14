@@ -70,9 +70,19 @@ impl CompactionStrategy for LlmCompaction {
         }
 
         // Minimum floor: ensure at least MIN_KEEP_MESSAGES are preserved.
+        // Subagent-tagged messages are display-only and must not inflate the
+        // main-thread floor (review L-2).
         let kept_message_count = entries[cut_index..boundary_end]
             .iter()
-            .filter(|e| matches!(e, SessionEntry::Message { .. }))
+            .filter(|e| {
+                matches!(
+                    e,
+                    SessionEntry::Message {
+                        subagent_id: None,
+                        ..
+                    }
+                )
+            })
             .count();
         if kept_message_count < CompactionSettings::MIN_KEEP_MESSAGES {
             return Err(anyhow::anyhow!(
@@ -99,14 +109,8 @@ impl CompactionStrategy for LlmCompaction {
             ));
         }
 
-        // Get previous summary for incremental compaction
-        let previous_summary = entries.iter().rev().find_map(|e| {
-            if let SessionEntry::Compaction { summary, .. } = e {
-                Some(summary.clone())
-            } else {
-                None
-            }
-        });
+        // Get previous summary for incremental compaction (main-thread only — M-13)
+        let previous_summary = super::last_main_compaction_summary(&entries);
 
         // Extract file operations
         let (read_files, modified_files) =
@@ -165,11 +169,15 @@ impl CompactionStrategy for LlmCompaction {
 
 impl LlmCompaction {
     /// Estimate tokens from entries (used by `compute` which has no `SessionStore`).
-    fn estimate_tokens_from_entries(entries: &[SessionEntry], system_overhead: u32) -> u32 {
+    pub(crate) fn estimate_tokens_from_entries(
+        entries: &[SessionEntry],
+        system_overhead: u32,
+    ) -> u32 {
         // Try to get actual usage from the last Assistant message
         for entry in entries.iter().rev() {
             if let SessionEntry::Message {
                 message: AgentMessage::Assistant { usage, .. },
+                subagent_id: None,
                 ..
             } = entry
                 && let Some(u) = usage.as_ref()
@@ -181,14 +189,20 @@ impl LlmCompaction {
         // Fallback: character estimates + system overhead + image tokens
         let mut total: u32 = 0;
         for entry in entries {
-            if let SessionEntry::Message { message, .. } = entry {
+            if let SessionEntry::Message {
+                message,
+                subagent_id: None,
+                ..
+            } = entry
+            {
                 total += CompactionSettings::estimate_tokens(message.content());
-                if let AgentMessage::Tool { images, .. } = message {
-                    for img in images {
-                        total = total.saturating_add(crate::image::estimate_image_tokens(
-                            img.width, img.height,
-                        ));
-                    }
+                let images: &[crate::image::ImageContent] = match message {
+                    AgentMessage::Tool { images, .. } => images,
+                    _ => &[],
+                };
+                for img in images {
+                    total = total
+                        .saturating_add(crate::image::estimate_image_tokens(img.width, img.height));
                 }
             }
         }
@@ -222,13 +236,21 @@ impl LlmCompaction {
         for i in (start_index..end_index).rev() {
             let entry = &entries[i];
 
-            // Stop at compaction boundaries — never cut through previous compaction
-            if matches!(entry, SessionEntry::Compaction { .. }) {
+            // Stop at compaction boundaries — never cut through previous compaction.
+            // Subagent-tagged compactions are display-only and must not anchor
+            // the main cut (review M-1).
+            if matches!(
+                entry,
+                SessionEntry::Compaction {
+                    subagent_id: None,
+                    ..
+                }
+            ) {
                 break;
             }
 
             let tokens = match entry {
-                SessionEntry::Message { message, .. } => {
+                SessionEntry::Message { message, subagent_id: None, .. } => {
                     // Tool results must follow their tool calls — not valid cut points
                     if matches!(message, AgentMessage::Tool { .. }) {
                         continue;
@@ -238,7 +260,11 @@ impl LlmCompaction {
                 SessionEntry::ModelChange { .. } => 50,
                 SessionEntry::Session { .. }
                 | SessionEntry::Custom { .. }
-                | SessionEntry::Compaction { .. } => continue,
+                | SessionEntry::Compaction { .. }
+                | SessionEntry::Display { .. }
+                // Subagent-tagged messages are display-only: they must not
+                // consume the keep_recent_tokens budget (review M-1).
+                | SessionEntry::Message { .. } => continue,
             };
 
             accumulated += tokens;
@@ -299,7 +325,7 @@ impl LlmCompaction {
         for (i, entry) in entries[start_index..end_index].iter().enumerate() {
             let idx = start_index + i;
             match entry {
-                SessionEntry::Message { message, .. } => {
+                SessionEntry::Message { message, subagent_id: None, .. } => {
                     // Tool results must follow their tool calls — not valid cut points
                     if matches!(message, AgentMessage::Tool { .. }) {
                         continue;
@@ -311,7 +337,11 @@ impl LlmCompaction {
                 }
                 SessionEntry::Session { .. }
                 | SessionEntry::Custom { .. }
-                | SessionEntry::Compaction { .. } => continue,
+                | SessionEntry::Compaction { .. }
+                | SessionEntry::Display { .. }
+                // Subagent-tagged messages are display-only and must not be
+                // valid cut points (review L-1).
+                | SessionEntry::Message { .. } => continue,
             }
         }
 
@@ -351,12 +381,17 @@ impl LlmCompaction {
             if i >= cut_index {
                 break;
             }
-            if let SessionEntry::Message { message, .. } = entry {
+            if let SessionEntry::Message {
+                message,
+                subagent_id: None,
+                ..
+            } = entry
+            {
                 match message {
                     AgentMessage::System { content } => {
                         lines.push(format!("[System] {content}"));
                     }
-                    AgentMessage::User { content } => {
+                    AgentMessage::User { content, .. } => {
                         lines.push(format!("[User] {content}"));
                     }
                     AgentMessage::Assistant {
@@ -419,7 +454,11 @@ impl LlmCompaction {
             if i >= cut_index {
                 break;
             }
-            if let SessionEntry::Message { message, .. } = entry
+            if let SessionEntry::Message {
+                message,
+                subagent_id: None,
+                ..
+            } = entry
                 && let AgentMessage::Assistant {
                     content: blocks, ..
                 } = message

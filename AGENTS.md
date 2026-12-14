@@ -8,7 +8,7 @@ Critical decisions and known pitfalls. Read before modifying agent/streaming/TUI
 
 Rust TUI chat app for AI coding agents. Workspace with 3 crates: main app + 2 widget libraries.
 
-- **187 `.rs` files**, ~39.1K lines total
+- **200 `.rs` files**, ~49.1K lines total
 - **3 crates**: `respondami` (main), `ratatui-widgets` (reusable widgets), `ratatui-md` (markdown rendering)
 - **Key deps**: ratatui 0.30 (TUI), crossterm 0.29 (terminal), tokio 1 (async), tachyonfx (animations), mimalloc (allocator)
 
@@ -23,6 +23,7 @@ Rust TUI chat app for AI coding agents. Workspace with 3 crates: main app + 2 wi
 - **Tools**: Registry pattern in `src/tools/mod.rs` with `ToolHandler` trait. Tools: bash, read, write, edit, rtk, activate_skill
 - **Session**: JSONL persistence in `src/session/manager.rs` with fsync. Compaction via `CompactionStrategy` trait — VCC (algorithmic, LLM-free) is the default, LLM summarization is optional.
 - **Project dir**: `.respondami/` is auto-created at startup (`src/project_dir.rs`) with a `.gitignore` (`*` + negations for `skills/`, `hooks/`, `AGENTS.md`, `config.json`) so runtime artifacts stay out of `git status`. The app never overwrites an existing `.gitignore` there.
+- **Git hygiene**: Never `git add -f` (force-add) files that match `.gitignore` — ignored paths (`docs/reviews/`, `docs/plans/`, `.respondami/`, `*.jsonl`, etc.) are local artifacts by design. If an ignored file is already tracked, untrack it with `git rm --cached` instead of committing changes to it.
 - **Hooks**: Shell scripts at lifecycle points (`src/hooks/`). Discovered from `~/.config/respondami/hooks/` and `.respondami/hooks/`. Execute synchronously in agent loop — can inject context (exit 0), block actions (exit 2), or log errors (other codes).
 - **State modules**: UI state split into focused modules under `src/tui/` — `chat_state.rs` (messages + scroll), `editor_state.rs` (input buffer, history navigation), `agent_state.rs` (streaming + tool calls), `session_state.rs` (persistence), `modal_state.rs` (popups), `config_state.rs` (thinking/hook display), `ui_state.rs` (animation/effects).
 - **Context**: `src/context/token_tracker.rs` — TokenRateTracker for turn lifecycle (start/pause/finalize, char counting, provider correction).
@@ -53,7 +54,7 @@ Each app state composes layers: `InputLayer` → `NavigationLayer` → `StateTra
 cargo build                                    # debug build
 cargo run                                      # run the app
 cargo build --release                          # optimized build (LTO, strip)
-cargo test --workspace                         # all tests (1361 total)
+cargo test --workspace                         # all tests (1890 total)
 cargo clippy --all-targets --all-features      # must be clean (0 warnings)
 ```
 
@@ -82,7 +83,7 @@ cargo test --workspace                       # all tests pass
 
 ### Test Count
 
-`cargo test --workspace` should report **1361 tests** (1133 root + 44 ratatui-widgets + 184 ratatui-md). If the count drops, a test file was likely removed or renamed.
+`cargo test --workspace` should report **1890 tests** (1641 root + 53 ratatui-widgets + 196 ratatui-md). If the count drops, a test file was likely removed or renamed.
 
 ## Known Pitfalls
 
@@ -100,17 +101,18 @@ cargo test --workspace                       # all tests pass
 - Skill hooks fire **only while the skill is active**. They are registered on activation (agent-loop `activate_skill` into the local registry; TUI `SkillActivation` into `app.config.hook_registry`; `/skillname` via `App::activate_skill`) and re-derived from the skill files on session resume via `rebuild_hook_registry`. `register_skill_hooks` is idempotent (remove-then-add), so re-activation never double-fires and the TUI registry — the source every agent launch clones — always carries the active skills' hooks across compaction. `undo_turn_setup` re-syncs the registry to the restored skill set on rollback. `/new` clears them (directory hooks only); `reload_hooks` preserves them for the active set.
 - `ToolMatcher` (loader.rs) filters `PreToolUse`/`PostToolUse` skill hooks by tool name (case-insensitive regex). `None`/`*`/empty → `All`; a regex that fails to compile → `Never` (logged). A non-matching tool skips the hook entirely (no shell spawn, no TUI entry). Directory hooks are always `All`.
 - `execute_hook` sets `SKILL_NAME`/`SKILL_DIR` env vars for skill hooks only.
-- Model-context injection (G2): `UserPromptSubmit` and `PreToolUse` stdout are tail-appended to the user message / tool result the model sees (TUI stays clean; the augmented form is what's saved to the session and pushed to live context, so the byte-identical invariant holds). `PreCompact` stdout is captured into `App.pending_precompact_context` and appended to the compaction summary in `handle_compaction_result` (taken once, cleared on every outcome). `PostToolUse` stdout is injected as a separate, salient `user` message after the tool result (framed `[Hook instruction — <name>]`, persisted via `SaveHookInstruction`) — a blocked hook (exit 2) uses its stderr as the body, and a failed hook (other exit) injects nothing and logs a `warn!`. `format_hook_context` builds the `[hook: <name>]` blocks and skips empty stdout.
+- Hook stdout is **not** injected into model context (side-effects-only model). The only exceptions: `PreCompact` stdout is captured into `App.pending_precompact_context` and appended to the compaction summary in `handle_compaction_result` (taken once, cleared on every outcome); a blocked hook (exit 2) uses its stderr as the body for the block reason. `format_hook_context` builds the `[hook: <name>]` blocks for TUI display and skips empty stdout.
 - The pre-prompt `PreCompact` path (turn.rs) runs before deferring; a blocked hook calls `undo_turn_setup` (shared with `rollback_pending_turn`) and does not launch the agent.
 
 ### Image / Vision Support
 
-- The `read` tool is the only image ingestion path. It sniffs the MIME from magic bytes (never the extension), rejects animated GIFs (frame count via `0x2C` bytes), resizes to ≤2000px (Lanczos3, only when a dimension exceeds), re-encodes (JPEG→JPEG; PNG/GIF/WebP→PNG), caps at 4.5 MB, then base64-encodes into an `ImageContent` (`src/image.rs`).
+- Image ingestion is a single path: the `read` tool funnels through `process_image_bytes(&[u8])` (`src/image.rs`). The pipeline sniffs the MIME from magic bytes (never the extension), rejects animated GIFs (frame count via `0x2C` bytes), resizes to ≤2000px (Lanczos3, only when a dimension exceeds), re-encodes (JPEG→JPEG; PNG/GIF/WebP/BMP→PNG), caps at 4.5 MB, then base64-encodes into an `ImageContent` attached to the tool result.
 - The base64 is frozen at ingestion and stored inline in the JSONL. Re-injection at the wire is pure/deterministic (`agent_messages_to_provider_messages`), so the byte-prefix stays stable for vLLM prefix caching. `HistoryGuard` needs no change — the digest already covers the stable base64.
 - OpenAI completions can't carry images in tool results, so a tool message with images is followed by a synthetic `Message::User { content: "", images }` at the wire only (never persisted). The `read` tool card shows a text note with dimensions; no new TUI message type.
 - The `provider.vision` config (default `true`) gates in the agent loop (`apply_vision_gate`), not the tool — the tool stays config-agnostic. When off, image attachments are replaced with a text note so the model is never sent images it can't see. It lives in the `provider` block (per-model); a legacy top-level `vision` key is ignored.
 - `ToolHandler::execute` / `ToolRegistry::execute` return `anyhow::Result<ToolOutput>` where `ToolOutput { content, images }` (was `Result<String>`). Only `read` populates `images`.
 - `estimate_image_tokens(w,h) = 1600 + (w·h / 1024²) × 448` on post-resize dimensions; used in `token_estimation.rs` and the compaction fallback. Provider `prompt_tokens` corrects the running total.
+- **Removed (2026-11-18):** the three user-message image-paste experiments (arboard Ctrl+V, Kitty 5522 terminal-native paste, dropped image file paths) and the vte-based input layer were reverted. Images now enter only via the `read` tool. Old sessions with user-image JSONL lines still load (serde ignores the unknown `images` field on `AgentMessage::User`).
 
 ### Scroll Model
 
@@ -189,7 +191,7 @@ cargo test --workspace                       # all tests pass
 | `src/config.rs`          | Config loading from `~/.config/respondami/config.json`                 |
 | `src/commands.rs`        | Command palette commands and descriptions                              |
 | `src/history_guard.rs`   | Per-message digests + append-only prefix guard (vLLM cache stability)  |
-| `src/image.rs`           | Image normalization: `ImageContent`, `process_image`, MIME sniff, token estimate |
+| `src/image.rs`           | Image normalization: `ImageContent`, `process_image`/`process_image_bytes`, MIME sniff, token estimate |
 
 ### Provider Layer
 
@@ -308,7 +310,7 @@ cargo test --workspace                       # all tests pass
 | `src/hooks/loader.rs`          | Hook discovery, `ToolMatcher`, `Hook`/`HookRegistry` types     |
 | `src/hooks/executor.rs`        | Hook execution with context                     |
 | `src/context/mod.rs`           | Context module declarations                     |
-| `src/context/token_tracker.rs` | TokenRateTracker with EMA + provider correction |
+| `src/context/token_tracker.rs` | TokenRateTracker with provider correction |
 | `src/logging.rs`               | File-based logging setup                        |
 | `src/mouse.rs`                 | Mouse scroll enable/disable, scroll line count  |
 | `src/sse_debug.rs`             | SSE debugging utilities                         |
@@ -328,20 +330,20 @@ cargo test --workspace                       # all tests pass
 
 ## Test Files
 
-### Root Crate Tests (1133 tests)
+### Root Crate Tests (1520 tests)
 
 | Test File                                     | Coverage                                                         |
 | --------------------------------------------- | ---------------------------------------------------------------- |
 | `src/agent/mod_tests.rs`                      | Agent loop, system prompt building, canonical turn blocks, PostToolUse instruction framing, image strip (`image_removal_note`/`strip_images_from_tool`/`strip_seen_images`)        |
-| `src/agent/token_estimation_tests.rs`         | Token estimation from messages                          |
+| `src/agent/token_estimation_tests.rs`         | Token estimation from messages  |
 | `src/agent_events_tests.rs`                   | Agent event processing edge cases, `StripImages` handler  |
 | `src/agents_md_tests.rs`                      | AGENTS.md loading and parsing                           |
 | `src/commands_tests.rs`                       | Command palette commands                                |
 | `src/config_tests.rs`                         | Config loading and validation, `strip_images_after_view` default/parse  |
-| `src/context/token_tracker_tests.rs`          | Token rate tracking, EMA, provider correction           |
+| `src/context/token_tracker_tests.rs`          | Token rate tracking, provider correction           |
 | `src/event_loop_tests.rs`                     | Draw frame, compaction result handling, `handle_compaction_result` usage reset, post-compaction image strip, `poll_compaction_task` (not finished / idle / pending-turn launch) |
-| `src/history_guard_tests.rs`                  | Message digests, append-only prefix guard, ephemeral skip, image byte-stability, strip one-time drift |
-| `src/image_tests.rs`                          | MIME sniff, process_image (png/jpeg/gif/webp), animated-GIF reject, resize, token estimate |
+| `src/history_guard_tests.rs`                  | Message digests, append-only prefix guard, ephemeral skip, image byte-stability (tool), strip one-time drift |
+| `src/image_tests.rs`                          | MIME sniff (incl. BMP), process_image (png/jpeg/gif/webp/bmp), process_image_bytes parity, animated-GIF reject, resize, token estimate |
 | `src/hooks/executor_tests.rs`                 | Hook execution, exit codes, context                     |
 | `src/hooks/loader_tests.rs`                   | Hook discovery from directories                         |
 | `src/key_handler/command_palette_tests.rs`  | Command palette navigation and scroll clamping  |
@@ -352,7 +354,7 @@ cargo test --workspace                       # all tests pass
 | `src/logging_tests.rs`                        | Logging initialization                                  |
 | `src/provider/finalize_tool_calls_tests.rs`   | Streaming tool-call filtering (empty/unparseable drops) |
 | `src/provider/llamacpp_tests.rs`              | LlamaCpp provider, request building                     |
-| `src/provider/mod_tests.rs`                   | Provider trait, error classification, tool call parsing |
+| `src/provider/mod_tests.rs`                   | Provider trait, error classification, tool call parsing, tool-image synthetic user |
 | `src/provider/sse_tests.rs`                   | SSE parsing, cancellation                               |
 | `src/session/compaction_tests.rs`             | Compaction engine, LlmCompaction helpers, active-skill re-injection (`format_active_skills`) |
 | `src/session/compaction/vcc_tests.rs`         | VccCompaction end-to-end compute (NoopProvider)        |
@@ -363,13 +365,13 @@ cargo test --workspace                       # all tests pass
 | `src/session/compaction/vcc/brief_tests.rs`     | VCC compile_brief, cap_brief                           |
 | `src/session/compaction/vcc/rank_tests.rs`      | VCC block scoring + ranked selection                   |
 | `src/session/compaction/vcc/merge_tests.rs`     | VCC merge_previous, strip_active_skills                |
-| `src/session/entry_tests.rs`                  | Session entry serialization                             |
-| `src/session/manager_tests.rs`                | Session CRUD, context building, last request usage, `strip_tool_images`  |
+| `src/session/entry_tests.rs`                  | Session entry serialization (incl. tool image serde, backward-compat)  |
+| `src/session/manager_tests.rs`                | Session CRUD, context building, last request usage, `strip_tool_images` (tool by ID)  |
 | `src/skills_tests.rs`                         | Skill discovery, loading, prompt formatting             |
 | `src/sse_debug_tests.rs`                      | SSE debug utilities                                     |
 | `src/tools/activate_skill_tests.rs`           | activate_skill tool                                     |
 | `src/tools/mod_tests.rs`                  | CancelGuard (new/clones/cancel propagation)   |
-| `src/tools/bash_tests.rs`                     | Bash tool execution, truncation, cancellation (pre-cancelled, mid-execution, success) |
+| `src/tools/bash_tests.rs`                     | Bash tool execution, truncation, cancellation (pre-cancelled, mid-execution, success), timeout enforcement (kill, output + retry hint), background-grandchild bound (symmetric + asymmetric pipe holder) |
 | `src/tools/edit_diff_tests.rs`                | Diff generation for edit tool                           |
 | `src/tools/file_queue_tests.rs`               | File queue operations                                   |
 | `src/tools/read_tests.rs`                     | Read tool with offset/limit                             |
@@ -379,9 +381,9 @@ cargo test --workspace                       # all tests pass
 | `src/tui/app_tests.rs`                        | App state, message helpers, token usage, session reset  |
 | `src/tui/autocomplete_tests.rs`               | File and skill autocomplete                             |
 | `src/tui/editor/commands_tests.rs`            | Editor commands                                         |
-| `src/tui/editor/cursor_tests.rs`              | Cursor movement and wrapping                            |
+| `src/tui/editor/cursor_tests.rs`              | Cursor movement, wrapping  |
 | `src/tui/editor/discovery_tests.rs`           | File discovery for autocomplete, always-visible (force-include) patterns |
-| `src/tui/editor/wrap_tests.rs`                | Text wrapping                                           |
+| `src/tui/editor/wrap_tests.rs`                | Text wrapping  |
 | `src/tui/hook_display_tests.rs`               | Hook display modes                                      |
 | `src/tui/layout_tests.rs`                     | Layout calculations, input area height                  |
 | `src/tui/messages/hook_message_tests.rs`      | Hook message rendering                                  |
@@ -394,7 +396,7 @@ cargo test --workspace                       # all tests pass
 | `src/tui/status_bar_tests.rs`                 | Status bar rendering                                    |
 | `src/tui/thinking_display_tests.rs`           | Thinking display toggle                                 |
 | `src/tui/tracker_tests.rs`                    | Token tracker display                                   |
-| `src/turn_tests.rs`                           | Pre-prompt deferral, in-progress guards, pending-turn rollback, `/skillname` header persistence |
+| `src/turn_tests.rs`                           | Pre-prompt deferral, in-progress guards, pending-turn rollback, `/skillname` header persistence  |
 
 ### Widget Crate Tests
 

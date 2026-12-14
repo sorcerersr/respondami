@@ -1,4 +1,7 @@
 target/
+target-container/
+.hook_state
+*.jsonl
 .respondami/sessions/
 .respondami/logs/
 .planning/
@@ -7,3 +10,4 @@ docs/reviews/
 findings.md
 progress.md
 task_plan.md
+!src/planning/templates/*.md

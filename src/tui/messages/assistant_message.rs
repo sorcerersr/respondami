@@ -6,8 +6,8 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use ratatui_md::{render_block, HeightAware, MarkdownRenderer};
 use crate::tui::theme::Theme;
+use ratatui_md::{HeightAware, MarkdownRenderer, render_block};
 
 /// An assistant response message. Rendered as markdown content blocks.
 #[derive(Debug, Clone)]
@@ -28,7 +28,7 @@ impl HeightAware for AssistantMessage {
 
 impl AssistantMessage {
     /// Render this message into the given buffer area.
-    /// Renders all blocks in full (no clipping — `ScrollView` handles viewport).
+    /// Renders into `area`, which the caller sizes to `height()`; rows beyond `area.height` are clipped — `height()` must never under-count.
     pub fn render_into(&self, area: Rect, buf: &mut Buffer, theme: &Theme) {
         if area.width == 0 || area.height == 0 || self.content.is_empty() {
             return;

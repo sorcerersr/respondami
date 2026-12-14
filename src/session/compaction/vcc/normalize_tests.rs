@@ -1,8 +1,8 @@
 //! Tests for VCC normalization.
 
 use super::normalize::{
-    clip, collapse_skill_text, non_empty_lines, normalize_entries, parse_exit_code, sanitize,
-    VccBlock,
+    VccBlock, clip, collapse_skill_text, non_empty_lines, normalize_entries, parse_exit_code,
+    sanitize,
 };
 use crate::session::{AgentMessage, SessionEntry, ToolCall};
 
@@ -11,7 +11,10 @@ fn user_entry(text: &str) -> SessionEntry {
 }
 
 fn assistant_entry(text: &str) -> SessionEntry {
-    SessionEntry::new_message(None, AgentMessage::assistant(text.to_string(), String::new(), vec![], None))
+    SessionEntry::new_message(
+        None,
+        AgentMessage::assistant(text.to_string(), String::new(), vec![], None),
+    )
 }
 
 fn bash_call_entry(id: &str, command: &str) -> SessionEntry {
@@ -20,13 +23,22 @@ fn bash_call_entry(id: &str, command: &str) -> SessionEntry {
         name: "bash".to_string(),
         arguments: serde_json::json!({ "command": command }),
     };
-    SessionEntry::new_message(None, AgentMessage::assistant(String::new(), String::new(), vec![tc], None))
+    SessionEntry::new_message(
+        None,
+        AgentMessage::assistant(String::new(), String::new(), vec![tc], None),
+    )
 }
 
 fn bash_result_entry(id: &str, result: &str) -> SessionEntry {
     SessionEntry::new_message(
         None,
-        AgentMessage::tool(id.to_string(), "bash".to_string(), serde_json::json!({}), result.to_string(), vec![]),
+        AgentMessage::tool(
+            id.to_string(),
+            "bash".to_string(),
+            serde_json::json!({}),
+            result.to_string(),
+            vec![],
+        ),
     )
 }
 
@@ -118,7 +130,11 @@ fn normalize_bash_pairs_call_and_result() {
     let blocks = normalize_entries(&entries);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
-        VccBlock::Bash { command, output, exit_code } => {
+        VccBlock::Bash {
+            command,
+            output,
+            exit_code,
+        } => {
             assert_eq!(command, "ls -la");
             assert!(output.contains("file1"));
             assert_eq!(*exit_code, Some(0));
@@ -133,7 +149,11 @@ fn normalize_unpaired_bash_emitted_empty() {
     let blocks = normalize_entries(&entries);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
-        VccBlock::Bash { command, output, exit_code } => {
+        VccBlock::Bash {
+            command,
+            output,
+            exit_code,
+        } => {
             assert_eq!(command, "echo hi");
             assert_eq!(output, "");
             assert_eq!(*exit_code, None);
@@ -154,7 +174,11 @@ fn normalize_unpaired_bash_keeps_call_position() {
     let blocks = normalize_entries(&entries);
     assert_eq!(blocks.len(), 3);
     match &blocks[1] {
-        VccBlock::Bash { command, output, exit_code } => {
+        VccBlock::Bash {
+            command,
+            output,
+            exit_code,
+        } => {
             assert_eq!(command, "echo hi");
             assert_eq!(output, "");
             assert_eq!(*exit_code, None);
@@ -174,7 +198,11 @@ fn normalize_bash_result_fills_placeholder_in_place() {
     let blocks = normalize_entries(&entries);
     assert_eq!(blocks.len(), 3);
     match &blocks[1] {
-        VccBlock::Bash { command, output, exit_code } => {
+        VccBlock::Bash {
+            command,
+            output,
+            exit_code,
+        } => {
             assert_eq!(command, "ls");
             assert!(output.contains("file1"));
             assert_eq!(*exit_code, Some(0));

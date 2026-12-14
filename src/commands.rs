@@ -4,7 +4,7 @@
 //! resume), display toggles (thinking, reasoning), model switching, and quit.
 
 use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::Backend;
 
 use crate::config::Config;
 use crate::session::SessionStore;
@@ -19,12 +19,17 @@ use super::turn::run_turn_with_input;
 /// # Errors
 ///
 /// - Session persistence errors (file I/O).
-/// - Agent streaming errors during compaction.
-pub async fn execute_palette_command(
+/// - Provider build errors (`"model"` and `"compact"` arms).
+/// - Config persistence errors on toggle arms (`"thinking"`, `"tool_output"`,
+///   `"hook_mode"`).
+pub async fn execute_palette_command<B: Backend>(
     app: &mut App,
     cmd_id: &str,
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
-) -> anyhow::Result<bool> {
+    terminal: &mut Terminal<B>,
+) -> anyhow::Result<bool>
+where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     match cmd_id {
         "new" => {
             // Guarded: a finished compaction plan applied to the replaced
@@ -36,6 +41,9 @@ pub async fn execute_palette_command(
             } else {
                 app.session.session_store = SessionStore::new(&app.config.cwd);
                 app.chat.chat_messages.clear();
+                // Content replaced at a possibly-equal length: the length
+                // resync cannot detect it, so invalidate every cached height.
+                app.chat.heights.invalidate_all();
                 app.active_skills.clear();
                 // No skills active — the registry is directory hooks only.
                 app.config.hook_registry = crate::hooks::rebuild_hook_registry(
@@ -43,8 +51,10 @@ pub async fn execute_palette_command(
                     &app.active_skills,
                     &Config::config_dir(),
                     &app.config.cwd,
-                );
+                )
+                .await;
                 app.session.reset_for_new_session();
+                app.text_loop_detector.reset();
             }
         }
         "resume" => {
@@ -79,7 +89,21 @@ pub async fn execute_palette_command(
             // union); the fetch also refreshes the live model's loaded/vision/ctx.
             let provider = crate::agent::build_provider(&app.config.config)
                 .map_err(|e| anyhow::anyhow!("Failed to build provider: {e}"))?;
-            let discovered = provider.list_models().await.unwrap_or_default();
+            let discovered = match provider.list_models().await {
+                Ok(models) => models,
+                Err(e) => {
+                    // Review L-30: surface the error instead of silently
+                    // replacing it with an empty list.
+                    tracing::warn!("Failed to fetch models from provider: {e}");
+                    app.add_system_message(&format!(
+                        "Failed to fetch models from provider: {e}"
+                    ));
+                    // Skip the "No models available" message — the fetch error
+                    // is already surfaced above.
+                    app.chat.auto_scroll = true;
+                    return Ok(true);
+                }
+            };
 
             let is_llamacpp = matches!(
                 app.config.config.provider.settings,
@@ -180,7 +204,8 @@ pub async fn execute_palette_command(
                 &app.active_skills,
                 &Config::config_dir(),
                 &app.config.cwd,
-            );
+            )
+            .await;
             app.add_system_message(&format!(
                 "Hooks reloaded: {} active",
                 app.config.hook_registry.total_count()
@@ -221,16 +246,20 @@ pub async fn execute_compact(app: &mut App, keep: Option<usize>) -> anyhow::Resu
         return Ok(false);
     }
 
+    // Build the provider BEFORE any state change: a build failure must not
+    // leave a phantom `Compacting` state or a misleading transcript message
+    // (review finding H-2 in the M-20 fix review).
+    let entries = app.session.session_store.entries().to_vec();
+    let live_config = app.config.live_config();
+    let engine = crate::session::CompactionEngine::from_config(&live_config);
+    let provider = crate::agent::build_provider(&live_config)?;
+
     // Close the prompt/palette, show "Compacting..." message, and spawn the
     // strategy's compute task in the background.
     app.modal.state = AppState::Compacting;
     app.add_system_message("Compacting session context...");
     app.chat.auto_scroll = true;
 
-    let entries = app.session.session_store.entries().to_vec();
-    let live_config = app.config.live_config();
-    let engine = crate::session::CompactionEngine::from_config(&live_config);
-    let provider = crate::agent::build_provider(&live_config)?;
     let config = live_config;
     let cwd = app.config.cwd.clone();
     let skills = app.config.skills.clone();

@@ -10,13 +10,14 @@
 //!
 //! Uses existing cursor functions from `crate::tui::editor`.
 
-use crossterm::event::KeyEvent;
-use crate::tui::editor::{
-    cursor_backspace, cursor_delete, cursor_end, cursor_home, cursor_left,
-    cursor_right, cursor_up_visual, cursor_down_visual,
-};
-use crate::tui::editor::wrap::{build_visual_lines, cursor_visual_pos};
+use crate::key_handler::plain_char;
 use crate::tui::App;
+use crate::tui::editor::wrap::{build_visual_lines, cursor_visual_pos};
+use crate::tui::editor::{
+    cursor_backspace, cursor_delete, cursor_down_visual, cursor_end, cursor_home, cursor_left,
+    cursor_right, cursor_up_visual,
+};
+use crossterm::event::KeyEvent;
 
 /// Configuration for the `InputLayer`.
 #[derive(Debug, Default)]
@@ -40,7 +41,10 @@ impl std::fmt::Debug for InputLayer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("InputLayer")
             .field("config", &self.config)
-            .field("at_trigger", &self.at_trigger.as_ref().map(|_| "Some(callback)"))
+            .field(
+                "at_trigger",
+                &self.at_trigger.as_ref().map(|_| "Some(callback)"),
+            )
             .finish()
     }
 }
@@ -71,7 +75,12 @@ impl InputLayer {
     pub fn handle(&mut self, app: &mut App, key: &KeyEvent) -> anyhow::Result<bool> {
         match key.code {
             crossterm::event::KeyCode::Enter => self.handle_enter(app, key.modifiers),
-            crossterm::event::KeyCode::Char(c) => self.handle_char(app, c),
+            // Only plain chars insert text (review M-18): Ctrl+W must not
+            // insert `w` (word-delete is not implemented; the key is
+            // ignored), Ctrl+A/E/U/K must not corrupt the draft.
+            crossterm::event::KeyCode::Char(c) if plain_char(key) == Some(c) => {
+                self.handle_char(app, c)
+            }
             crossterm::event::KeyCode::Backspace => {
                 self.handle_backspace(app);
                 Ok(false)
@@ -125,10 +134,9 @@ impl InputLayer {
 
     fn handle_char(&mut self, app: &mut App, c: char) -> anyhow::Result<bool> {
         let char_width = c.len_utf8();
-        app.editor.input_buffer.insert_str(
-            app.editor.cursor_pos,
-            c.encode_utf8(&mut [0; 4]),
-        );
+        app.editor
+            .input_buffer
+            .insert_str(app.editor.cursor_pos, c.encode_utf8(&mut [0; 4]));
         app.editor.cursor_pos += char_width;
 
         // Check for triggers (only when cursor is at end)
@@ -140,7 +148,11 @@ impl InputLayer {
             }
         } else if self.config.enable_at_trigger {
             // Extract show_hidden from current autocomplete mode
-            if let crate::tui::AutocompleteMode::File { matches, show_hidden, .. } = &app.editor.autocomplete_mode
+            if let crate::tui::AutocompleteMode::File {
+                matches,
+                show_hidden,
+                ..
+            } = &app.editor.autocomplete_mode
                 && !matches.is_empty()
             {
                 // Update autocomplete matches as user types

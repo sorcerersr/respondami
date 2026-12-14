@@ -4,6 +4,30 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-13
+
+### Highlights
+
+- **SDD mode** — a first-class spec-driven-development work mode: refine → plan → implement → review, with the plan persisted under `.respondami/planning/`
+- **Subagents** — a new `agent` tool delegates focused work to isolated subagents with two built-ins (review, research); live subagent cards, status-bar state, and tokens counted in cumulative usage
+- **Self-healing agent** — detection and recovery from thinking-spiral, text-echo, and degenerate tool-call loops, plus retry on transient provider 400s
+- **Hardening sweep** — a full review-remediation pass (66 findings): tool limits, atomic writes, terminal-restore guarantees, hook robustness
+
+### Features
+
+- Agent: subagent tool with review/research built-ins; in-place context compaction and loop recovery for subagents; subagents receive skills list and AGENTS.md
+- Agent: loop detection + recovery (thinking spiral, text echo, degenerate tool calls); transient-400 retry
+- Session: resumed sessions are faithful to how they were left; subagent entries excluded from main compaction
+- TUI: subagent cards + status-bar state; auto-compact status bar on overflow; read line ranges; skill names color-coded by source; per-message height caching (perf)
+- Image: BMP input accepted, re-encoded to PNG
+
+### Bug Fixes
+
+- TUI: prompt visibility, block cursor placement, empty text blocks, unified height computation
+- Tools: bash output cap, process-group kill on timeout, hardened read limits, atomic writes
+- Provider: SSE error robustness; ratatui-md height/rendering corrections
+- Misc: terminal restored on every exit path; hooks hardened against misbehaving scripts; key-handler shortcuts gated while busy
+
 ## [0.3.0] - 2026-11-01
 
 ### Features

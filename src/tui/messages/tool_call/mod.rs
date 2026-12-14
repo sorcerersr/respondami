@@ -11,18 +11,31 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
+use crate::agent::token_estimation::TokenEstimator;
+use crate::tui::theme::Theme;
 use ratatui_md::HeightAware;
 use ratatui_widgets::FilledHeaderBar;
-use crate::tui::theme::Theme;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 mod bash;
 mod edit;
 mod read;
+mod subagent;
 mod unknown;
 mod write;
 
+use read::{read_observed_range, read_range_from_args, read_range_meta};
+
 #[cfg(test)]
 mod mod_tests;
+#[cfg(test)]
+mod read_tests;
+#[cfg(test)]
+mod subagent_render_tests;
+#[cfg(test)]
+mod subagent_tests;
+#[cfg(test)]
+mod truncation_tests;
 
 #[doc(inline)]
 pub use bash::BashToolCall;
@@ -31,12 +44,174 @@ pub use edit::EditToolCall;
 #[doc(inline)]
 pub use read::ReadToolCall;
 #[doc(inline)]
+pub use subagent::{NestedToolCall, SubagentStatus, SubagentToolCall, TranscriptEntry};
+#[doc(inline)]
 pub use unknown::UnknownToolCall;
 #[doc(inline)]
 pub use write::WriteToolCall;
 
 /// Maximum number of content lines to show before truncating.
 pub const MAX_CONTENT_LINES: usize = 10;
+
+/// The marker a truncated header or target carries.
+const ELLIPSIS: char = '…';
+
+/// Which end of a target is **cut** when it does not fit its column budget.
+///
+/// The variants name the removed end, matching the helpers they dispatch to:
+/// `TruncCut::Head` → [`head_truncate`], `TruncCut::Tail` → [`tail_truncate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TruncCut {
+    /// Cut the head, keep the tail (`…tail`) — for paths, where the filename matters most.
+    Head,
+    /// Cut the tail, keep the head (`head…`) — for commands, where the leading verb matters.
+    Tail,
+}
+
+/// The cut for a tool's target: paths lose their head (the filename matters),
+/// everything else loses its tail (the leading verb does).
+#[must_use]
+pub(crate) fn trunc_cut_for(tool_name: &str) -> TruncCut {
+    if matches!(tool_name, "read" | "write" | "edit") {
+        TruncCut::Head
+    } else {
+        TruncCut::Tail
+    }
+}
+
+/// Truncate `s` to at most `budget` display columns, keeping its **tail**.
+///
+/// Prefixes a `…` and cuts on a `/` boundary when one falls inside the
+/// budget, so a path segment is never split mid-name; with no `/` available it
+/// falls back to a raw character cut. Returns `s` unchanged when it already
+/// fits, and the empty string when `budget` is 0.
+///
+/// The cut is measured with [`UnicodeWidthStr::width`] — the same measure the
+/// budget is stated in. A sum of per-character widths disagrees with it in both
+/// directions: an emoji plus a variation selector is *wider* as a string than as
+/// chars (`❤️` is 2 columns, not 1 + 0), which would overflow the budget, while
+/// a ZWJ sequence is *narrower* (a family emoji is 2 columns, not 6), which would
+/// waste it. Keycap sequences happen to agree either way.
+#[must_use]
+pub(crate) fn head_truncate(s: &str, budget: usize) -> String {
+    if s.width() <= budget {
+        return s.to_string();
+    }
+    if budget == 0 {
+        return String::new();
+    }
+    let room = budget.saturating_sub(ELLIPSIS.width().unwrap_or(1));
+    let mut start = s.len();
+    let mut acc = 0usize;
+    for (idx, ch) in s.char_indices().rev() {
+        let w = ch.width().unwrap_or(1);
+        if acc + w > room {
+            break;
+        }
+        acc += w;
+        start = idx;
+    }
+    // Re-measure the kept tail and drop leading characters until it truly fits:
+    // the per-char sum can *under*-count a grapheme cluster.
+    while start < s.len() && s[start..].width() > room {
+        let Some(ch) = s[start..].chars().next() else {
+            break;
+        };
+        start += ch.len_utf8();
+    }
+    let tail = &s[start..];
+    // Prefer a `/` boundary: dropping the leading partial segment costs a few
+    // columns but keeps every surviving name intact.
+    let cut = match tail.find('/') {
+        Some(pos) if pos + 1 < tail.len() => &tail[pos + 1..],
+        _ => tail,
+    };
+    format!("{ELLIPSIS}{cut}")
+}
+
+/// Truncate `s` to at most `budget` display columns, keeping its **head**.
+///
+/// Suffixes a `…`. Returns `s` unchanged when it already fits, and the empty
+/// string when `budget` is 0.
+///
+/// Measured with [`UnicodeWidthStr::width`], as in [`head_truncate`]: the budget
+/// and the cut have to come from the same measure or the contract does not hold.
+#[must_use]
+pub(crate) fn tail_truncate(s: &str, budget: usize) -> String {
+    if s.width() <= budget {
+        return s.to_string();
+    }
+    if budget == 0 {
+        return String::new();
+    }
+    let room = budget.saturating_sub(ELLIPSIS.width().unwrap_or(1));
+    let mut end = 0usize;
+    let mut acc = 0usize;
+    for (idx, ch) in s.char_indices() {
+        let w = ch.width().unwrap_or(1);
+        if acc + w > room {
+            break;
+        }
+        acc += w;
+        end = idx + ch.len_utf8();
+    }
+    // Re-measure and back off while the candidate is still too wide, for the
+    // same under-counting reason as in `head_truncate`.
+    while end > 0 && s[..end].width() > room {
+        end = s[..end].char_indices().next_back().map_or(0, |(i, _)| i);
+    }
+    format!("{}{ELLIPSIS}", &s[..end])
+}
+
+/// Compose a tool-card header that fits `width` display columns.
+///
+/// `prefix` and `suffix` are kept verbatim; `target` absorbs whatever is left,
+/// cut per `cut`. `FilledHeaderBar` drops overflowing characters silently, so
+/// the cut has to happen here, before the string is built. The suffix is
+/// dropped before the target is truncated: a range that cannot fit is
+/// meaningless, a truncated path still is.
+#[must_use]
+pub(crate) fn compose_header(
+    prefix: &str,
+    target: &str,
+    suffix: &str,
+    width: usize,
+    cut: TruncCut,
+) -> String {
+    // The widget writes header text starting at column 1 (inside the border).
+    let usable = width.saturating_sub(1);
+    if usable == 0 {
+        return String::new();
+    }
+    let prefix_w = prefix.width();
+    if prefix_w + target.width() + suffix.width() <= usable {
+        return format!("{prefix}{target}{suffix}");
+    }
+    let keep_suffix = prefix_w + suffix.width() <= usable;
+    let suffix_w = usize::from(keep_suffix) * suffix.width();
+    let budget = usable.saturating_sub(prefix_w).saturating_sub(suffix_w);
+    let shown = match cut {
+        TruncCut::Head => head_truncate(target, budget),
+        TruncCut::Tail => tail_truncate(target, budget),
+    };
+    let mut out = String::with_capacity(prefix.len() + shown.len() + suffix.len());
+    out.push_str(prefix);
+    out.push_str(&shown);
+    if keep_suffix {
+        out.push_str(suffix);
+    }
+    out
+}
+
+/// Truncate `s` to at most `budget` display columns, cutting the end selected
+/// by `cut`.
+#[must_use]
+pub(crate) fn truncate_to(s: &str, budget: usize, cut: TruncCut) -> String {
+    match cut {
+        TruncCut::Head => head_truncate(s, budget),
+        TruncCut::Tail => tail_truncate(s, budget),
+    }
+}
 
 /// Duration of the stretch animation for new tool calls.
 pub const ANIMATION_DURATION: Duration = Duration::from_millis(400);
@@ -63,6 +238,9 @@ pub enum ToolCallVariant {
     Edit(EditToolCall),
     Bash(BashToolCall),
     Unknown(UnknownToolCall),
+    /// A subagent run (the `agent` tool): pinned status bar + nested
+    /// transcript, streamed live from the child agent loop.
+    Subagent(SubagentToolCall),
 }
 
 /// Build content lines for a non-pending tool call.
@@ -120,7 +298,10 @@ fn build_content_lines(
         ))];
         let start = total - MAX_CONTENT_LINES;
         for line in &content_lines[start..] {
-            lines.push(Line::from(Span::styled(line.clone(), theme.tool_content_style())));
+            lines.push(Line::from(Span::styled(
+                line.clone(),
+                theme.tool_content_style(),
+            )));
         }
         if let Some(meta) = meta {
             lines.push(Line::from(Span::styled(meta, theme.tool_meta_style())));
@@ -134,7 +315,10 @@ fn build_content_lines(
 
 /// Build content lines for a pending tool call.
 fn build_pending_content_lines(output: &str, theme: &Theme) -> Vec<Line<'static>> {
-    let output_lines: Vec<String> = output.lines().map(std::string::ToString::to_string).collect();
+    let output_lines: Vec<String> = output
+        .lines()
+        .map(std::string::ToString::to_string)
+        .collect();
     if output_lines.is_empty() {
         return vec![Line::from(Span::styled(
             "⋯ executing".to_string(),
@@ -153,11 +337,17 @@ fn build_pending_content_lines(output: &str, theme: &Theme) -> Vec<Line<'static>
         )));
         let start = total - MAX_CONTENT_LINES;
         for line in &output_lines[start..] {
-            lines.push(Line::from(Span::styled(line.clone(), theme.tool_content_style())));
+            lines.push(Line::from(Span::styled(
+                line.clone(),
+                theme.tool_content_style(),
+            )));
         }
     } else {
         for line in &output_lines {
-            lines.push(Line::from(Span::styled(line.clone(), theme.tool_content_style())));
+            lines.push(Line::from(Span::styled(
+                line.clone(),
+                theme.tool_content_style(),
+            )));
         }
     }
 
@@ -177,12 +367,29 @@ impl HeightAware for ToolCallMessage {
             return 4;
         }
 
+        // Subagent card: height is computed from the card's own body lines
+        // (the status bar is always visible). The live body is capped at
+        // SUBAGENT_MAX_CONTENT_LINES; the finished body is the whole result.
+        //
+        // The gate mirrors `render_into` exactly (`has_final_result`, not
+        // `status`), so the cached height always matches what gets drawn.
+        //
+        // The estimator only affects the *text* of a reasoning row, never its
+        // line count, so the cold-start default is enough here.
+        if let ToolCallVariant::Subagent(msg) = &self.variant {
+            let theme = Theme::gh_dark();
+            let content = if msg.has_final_result() {
+                msg.final_lines(&theme)
+            } else {
+                msg.content_lines(&theme, &TokenEstimator::default(), width)
+            };
+            let header = msg.header_text();
+            let widget = FilledHeaderBar::new(&header).content(content);
+            return widget.height(width);
+        }
+
         // Pending tool calls
-        if let ToolCallVariant::Pending {
-            output,
-            ..
-        } = &self.variant
-        {
+        if let ToolCallVariant::Pending { output, .. } = &self.variant {
             let content_lines = build_pending_content_lines(output, &Theme::gh_dark());
             let widget = FilledHeaderBar::new("pending").content(content_lines);
             return widget.height(width);
@@ -216,7 +423,13 @@ impl HeightAware for ToolCallMessage {
                 msg.has_error,
                 msg.cancelled,
                 msg.is_expanded(),
-                None,
+                // Review M-23: assume the rtk meta line is present when an
+                // original command was recorded. `render_into` only shows it
+                // when `rtk_active` is false, but over-reserving one row is
+                // safe (never clips) while under-reserving clips the last row.
+                msg.rtk_original
+                    .as_ref()
+                    .map(|_| format!("(→ {})", msg.command)),
             ),
             ToolCallVariant::Unknown(msg) => (
                 msg.content_lines(),
@@ -225,6 +438,7 @@ impl HeightAware for ToolCallMessage {
                 msg.is_expanded(),
                 None,
             ),
+            ToolCallVariant::Subagent(_) => unreachable!("subagent handled above"),
             ToolCallVariant::Pending { .. } => unreachable!(),
         };
 
@@ -233,7 +447,11 @@ impl HeightAware for ToolCallMessage {
         let collapsed = content.is_none();
         let content_lines_for_height = content.unwrap_or_default();
 
-        let header_text = if cancelled { "⚠ cancelled".to_string() } else { "tool".to_string() };
+        let header_text = if cancelled {
+            "⚠ cancelled".to_string()
+        } else {
+            "tool".to_string()
+        };
 
         let widget = FilledHeaderBar::new(&header_text)
             .content(content_lines_for_height)
@@ -243,8 +461,21 @@ impl HeightAware for ToolCallMessage {
 }
 
 impl ToolCallMessage {
-    pub fn render_into(&self, area: Rect, buf: &mut Buffer, theme: &Theme, rtk_active: bool) {
+    pub fn render_into(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        theme: &Theme,
+        rtk_active: bool,
+        est: &TokenEstimator,
+    ) {
         if area.width == 0 || area.height == 0 {
+            return;
+        }
+
+        // Subagent card: pinned status bar + nested transcript.
+        if let ToolCallVariant::Subagent(msg) = &self.variant {
+            msg.render_into(area, buf, theme, est);
             return;
         }
 
@@ -267,7 +498,13 @@ impl ToolCallMessage {
                 raw_target
             };
 
-            let header_text = format!("{tool_name}: {target}");
+            let header_text = compose_header(
+                &format!("{tool_name}: "),
+                &target,
+                &pending_header_suffix(tool_name, tool_args),
+                area.width as usize,
+                trunc_cut_for(tool_name),
+            );
             let content_lines = build_pending_content_lines(output, theme);
             let widget = FilledHeaderBar::new(&header_text)
                 .header_color(theme.tool_header_color(tool_name, false, false))
@@ -309,18 +546,26 @@ impl ToolCallMessage {
             ),
             ToolCallVariant::Bash(msg) => {
                 let (target, meta) = if rtk_active {
-                    let display = if msg.command.starts_with("rtk") || msg.command.starts_with("rtk ") {
-                        msg.command.clone()
-                    } else {
-                        format!("rtk {}", msg.command)
-                    };
+                    let display =
+                        if msg.command.starts_with("rtk") || msg.command.starts_with("rtk ") {
+                            msg.command.clone()
+                        } else {
+                            format!("rtk {}", msg.command)
+                        };
                     (display, None)
                 } else if let Some(ref original) = msg.rtk_original {
                     (original.clone(), Some(format!("(→ {})", msg.command)))
                 } else {
                     (msg.command.clone(), None)
                 };
-                ("bash", target, meta, msg.has_error, msg.cancelled, msg.is_expanded())
+                (
+                    "bash",
+                    target,
+                    meta,
+                    msg.has_error,
+                    msg.cancelled,
+                    msg.is_expanded(),
+                )
             }
             ToolCallVariant::Unknown(msg) => (
                 "unknown",
@@ -330,6 +575,7 @@ impl ToolCallMessage {
                 msg.cancelled,
                 msg.is_expanded(),
             ),
+            ToolCallVariant::Subagent(_) => unreachable!("subagent handled above"),
             ToolCallVariant::Pending { .. } => unreachable!(),
         };
 
@@ -339,14 +585,29 @@ impl ToolCallMessage {
             ToolCallVariant::Edit(msg) => (msg.content_lines(), msg.is_expanded()),
             ToolCallVariant::Bash(msg) => (msg.content_lines(), msg.is_expanded()),
             ToolCallVariant::Unknown(msg) => (msg.content_lines(), msg.is_expanded()),
+            ToolCallVariant::Subagent(_) => unreachable!("subagent handled above"),
             ToolCallVariant::Pending { .. } => unreachable!(),
         };
 
-        let header_text = if cancelled {
-            format!("⚠ cancelled: {tool_name}: {target}")
+        let prefix = if cancelled {
+            format!("⚠ cancelled: {tool_name}: ")
         } else {
-            format!("{tool_name}: {target}")
+            format!("{tool_name}: ")
         };
+        let (suffix, cut) = match &self.variant {
+            ToolCallVariant::Read(msg) => (
+                // The result's own header is authoritative: `read` caps at 2000
+                // lines / 50 KB, so the requested range can overstate what was
+                // served. Fall back to the request when the result carries no
+                // `Showing lines` header.
+                read_observed_range(&msg.content)
+                    .or_else(|| read_range_meta(msg.offset, msg.limit))
+                    .unwrap_or_default(),
+                trunc_cut_for(tool_name),
+            ),
+            _ => (String::new(), trunc_cut_for(tool_name)),
+        };
+        let header_text = compose_header(&prefix, &target, &suffix, area.width as usize, cut);
         let header_color = theme.tool_header_color(tool_name, has_error, cancelled);
 
         let content = build_content_lines(&content_lines, has_error, expanded, meta, theme);
@@ -368,12 +629,29 @@ impl ToolCallMessage {
     /// For `bash` → command, for `read`/`write`/`edit` → path.
     fn extract_pending_target(tool_name: &str, tool_args: &serde_json::Value) -> String {
         match tool_name {
-            "bash" => tool_args.get("command").and_then(|v| v.as_str()).unwrap_or("unknown").to_string(),
-            "read" | "write" | "edit" => {
-                tool_args.get("path").and_then(|v| v.as_str()).unwrap_or("unknown").to_string()
-            }
+            "bash" => tool_args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_string(),
+            "read" | "write" | "edit" => tool_args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_string(),
             _ => "unknown".to_string(),
         }
+    }
+}
+
+/// The range suffix for a pending `read` card, so the range appears at call
+/// start rather than only on completion.
+#[must_use]
+fn pending_header_suffix(tool_name: &str, tool_args: &serde_json::Value) -> String {
+    if tool_name == "read" {
+        read_range_from_args(tool_args).unwrap_or_default()
+    } else {
+        String::new()
     }
 }
 
@@ -396,10 +674,35 @@ pub fn build_tool_call_variant(
     expanded: bool,
 ) -> ToolCallVariant {
     match tool_name {
-        "read" => ToolCallVariant::Read(ReadToolCall::from_args(result, has_error, cancelled, tool_args.as_ref(), expanded)),
-        "write" => ToolCallVariant::Write(WriteToolCall::from_args(result, has_error, cancelled, tool_args.as_ref(), expanded)),
-        "edit" => ToolCallVariant::Edit(EditToolCall::from_args(result, has_error, cancelled, tool_args.as_ref(), expanded)),
-        "bash" => ToolCallVariant::Bash(BashToolCall::from_args(result, has_error, cancelled, tool_args.as_ref(), rtk_original, expanded)),
+        "read" => ToolCallVariant::Read(ReadToolCall::from_args(
+            result,
+            has_error,
+            cancelled,
+            tool_args.as_ref(),
+            expanded,
+        )),
+        "write" => ToolCallVariant::Write(WriteToolCall::from_args(
+            result,
+            has_error,
+            cancelled,
+            tool_args.as_ref(),
+            expanded,
+        )),
+        "edit" => ToolCallVariant::Edit(EditToolCall::from_args(
+            result,
+            has_error,
+            cancelled,
+            tool_args.as_ref(),
+            expanded,
+        )),
+        "bash" => ToolCallVariant::Bash(BashToolCall::from_args(
+            result,
+            has_error,
+            cancelled,
+            tool_args.as_ref(),
+            rtk_original,
+            expanded,
+        )),
         _ => ToolCallVariant::Unknown(UnknownToolCall {
             tool_name: tool_name.to_string(),
             result: result.to_string(),

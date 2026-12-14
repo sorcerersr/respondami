@@ -23,7 +23,8 @@ use crate::tui::{AgentEvent, App, ChatMessage, HookDisplay};
 pub use executor::{HookContext, HookResult, execute_hook};
 #[doc(inline)]
 pub use loader::{
-    Hook, HookEvent, HookRegistry, HookSource, ToolMatcher, load_all_hooks, load_directory_hooks,
+    Hook, HookEvent, HookKind, HookRegistry, HookSource, NativeHookFn, ToolMatcher, load_all_hooks,
+    load_directory_hooks,
 };
 use std::collections::HashSet;
 use std::path::Path;
@@ -58,16 +59,33 @@ pub fn register_skill_hooks(registry: &mut HookRegistry, skill: &Skill) {
                 }
             },
         };
+        let name = match &hook.native_fn {
+            Some(fn_name) => format!("{}:{}", skill.name, native_fn_display(fn_name)),
+            None => format!("{}:{}", skill.name, derive_hook_name(&hook.command)),
+        };
         registry.add(Hook {
             event: hook.event,
-            name: format!("{}:{}", skill.name, derive_hook_name(&hook.command)),
+            name,
             command: hook.command.clone(),
             script: None,
             source: skill.source.into(),
             skill_name: Some(skill.name.clone()),
             skill_dir: Some(skill.base_dir.clone()),
             matcher,
+            kind: hook.kind,
+            native_fn: hook.native_fn,
+            native_args: hook.native_args.clone(),
         });
+    }
+}
+
+/// Display name for a native hook function (used in TUI hook messages).
+fn native_fn_display(fn_name: &NativeHookFn) -> &'static str {
+    match fn_name {
+        NativeHookFn::EmitFile => "emit_file",
+        NativeHookFn::Enforce2Action => "enforce_2action",
+        NativeHookFn::GateStop => "gate_stop",
+        NativeHookFn::InjectPlan => "inject_plan",
     }
 }
 
@@ -81,13 +99,13 @@ pub fn register_skill_hooks(registry: &mut HookRegistry, skill: &Skill) {
     clippy::implicit_hasher,
     reason = "skill-name set; the default hasher is the only sensible representation"
 )]
-pub fn rebuild_hook_registry(
+pub async fn rebuild_hook_registry(
     skills: &[Skill],
     active_skills: &HashSet<String>,
     config_dir: &Path,
     cwd: &Path,
 ) -> HookRegistry {
-    let mut registry = load_all_hooks(config_dir, cwd);
+    let mut registry = load_all_hooks(config_dir, cwd).await;
     for name in active_skills {
         if let Some(skill) = skills.iter().find(|s| &s.name == name) {
             register_skill_hooks(&mut registry, skill);
@@ -195,6 +213,25 @@ pub(crate) async fn run_tui_hooks(
             compact_messages_removed: compact.map(|c| c.messages_removed),
         };
         let result = execute_hook(hook, &context).await;
+        // Persist unconditionally (L-2): the replay-side `hook_display`
+        // filter decides visibility, so a mode switch between fire and
+        // resume can't lose the box.
+        if app.session.session_store.has_active_session() {
+            let parent_id = app.session.session_store.last_entry_id();
+            if let Err(e) = app.session.session_store.append_display(
+                parent_id,
+                crate::session::DisplayKind::Hook {
+                    event,
+                    hook_name: hook.name.clone(),
+                    success: result.success(),
+                    stdout: result.stdout.clone(),
+                    stderr: result.stderr.clone(),
+                    tool_name: None,
+                },
+            ) {
+                tracing::warn!("Failed to persist TUI hook display entry: {e}");
+            }
+        }
         if app.config.hook_display != HookDisplay::Hidden {
             app.chat
                 .chat_messages
@@ -229,9 +266,12 @@ pub(crate) async fn run_tui_hooks(
 /// blocked hook is an objection, not a veto).
 ///
 /// Returns `(blocked, blocked_error, results)` where `results` is the full
-/// `HookResult` per executed hook, in registry order; the caller
-/// interprets them (`PreToolUse` collects stdout, `PostToolUse` builds the
-/// framed instruction).
+/// `HookResult` per executed hook, in registry order. Callers use only the
+/// veto signal: `PreToolUse` acts on `blocked`/`blocked_error` alone (a
+/// successful hook's stdout never reaches the model), and `PostToolUse`
+/// collects *blocked* hooks' stderr as objections. The only model-bound
+/// stdout in the whole hooks system is the `PreCompact` success path
+/// (appended to the compaction summary) — see the module header.
 pub(crate) async fn run_tool_hooks(
     tx: &mpsc::Sender<AgentEvent>,
     registry: &HookRegistry,
@@ -286,11 +326,70 @@ pub(crate) async fn run_tool_hooks(
     (blocked, blocked_error, results)
 }
 
+/// Run all `PreCompact` hooks on the agent-loop side (subagent in-place
+/// compaction).
+///
+/// The subagent has no `App`, so this is the child-side counterpart of
+/// [`run_tui_hooks`]: it runs the `PreCompact` hooks on the child's own
+/// `hook_registry` (the skills *it* activated) and sends one
+/// `AgentEvent::HookMessage` per executed hook over `tx` (the subagent
+/// forwarder wraps it in `Subagent`). A blocking hook (exit 2) stops the
+/// run; its stderr is returned as the error. `prompt` is the subagent's task
+/// text (the `PROMPT` env var for the hook script).
+///
+/// Returns `(blocked, blocked_error, outputs)` where `outputs` is the
+/// `(name, stdout)` of each successful hook, in registry order; the caller
+/// appends it to the compaction summary via [`format_hook_context`].
+pub(crate) async fn run_precompact_hooks(
+    tx: &mpsc::Sender<AgentEvent>,
+    registry: &HookRegistry,
+    cwd: &Path,
+    prompt: Option<String>,
+) -> (bool, String, Vec<(String, String)>) {
+    let mut blocked = false;
+    let mut blocked_error = String::new();
+    let mut outputs: Vec<(String, String)> = Vec::new();
+    for hook in registry.hooks(HookEvent::PreCompact) {
+        let context = HookContext {
+            event: HookEvent::PreCompact,
+            hook_name: hook.name.clone(),
+            cwd: cwd.to_path_buf(),
+            tool_name: None,
+            tool_input: None,
+            tool_result: None,
+            prompt: prompt.clone(),
+            compact_trigger: None,
+            compact_messages_removed: None,
+        };
+        let result = execute_hook(hook, &context).await;
+        let _ = tx
+            .send(AgentEvent::HookMessage {
+                event: HookEvent::PreCompact,
+                hook_name: hook.name.clone(),
+                success: result.success(),
+                stdout: result.stdout.clone(),
+                stderr: result.stderr.clone(),
+                tool_name: None,
+            })
+            .await;
+        if result.blocked() {
+            blocked = true;
+            blocked_error = result.stderr.clone();
+            break;
+        }
+        if result.success() {
+            outputs.push((hook.name.clone(), result.stdout.clone()));
+        }
+    }
+    (blocked, blocked_error, outputs)
+}
+
 impl From<SkillSource> for HookSource {
     fn from(value: SkillSource) -> Self {
         match value {
             SkillSource::Global => Self::Global,
             SkillSource::Project => Self::Project,
+            SkillSource::Embedded => Self::Embedded,
         }
     }
 }
@@ -303,3 +402,5 @@ mod executor_tests;
 mod loader_tests;
 #[cfg(test)]
 mod mod_tests;
+#[cfg(test)]
+mod native_tests;

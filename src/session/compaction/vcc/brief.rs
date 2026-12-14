@@ -11,9 +11,9 @@
 use serde_json::Value;
 
 use super::bash::compress_bash;
+use super::normalize::VccBlock;
 use super::normalize::{clip, collapse_skill_text};
 use super::sections::extract_path;
-use super::normalize::VccBlock;
 
 const TRUNCATE_USER: usize = 256;
 const ASSISTANT_HEAD_WORDS: usize = 80;
@@ -29,10 +29,10 @@ const STOP_WORDS: &[&str] = &[
     "need", "must", "to", "of", "in", "for", "on", "with", "at", "by", "from", "as", "into",
     "through", "during", "before", "after", "above", "below", "between", "under", "over", "and",
     "but", "or", "nor", "not", "so", "yet", "both", "either", "neither", "each", "every", "all",
-    "any", "few", "more", "most", "other", "some", "such", "no", "that", "this", "these",
-    "those", "it", "its", "i", "me", "my", "we", "our", "you", "your", "he", "him", "his", "she",
-    "her", "they", "them", "their", "who", "which", "what", "if", "then", "than", "when", "where",
-    "how", "just", "also",
+    "any", "few", "more", "most", "other", "some", "such", "no", "that", "this", "these", "those",
+    "it", "its", "i", "me", "my", "we", "our", "you", "your", "he", "him", "his", "she", "her",
+    "they", "them", "their", "who", "which", "what", "if", "then", "than", "when", "where", "how",
+    "just", "also",
 ];
 
 fn is_stop_word(word: &str) -> bool {
@@ -167,7 +167,10 @@ fn tool_one_liner(name: &str, args: &Value) -> String {
 }
 
 fn is_segment_closing_assistant(blocks: &[VccBlock], index: usize) -> bool {
-    if blocks.get(index).is_none_or(|b| !matches!(b, VccBlock::Assistant { .. })) {
+    if blocks
+        .get(index)
+        .is_none_or(|b| !matches!(b, VccBlock::Assistant { .. }))
+    {
         return false;
     }
     for b in &blocks[index + 1..] {
@@ -185,17 +188,18 @@ pub fn build_brief_sections(blocks: &[VccBlock]) -> Vec<BriefLine> {
     let mut sections: Vec<BriefLine> = Vec::new();
     let mut last_header = String::new();
 
-    let push = |header: &str, line: String, sections: &mut Vec<BriefLine>, last_header: &mut String| {
-        if header == last_header && !sections.is_empty() {
-            sections.last_mut().unwrap().lines.push(line);
-            return;
-        }
-        sections.push(BriefLine {
-            header: header.to_string(),
-            lines: vec![line],
-        });
-        *last_header = header.to_string();
-    };
+    let push =
+        |header: &str, line: String, sections: &mut Vec<BriefLine>, last_header: &mut String| {
+            if header == last_header && !sections.is_empty() {
+                sections.last_mut().unwrap().lines.push(line);
+                return;
+            }
+            sections.push(BriefLine {
+                header: header.to_string(),
+                lines: vec![line],
+            });
+            *last_header = header.to_string();
+        };
 
     for (block_index, b) in blocks.iter().enumerate() {
         match b {
@@ -214,7 +218,12 @@ pub fn build_brief_sections(blocks: &[VccBlock]) -> Vec<BriefLine> {
             VccBlock::Bash { command, .. } => {
                 let cmd = compress_bash(command);
                 if !cmd.is_empty() {
-                    push("[user]", format!("$ {cmd}"), &mut sections, &mut last_header);
+                    push(
+                        "[user]",
+                        format!("$ {cmd}"),
+                        &mut sections,
+                        &mut last_header,
+                    );
                 }
                 last_header = "[user]".to_string();
             }
@@ -231,7 +240,12 @@ pub fn build_brief_sections(blocks: &[VccBlock]) -> Vec<BriefLine> {
                 };
                 if !text.is_empty() {
                     for line in text.lines() {
-                        push("[assistant]", line.to_string(), &mut sections, &mut last_header);
+                        push(
+                            "[assistant]",
+                            line.to_string(),
+                            &mut sections,
+                            &mut last_header,
+                        );
                     }
                 }
             }
@@ -267,7 +281,8 @@ pub fn build_brief_sections(blocks: &[VccBlock]) -> Vec<BriefLine> {
             continue;
         }
         let drop_count = tool_idxs.len() - TOOL_CALLS_PER_TURN;
-        let drop_set: std::collections::HashSet<usize> = tool_idxs[..drop_count].iter().copied().collect();
+        let drop_set: std::collections::HashSet<usize> =
+            tool_idxs[..drop_count].iter().copied().collect();
         let first_kept = tool_idxs[drop_count];
         let mut next: Vec<String> = Vec::new();
         let mut inserted = false;
@@ -276,7 +291,9 @@ pub fn build_brief_sections(blocks: &[VccBlock]) -> Vec<BriefLine> {
                 continue;
             }
             if !inserted && i == first_kept {
-                next.push(format!("* ({drop_count} earlier tool-call entries omitted)"));
+                next.push(format!(
+                    "* ({drop_count} earlier tool-call entries omitted)"
+                ));
                 inserted = true;
             }
             next.push(line.clone());
@@ -336,7 +353,10 @@ pub fn cap_brief(text: &str, max_lines: usize) -> String {
         _ => kept,
     };
     let omitted = lines.len() - clean.len();
-    format!("...({omitted} earlier lines omitted)\n\n{}", clean.join("\n"))
+    format!(
+        "...({omitted} earlier lines omitted)\n\n{}",
+        clean.join("\n")
+    )
 }
 
 /// Cap a brief to the default line budget.

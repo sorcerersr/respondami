@@ -108,6 +108,28 @@ pub struct CompactionEngine {
     strategy: Box<dyn CompactionStrategy>,
 }
 
+/// Find the summary of the newest **main-thread** compaction entry.
+///
+/// Subagent-tagged compactions (`subagent_id: Some(..)`) are display-only
+/// transcript records and must never be treated as the main session's
+/// previous summary (review M-13). Shared by both strategies so the lookup
+/// semantics live in one place.
+#[must_use]
+pub fn last_main_compaction_summary(entries: &[SessionEntry]) -> Option<String> {
+    entries.iter().rev().find_map(|e| {
+        if let SessionEntry::Compaction {
+            summary,
+            subagent_id: None,
+            ..
+        } = e
+        {
+            Some(summary.clone())
+        } else {
+            None
+        }
+    })
+}
+
 impl std::fmt::Debug for CompactionEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CompactionEngine")
@@ -234,7 +256,7 @@ pub(crate) fn format_active_skills(active: &[String], skills: &[Skill]) -> Strin
         let Some(skill) = skills.iter().find(|s| &s.name == name) else {
             continue;
         };
-        let Some(body) = crate::skills::skill_body(&skill.file_path) else {
+        let Some(body) = skill.body() else {
             continue;
         };
         blocks.push(format!(

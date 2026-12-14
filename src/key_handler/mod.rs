@@ -27,6 +27,12 @@ mod token_stats;
 mod command_palette_tests;
 
 #[cfg(test)]
+mod idle_tests;
+
+#[cfg(test)]
+mod mod_tests;
+
+#[cfg(test)]
 mod model_select_tests;
 
 use async_trait::async_trait;
@@ -35,6 +41,35 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use crate::tui::{App, AppState, AutocompleteMode};
+
+/// The character a key event types, or `None` if a modifier other than
+/// SHIFT or ALT-alone is present.
+///
+/// Char arms that accept any modifier swallow Ctrl+<char> as literal input
+/// (Ctrl+W inserts `w` instead of deleting a word, Ctrl+O/Ctrl+T type into
+/// the palette filter, ...). Every `Char(c)` arm that inserts text or uses
+/// the char as a shortcut should go through this helper instead.
+///
+/// Contract: `NONE`, `SHIFT`, and `ALT`-alone are accepted; any combination
+/// involving `CONTROL` is rejected (including `CONTROL` + `ALT`, per the
+/// `ctrl_alt_k_does_not_navigate` test). Terminals that report `AltGr` as
+/// `ALT` alone therefore keep typing `@`, `|`, `~`, `€` and friends
+/// (review M-13/pass-13). Windows crossterm reports `AltGr` as `CONTROL | ALT`
+/// and is NOT covered — those layouts lose the characters (review L-4/pass-16).
+pub(crate) fn plain_char(key: &KeyEvent) -> Option<char> {
+    use crossterm::event::KeyModifiers;
+    match key.code {
+        crossterm::event::KeyCode::Char(c)
+            if matches!(
+                key.modifiers,
+                KeyModifiers::NONE | KeyModifiers::SHIFT | KeyModifiers::ALT
+            ) =>
+        {
+            Some(c)
+        }
+        _ => None,
+    }
+}
 
 /// Trait for handling key events in a specific application state.
 ///
@@ -186,15 +221,21 @@ pub async fn handle_key_event(
 /// Handle autocomplete when it's active.
 /// Returns `true` if autocomplete handled the key and the event loop should return early.
 ///
-/// Only active in Idle state.
-fn handle_autocomplete(app: &mut App, key: &KeyEvent) -> anyhow::Result<bool> {
+/// Only active in Idle state (H-3): in any other state the key must reach the
+/// state handler untouched — an invisible popup must never steal keys or
+/// mutate the input buffer.
+pub(crate) fn handle_autocomplete(app: &mut App, key: &KeyEvent) -> anyhow::Result<bool> {
+    if app.modal.state != AppState::Idle {
+        return Ok(false);
+    }
+
     // Clone data to avoid borrow conflict with mutable app reference.
     let skill_data = match &app.editor.autocomplete_mode {
         AutocompleteMode::Skill {
             matches,
             selected,
             scroll_offset,
-        } => Some((matches.clone(), *selected, *scroll_offset)),
+        } if !matches.is_empty() => Some((matches.clone(), *selected, *scroll_offset)),
         _ => None,
     };
     if let Some((matches, selected, scroll_offset)) = skill_data {

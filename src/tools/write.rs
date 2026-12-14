@@ -78,12 +78,14 @@ impl ToolHandler for WriteTool {
 
         let size = content.len();
 
-        // Write the file with per-file serialization (async)
+        // Write the file atomically with per-file serialization (review L-12)
         super::file_queue::with_file_queue(&path, async {
-            tokio::fs::write(&path, &content).await
+            super::atomic_write(&path, content.as_bytes()).await
         })
         .await??;
 
-        Ok(ToolOutput::text(format!("Successfully wrote {size} bytes to {path_str}")))
+        Ok(ToolOutput::text(format!(
+            "Successfully wrote {size} bytes to {path_str}"
+        )))
     }
 }

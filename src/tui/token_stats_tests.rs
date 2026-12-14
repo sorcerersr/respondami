@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use super::token_stats::{compute_project_stats, ProjectTokenStats};
+use super::token_stats::{ProjectTokenStats, compute_project_stats};
 use crate::session::{AgentMessage, SessionStore, Usage};
 
 fn temp_dir() -> PathBuf {
@@ -49,7 +49,9 @@ fn returns_empty_when_no_jsonl_files() {
 fn computes_stats_from_single_session() {
     let dir = temp_dir();
     let mut store = SessionStore::new(&dir);
-    store.create_session("test-model".to_string(), 8192, "/test".to_string()).unwrap();
+    store
+        .create_session("test-model".to_string(), 8192, "/test".to_string())
+        .unwrap();
 
     let msg = AgentMessage::assistant(
         "response".to_string(),
@@ -77,7 +79,9 @@ fn computes_stats_from_single_session() {
 fn effective_input_is_max_prompt_not_sum() {
     let dir = temp_dir();
     let mut store = SessionStore::new(&dir);
-    store.create_session("test-model".to_string(), 8192, "/test".to_string()).unwrap();
+    store
+        .create_session("test-model".to_string(), 8192, "/test".to_string())
+        .unwrap();
 
     // Growing prompts across requests: effective input must be the max
     // (1000), not the sum (1500) — the live counter's semantics.
@@ -101,7 +105,10 @@ fn effective_input_is_max_prompt_not_sum() {
 
     let stats = compute_project_stats(&dir).unwrap();
     assert_eq!(stats.total_input_tokens, 1500, "raw sum stays the sum");
-    assert_eq!(stats.effective_input_tokens, 1000, "effective must be the max");
+    assert_eq!(
+        stats.effective_input_tokens, 1000,
+        "effective must be the max"
+    );
     assert_eq!(stats.effective_total_tokens(), 1060);
 }
 
@@ -113,7 +120,9 @@ fn aggregates_across_multiple_sessions() {
 
     // Session 1
     let mut store = SessionStore::new(&dir);
-    store.create_session("test-model".to_string(), 8192, "/test".to_string()).unwrap();
+    store
+        .create_session("test-model".to_string(), 8192, "/test".to_string())
+        .unwrap();
     let msg = AgentMessage::assistant(
         "r1".to_string(),
         String::new(),
@@ -127,7 +136,9 @@ fn aggregates_across_multiple_sessions() {
     store.append_message(None, msg).unwrap();
 
     // Session 2
-    store.create_session("test-model".to_string(), 8192, "/test".to_string()).unwrap();
+    store
+        .create_session("test-model".to_string(), 8192, "/test".to_string())
+        .unwrap();
     let msg = AgentMessage::assistant(
         "r2".to_string(),
         String::new(),
@@ -156,7 +167,9 @@ fn aggregates_across_multiple_sessions() {
 fn skips_assistant_messages_without_usage() {
     let dir = temp_dir();
     let mut store = SessionStore::new(&dir);
-    store.create_session("test-model".to_string(), 8192, "/test".to_string()).unwrap();
+    store
+        .create_session("test-model".to_string(), 8192, "/test".to_string())
+        .unwrap();
 
     // Assistant message with no usage data
     let msg = AgentMessage::assistant("response".to_string(), String::new(), Vec::new(), None);
@@ -166,7 +179,10 @@ fn skips_assistant_messages_without_usage() {
     assert_eq!(stats.session_count, 1);
     assert_eq!(stats.total_input_tokens, 0);
     assert_eq!(stats.total_output_tokens, 0);
-    assert_eq!(stats.effective_input_tokens, 0, "no usage data contributes 0");
+    assert_eq!(
+        stats.effective_input_tokens, 0,
+        "no usage data contributes 0"
+    );
     assert_eq!(stats.effective_total_tokens(), 0);
 }
 
@@ -174,7 +190,9 @@ fn skips_assistant_messages_without_usage() {
 fn skips_corrupted_lines() {
     let dir = temp_dir();
     let mut store = SessionStore::new(&dir);
-    store.create_session("test-model".to_string(), 8192, "/test".to_string()).unwrap();
+    store
+        .create_session("test-model".to_string(), 8192, "/test".to_string())
+        .unwrap();
 
     // Append a valid assistant message
     let msg = AgentMessage::assistant(
@@ -190,7 +208,9 @@ fn skips_corrupted_lines() {
     store.append_message(None, msg).unwrap();
 
     // Append corrupted line to the session file
-    let session_path = store.sessions_dir().join(format!("{}.jsonl", store.session_id().unwrap()));
+    let session_path = store
+        .sessions_dir()
+        .join(format!("{}.jsonl", store.session_id().unwrap()));
     let mut content = fs::read_to_string(&session_path).unwrap();
     content.push_str("this is not valid json\n");
     fs::write(&session_path, content).unwrap();

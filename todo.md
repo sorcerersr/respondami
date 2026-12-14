@@ -30,36 +30,26 @@ To fix properly, port real read tracking:
   with many read-heavy blocks. That shift is the intended behavior change, but the
   brief output is byte-stable test territory, so update expectations deliberately.
 
-## Future: Image clipboard paste (Ctrl+V)
-
-Deferred from the image/vision support design (2026-10-08). The first cut covers
-images via the `read` tool only (the model reads an image file, e.g. `@screenshot.png`),
-which is the keystone path. Once the `ImageContent` block type and the provider
-serializer exist, add a second ingestion path: paste an image from the platform
-clipboard (Ctrl+V) into the prompt.
-
-- `src/lib.rs` — the `Event::Paste(text)` handler currently inserts text only. Detect
-  an image on the clipboard (Wayland `wl-paste` / X11 `xclip`), write it to a temp file,
-  and attach it as an `ImageContent` on the outgoing user message (or insert the temp
-  path and let the model `read` it — the reference's approach, one mechanism not two).
-- Reuse the same `processImage` normalization pipeline (MIME sniff, convert, resize,
-  byte cap) as the `read` tool so pasted and read images are handled identically.
-- TUI: show a marker (e.g. `[image: <name>]`) on the user message so the attachment is
-  visible in the chat.
-
-## Future: Full image normalization pipeline (EXIF + BMP conversion)
+## Future: Full image normalization pipeline (EXIF)
 
 Deferred from the image/vision support design (2026-10-08). The first cut does
-MIME sniff + resize + byte cap only. Add the remaining reference-parity pieces if a
+MIME sniff + resize + byte cap only; BMP → PNG conversion was added 2026-11-10
+(with the clipboard-paste feature). Add the remaining reference-parity piece if a
 real case comes up:
 
 - **EXIF orientation correction** — parse the TIFF `0x0112` orientation tag (JPEG `FF E1`
   segment / WebP `RIFF`+`EXIF` chunk) and apply the 8 orientations before resize, so the
   model sees the image in its intended orientation. Phone screenshots are the main case.
-- **BMP → PNG conversion** — detect `BM` magic bytes and convert to PNG via the `image`
-  crate (BMP is not an accepted inline format for the OpenAI API). WSLg clipboard is the
-  main source of BMP.
-- Both run inside the existing `processImage` pipeline, before the resize step.
+- Runs inside the existing `process_image_bytes` pipeline, before the resize step.
+
+## Future: Smart paste
+
+`Ctrl+V` is image-only in the 2026-11-15 key fix (`2026-11-15-image-paste-ctrl-v-design.md`). A
+possible extension is pi-style "smart paste" on the same key: read the platform clipboard and do
+the right thing in priority order — file paths (insert, spaced like pi) → image (attach `[img:N]`)
+→ text (insert). Requires an arboard text read alongside the existing image read, and a decision on
+how file-path insertion interacts with the existing dropped-path handler (`try_attach_dropped_image`).
+Not done now to keep the key fix minimal and image-only.
 
 ## Future: Exhaustive panic-elimination (Option B)
 
@@ -94,3 +84,14 @@ Deferred from the token counter design (2026-10-31, `docs/plans/2026-10-31-token
 - Compute `sum(prompt − cached) + sum(completion)` for the estimate, falling back to the structural estimate for sessions without the field.
 
 Not done now to avoid changing the session schema. The structural estimate is slightly optimistic when the cache is cold (first request of a session, right after compaction, cross-machine resume); the raw sum remains the upper bound.
+
+## Reverted: Container/headless image paste (2026-11-15 → 2026-11-18)
+
+The rootless-podman container had no display server (`DISPLAY`/`WAYLAND_DISPLAY` unset), so the
+arboard clipboard path failed with "Clipboard unavailable (no display server)". Resolved 2026-11-15
+via the Kitty 5522 terminal-native protocol: the terminal's own native paste key reads the host
+clipboard over the PTY, no display server required. See `docs/plans/2026-11-15-terminal-native-image-paste-design.md`.
+
+**Reverted 2026-11-18:** the three user-message image-paste experiments (arboard Ctrl+V, Kitty 5522,
+dropped image file paths) and the vte input layer were removed. Images now enter only via the `read`
+tool. See `docs/plans/2026-11-18-remove-image-paste-experiments-design.md`.

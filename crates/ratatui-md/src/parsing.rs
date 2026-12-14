@@ -1,8 +1,8 @@
 //! Markdown parser that converts pulldown-cmark events to structured `ContentBlock`s.
 
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, CodeBlockKind};
 
 use crate::theme::MdTheme;
 use crate::types::{ContentBlock, ListItem, TaskListItem};
@@ -12,6 +12,9 @@ struct ListContext {
     _ordered: bool,
     start: u32,
     items: Vec<ListItem>,
+    /// Text captured in the parent item before this (nested) list started;
+    /// re-attached to the parent item when the nested list ends (review M-28).
+    pending_text: Vec<Line<'static>>,
 }
 
 /// Markdown renderer that converts pulldown-cmark events to structured content blocks.
@@ -39,19 +42,47 @@ impl<'a> MarkdownRenderer<'a> {
     }
 
     /// Normalize Unicode list markers to ASCII so pulldown-cmark recognizes them.
+    ///
+    /// Fence-aware (review M-27): lines inside fenced code blocks and 4-space
+    /// indented code are left untouched — LLM output frequently contains
+    /// bullet lists inside code examples, and rewriting those glyphs corrupts
+    /// the rendered code.
     pub fn normalize_list_markers(md: &str) -> String {
+        let mut in_fence = false;
+        let mut fence_marker = "";
         md.lines()
             .map(|line| {
+                // Toggle fenced code blocks (``` or ~~~, 3+ chars).
                 let trimmed = line.trim_start();
-                let leading_ws = &line[..line.len() - trimmed.len()];
-                if trimmed.starts_with('•') || trimmed.starts_with('◦')
-                    || trimmed.starts_with('▪') || trimmed.starts_with('■')
-                    || trimmed.starts_with('●') || trimmed.starts_with('○')
-                    || trimmed.starts_with('◇') || trimmed.starts_with('▸')
+                if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                    let marker = if trimmed.starts_with("```") { "```" } else { "~~~" };
+                    if !in_fence {
+                        in_fence = true;
+                        fence_marker = marker;
+                    } else if line.starts_with(fence_marker) {
+                        in_fence = false;
+                    }
+                    return line.to_string();
+                }
+                // Indented code (4+ spaces) is never a list marker.
+                if in_fence || line.starts_with("    ") {
+                    return line.to_string();
+                }
+
+                let leading_ws_len = line.len() - line.trim_start().len();
+                let t = line.trim_start();
+                if t.starts_with('•')
+                    || t.starts_with('◦')
+                    || t.starts_with('▪')
+                    || t.starts_with('■')
+                    || t.starts_with('●')
+                    || t.starts_with('○')
+                    || t.starts_with('◇')
+                    || t.starts_with('▸')
                 {
-                    let rest = trimmed.chars().skip(1).collect::<String>();
+                    let rest = t.chars().skip(1).collect::<String>();
                     let rest = rest.strip_prefix(' ').unwrap_or(&rest);
-                    format!("{}- {}", leading_ws, rest)
+                    format!("{}- {}", &line[..leading_ws_len], rest)
                 } else {
                     line.to_string()
                 }
@@ -103,10 +134,10 @@ impl<'a> MarkdownRenderer<'a> {
 
         // Helper: flush current lines to a paragraph block
         let flush_paragraph = |blocks: &mut Vec<ContentBlock>,
-                                   lines: &mut Vec<Line<'static>>,
-                                   heading: bool,
-                                   level: u8,
-                                   _theme: &dyn MdTheme| {
+                               lines: &mut Vec<Line<'static>>,
+                               heading: bool,
+                               level: u8,
+                               _theme: &dyn MdTheme| {
             if lines.is_empty() {
                 return;
             }
@@ -119,14 +150,23 @@ impl<'a> MarkdownRenderer<'a> {
         };
 
         // Helper: get span style for inline formatting
-        let get_span_style = |bold: bool, italic: bool, strikethrough: bool, heading: bool, theme: &dyn MdTheme| -> Style {
+        let get_span_style = |bold: bool,
+                              italic: bool,
+                              strikethrough: bool,
+                              heading: bool,
+                              theme: &dyn MdTheme|
+         -> Style {
             let mut style = if heading {
                 theme.heading_style()
             } else {
                 theme.text_style()
             };
-            if bold { style = style.add_modifier(Modifier::BOLD); }
-            if italic { style = style.add_modifier(Modifier::ITALIC); }
+            if bold {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            if italic {
+                style = style.add_modifier(Modifier::ITALIC);
+            }
             if strikethrough {
                 style = style.add_modifier(Modifier::CROSSED_OUT);
                 style = style.fg(theme.text_muted_color());
@@ -144,7 +184,13 @@ impl<'a> MarkdownRenderer<'a> {
                 }
                 Event::End(TagEnd::Heading(_)) => {
                     flush_spans(&mut current_spans, &mut current_lines);
-                    flush_paragraph(&mut blocks, &mut current_lines, true, heading_level, self.theme);
+                    flush_paragraph(
+                        &mut blocks,
+                        &mut current_lines,
+                        true,
+                        heading_level,
+                        self.theme,
+                    );
                     is_heading = false;
                 }
 
@@ -171,10 +217,14 @@ impl<'a> MarkdownRenderer<'a> {
                 Event::Start(Tag::List(start)) => {
                     flush_spans(&mut current_spans, &mut current_lines);
                     if in_list {
-                        // Nested list: flush current text into the parent item's text
-                        // before pushing the new list context
-                        if let Some(last_item) = list_stack.last_mut().and_then(|p| p.items.last_mut()) {
-                            last_item.text = Text::from(std::mem::take(&mut current_lines));
+                        // Nested list: the text captured so far belongs to the
+                        // parent item. Stash it on the PARENT context so it can
+                        // be re-attached after the nested list ends (review
+                        // M-28) — the parent's End(Item) fires only after the
+                        // nested End(List), and by then current_lines has been
+                        // consumed by the child items.
+                        if let Some(parent) = list_stack.last_mut() {
+                            parent.pending_text.extend(std::mem::take(&mut current_lines));
                         }
                     } else {
                         flush_paragraph(&mut blocks, &mut current_lines, false, 0, self.theme);
@@ -185,13 +235,52 @@ impl<'a> MarkdownRenderer<'a> {
                         _ordered: ordered,
                         start: start_val,
                         items: Vec::new(),
+                        pending_text: Vec::new(),
                     });
                     in_list = true;
                 }
                 Event::End(TagEnd::List(is_ordered)) => {
                     if let Some(ctx) = list_stack.pop() {
+                        // Review M-28: text captured between two nested lists
+                        // (e.g. "B" in "- A / - sub1 / B / - sub2") was consumed
+                        // by the child item's End(Item) before this End(List)
+                        // fires. Recover it from the last child that has more
+                        // than one line (a single-line child's only line is its
+                        // own content, not stray text). The stray text lands in
+                        // the child that was open when the text arrived — which
+                        // may not be the last child if another list started after.
+                        // This must run BEFORE the pending_text re-attach so the
+                        // recovered line lands after the parent's own text.
+                        if !list_stack.is_empty()
+                            && let Some(parent) = list_stack.last_mut()
+                            && let Some(last_item) = parent.items.last_mut()
+                        {
+                            for child in last_item.children.iter_mut().rev() {
+                                if child.text.lines.len() > 1 {
+                                    let recovered = child.text.lines.pop().unwrap();
+                                    last_item.text.lines.push(recovered);
+                                    break;
+                                }
+                            }
+                        }
+                        // Re-attach text the parent item captured before this
+                        // nested list started (review M-28): it belongs to the
+                        // parent item, after the nested list's children.
+                        // Read from the PARENT ctx's pending_text (still on the
+                        // stack), not the child ctx's (which is empty).
+                        if let Some(parent) = list_stack.last_mut()
+                            && !parent.pending_text.is_empty()
+                            && let Some(last_item) = parent.items.last_mut()
+                        {
+                            last_item
+                                .text
+                                .lines
+                                .extend(std::mem::take(&mut parent.pending_text));
+                        }
                         // Filter out empty list items (artifacts of LLM formatting noise)
-                        let items: Vec<_> = ctx.items.into_iter()
+                        let items: Vec<_> = ctx
+                            .items
+                            .into_iter()
                             .filter(|item| !item.text.lines.is_empty() || !item.children.is_empty())
                             .collect();
                         if list_stack.is_empty() {
@@ -220,10 +309,27 @@ impl<'a> MarkdownRenderer<'a> {
                                 });
                             }
                             in_list = false;
-                        } else if let Some(last_item) = list_stack.last_mut().and_then(|p| p.items.last_mut()) {
+                        } else if let Some(last_item) =
+                            list_stack.last_mut().and_then(|p| p.items.last_mut())
+                        {
                             // Nested list ended — attach children to parent's last item
                             if !items.is_empty() {
                                 last_item.children.extend(items);
+                            }
+                            // Review M-28: text captured between two nested lists
+                            // (e.g. "B" in "- A / - sub1 / B / - sub2") was consumed
+                            // by the child item's End(Item) before this End(List)
+                            // fires. Recover it from the last child that has more
+                            // than one line (a single-line child's only line is its
+                            // own content, not stray text). The stray text lands in
+                            // the child that was open when the text arrived — which
+                            // may not be the last child if another list started after.
+                            for child in last_item.children.iter_mut().rev() {
+                                if child.text.lines.len() > 1 {
+                                    let recovered = child.text.lines.pop().unwrap();
+                                    last_item.text.lines.push(recovered);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -244,10 +350,15 @@ impl<'a> MarkdownRenderer<'a> {
                     // Use extend instead of replace: if the item already has text
                     // (e.g. captured before a nested list started), we append rather
                     // than overwrite with empty current_lines.
-                    if let Some(last_item) = list_stack.last_mut().and_then(|ctx| ctx.items.last_mut()) {
+                    if let Some(last_item) =
+                        list_stack.last_mut().and_then(|ctx| ctx.items.last_mut())
+                    {
                         flush_spans(&mut current_spans, &mut current_lines);
                         if !current_lines.is_empty() {
-                            last_item.text.lines.extend(std::mem::take(&mut current_lines));
+                            last_item
+                                .text
+                                .lines
+                                .extend(std::mem::take(&mut current_lines));
                         }
                     }
                 }
@@ -255,18 +366,32 @@ impl<'a> MarkdownRenderer<'a> {
                 // ─── Task list markers ───
                 Event::TaskListMarker(checked) => {
                     // Mark the current item of the innermost list as a task item.
-                    if let Some(last_item) = list_stack.last_mut().and_then(|ctx| ctx.items.last_mut()) {
+                    if let Some(last_item) =
+                        list_stack.last_mut().and_then(|ctx| ctx.items.last_mut())
+                    {
                         last_item.checked = Some(checked);
                     }
                 }
 
                 // ─── Inline formatting ───
-                Event::Start(Tag::Emphasis) => { in_italic = true; }
-                Event::End(TagEnd::Emphasis) => { in_italic = false; }
-                Event::Start(Tag::Strong) => { in_bold = true; }
-                Event::End(TagEnd::Strong) => { in_bold = false; }
-                Event::Start(Tag::Strikethrough) => { in_strikethrough = true; }
-                Event::End(TagEnd::Strikethrough) => { in_strikethrough = false; }
+                Event::Start(Tag::Emphasis) => {
+                    in_italic = true;
+                }
+                Event::End(TagEnd::Emphasis) => {
+                    in_italic = false;
+                }
+                Event::Start(Tag::Strong) => {
+                    in_bold = true;
+                }
+                Event::End(TagEnd::Strong) => {
+                    in_bold = false;
+                }
+                Event::Start(Tag::Strikethrough) => {
+                    in_strikethrough = true;
+                }
+                Event::End(TagEnd::Strikethrough) => {
+                    in_strikethrough = false;
+                }
 
                 Event::Start(Tag::Link { dest_url: url, .. }) => {
                     in_link = true;
@@ -276,11 +401,22 @@ impl<'a> MarkdownRenderer<'a> {
                 Event::End(TagEnd::Link) => {
                     if in_link {
                         in_link = false;
-                        let text = if link_text.is_empty() { &link_url } else { &link_text };
-                        current_spans.push(Span::styled(
+                        let text = if link_text.is_empty() {
+                            &link_url
+                        } else {
+                            &link_text
+                        };
+                        let span = Span::styled(
                             format!("{} ({})", text, link_url),
                             self.theme.link_style(),
-                        ));
+                        );
+                        if in_table && in_table_cell {
+                            // Link inside a table cell: the label lands in the
+                            // cell (review M-29b), not a stray top-level span.
+                            table_current_cell.push_str(text);
+                        } else {
+                            current_spans.push(span);
+                        }
                         link_text.clear();
                         link_url.clear();
                     }
@@ -350,8 +486,18 @@ impl<'a> MarkdownRenderer<'a> {
                         // Inside a list item — text goes to the item, not a separate block
                         // (flushed on End(Item))
                     } else if in_block_quote {
-                        // Inside a block quote — text stays in current_lines
-                        // for End(BlockQuote) to collect into a BlockQuote block
+                        // Inside a block quote — flush spans to lines first, then
+                        // separate consecutive paragraphs with a blank line so
+                        // multi-paragraph quotes keep their structure (review L-49).
+                        flush_spans(&mut current_spans, &mut current_lines);
+                        // Guard on the last line being non-empty: a trailing
+                        // blank Line must not be doubled.
+                        let last_is_blank = current_lines
+                            .last()
+                            .is_some_and(|l| l.spans.iter().all(|s| s.content.is_empty()));
+                        if !current_lines.is_empty() && !last_is_blank {
+                            current_lines.push(Line::default());
+                        }
                     } else {
                         flush_spans(&mut current_spans, &mut current_lines);
                         flush_paragraph(&mut blocks, &mut current_lines, false, 0, self.theme);
@@ -364,6 +510,10 @@ impl<'a> MarkdownRenderer<'a> {
                         code_block_content.push_str(&text);
                         continue;
                     }
+                    if in_link {
+                        link_text.push_str(&text);
+                        continue;
+                    }
                     if in_table {
                         // In table: go to current cell
                         if in_table_cell {
@@ -371,11 +521,13 @@ impl<'a> MarkdownRenderer<'a> {
                         }
                         continue;
                     }
-                    if in_link {
-                        link_text.push_str(&text);
-                        continue;
-                    }
-                    let style = get_span_style(in_bold, in_italic, in_strikethrough, is_heading, self.theme);
+                    let style = get_span_style(
+                        in_bold,
+                        in_italic,
+                        in_strikethrough,
+                        is_heading,
+                        self.theme,
+                    );
                     current_spans.push(Span::styled(text.to_string(), style));
                 }
                 Event::Code(text) => {
@@ -383,11 +535,20 @@ impl<'a> MarkdownRenderer<'a> {
                         code_block_content.push_str(&text);
                         continue;
                     }
+                    if in_link {
+                        // Code span inside a link (review M-29a): the text is
+                        // part of the link label, not a stray top-level span.
+                        link_text.push_str(&text);
+                        continue;
+                    }
                     if in_table && in_table_cell {
                         table_current_cell.push_str(&text);
                         continue;
                     }
-                    current_spans.push(Span::styled(text.to_string(), self.theme.inline_code_style()));
+                    current_spans.push(Span::styled(
+                        text.to_string(),
+                        self.theme.inline_code_style(),
+                    ));
                 }
 
                 // ─── Breaks ───
@@ -408,6 +569,34 @@ impl<'a> MarkdownRenderer<'a> {
                     flush_spans(&mut current_spans, &mut current_lines);
                     flush_paragraph(&mut blocks, &mut current_lines, false, 0, self.theme);
                     blocks.push(ContentBlock::Rule);
+                }
+
+                // ─── Footnotes (review L-48) ───
+                // ENABLE_FOOTNOTES is on, so these events arrive; without
+                // handlers the `[^n]` markers vanished and definitions
+                // rendered as unlabelled paragraphs.
+                Event::FootnoteReference(id) => {
+                    let style = get_span_style(
+                        in_bold,
+                        in_italic,
+                        in_strikethrough,
+                        is_heading,
+                        self.theme,
+                    );
+                    current_spans.push(Span::styled(format!("[^{id}]"), style));
+                }
+                Event::Start(Tag::FootnoteDefinition(id)) => {
+                    flush_spans(&mut current_spans, &mut current_lines);
+                    flush_paragraph(&mut blocks, &mut current_lines, false, 0, self.theme);
+                    // Label the definition paragraph so it is not a stray block.
+                    current_spans.push(Span::styled(
+                        format!("[^{id}]: "),
+                        self.theme.text_style(),
+                    ));
+                }
+                Event::End(TagEnd::FootnoteDefinition) => {
+                    flush_spans(&mut current_spans, &mut current_lines);
+                    flush_paragraph(&mut blocks, &mut current_lines, false, 0, self.theme);
                 }
 
                 // ─── Task list end ───
@@ -446,19 +635,37 @@ impl<'a> MarkdownRenderer<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::{Color, Style, Modifier};
+    use ratatui::style::{Color, Modifier, Style};
 
     struct TestTheme;
     impl MdTheme for TestTheme {
-        fn text_style(&self) -> Style { Style::default() }
-        fn heading_style(&self) -> Style { Style::default().add_modifier(Modifier::BOLD) }
-        fn text_muted_color(&self) -> Color { Color::Gray }
-        fn link_style(&self) -> Style { Style::default().fg(Color::Blue) }
-        fn inline_code_style(&self) -> Style { Style::default().fg(Color::Cyan) }
-        fn list_bullet_style(&self) -> Style { Style::default().fg(Color::Green) }
-        fn code_block_style(&self) -> Style { Style::default().bg(Color::Rgb(30,30,30)) }
-        fn text_dim_color(&self) -> Color { Color::DarkGray }
-        fn text_muted_style(&self) -> Style { Style::default().fg(Color::DarkGray) }
+        fn text_style(&self) -> Style {
+            Style::default()
+        }
+        fn heading_style(&self) -> Style {
+            Style::default().add_modifier(Modifier::BOLD)
+        }
+        fn text_muted_color(&self) -> Color {
+            Color::Gray
+        }
+        fn link_style(&self) -> Style {
+            Style::default().fg(Color::Blue)
+        }
+        fn inline_code_style(&self) -> Style {
+            Style::default().fg(Color::Cyan)
+        }
+        fn list_bullet_style(&self) -> Style {
+            Style::default().fg(Color::Green)
+        }
+        fn code_block_style(&self) -> Style {
+            Style::default().bg(Color::Rgb(30, 30, 30))
+        }
+        fn text_dim_color(&self) -> Color {
+            Color::DarkGray
+        }
+        fn text_muted_style(&self) -> Style {
+            Style::default().fg(Color::DarkGray)
+        }
     }
 
     fn render(md: &str) -> Vec<ContentBlock> {
@@ -618,7 +825,10 @@ mod tests {
             assert!(!text.lines.is_empty());
             let spans = &text.lines[0].spans;
             assert!(!spans.is_empty());
-            assert!(spans[0].style.add_modifier(Modifier::BOLD) == spans[0].style, "Should have BOLD modifier");
+            assert!(
+                spans[0].style.add_modifier(Modifier::BOLD) == spans[0].style,
+                "Should have BOLD modifier"
+            );
         } else {
             panic!("Expected Paragraph");
         }
@@ -631,7 +841,10 @@ mod tests {
             assert!(!text.lines.is_empty());
             let spans = &text.lines[0].spans;
             assert!(!spans.is_empty());
-            assert!(spans[0].style.add_modifier(Modifier::ITALIC) == spans[0].style, "Should have ITALIC modifier");
+            assert!(
+                spans[0].style.add_modifier(Modifier::ITALIC) == spans[0].style,
+                "Should have ITALIC modifier"
+            );
         } else {
             panic!("Expected Paragraph");
         }
@@ -643,7 +856,10 @@ mod tests {
         if let ContentBlock::Paragraph { text } = &blocks[0] {
             let spans = &text.lines[0].spans;
             assert!(!spans.is_empty());
-            assert!(spans[0].style.add_modifier(Modifier::CROSSED_OUT) == spans[0].style, "Should have CROSSED_OUT");
+            assert!(
+                spans[0].style.add_modifier(Modifier::CROSSED_OUT) == spans[0].style,
+                "Should have CROSSED_OUT"
+            );
             assert_eq!(spans[0].style.fg, Some(Color::Gray));
         } else {
             panic!("Expected Paragraph");
@@ -670,7 +886,11 @@ mod tests {
         if let ContentBlock::Paragraph { text } = &blocks[0] {
             let spans = &text.lines[0].spans;
             // Should have at least 2 spans: "Use " and "cargo test"
-            assert!(spans.len() >= 2, "Expected at least 2 spans, got {}", spans.len());
+            assert!(
+                spans.len() >= 2,
+                "Expected at least 2 spans, got {}",
+                spans.len()
+            );
         } else {
             panic!("Expected Paragraph");
         }
@@ -724,7 +944,10 @@ mod tests {
     #[test]
     fn render_empty_blockquote() {
         let blocks = render(">");
-        assert!(blocks.is_empty(), "Empty blockquote should produce no blocks");
+        assert!(
+            blocks.is_empty(),
+            "Empty blockquote should produce no blocks"
+        );
     }
 
     // ─── Horizontal rule ───
@@ -770,7 +993,14 @@ mod tests {
     #[test]
     fn render_ordered_list_custom_start() {
         let blocks = render("3. Three\n4. Four\n5. Five");
-        if let Some(ContentBlock::List { ordered, start, items }) = blocks.iter().find(|b| matches!(b, ContentBlock::List { .. })) {
+        if let Some(ContentBlock::List {
+            ordered,
+            start,
+            items,
+        }) = blocks
+            .iter()
+            .find(|b| matches!(b, ContentBlock::List { .. }))
+        {
             assert!(*ordered);
             assert_eq!(*start, 3);
             assert_eq!(items.len(), 3);
@@ -786,7 +1016,11 @@ mod tests {
         let blocks = render("Line one  \nLine two");
         if let ContentBlock::Paragraph { text } = &blocks[0] {
             // Hard break (two trailing spaces + newline) adds an extra empty line
-            assert!(text.lines.len() >= 3, "Hard break should add extra line, got {} lines", text.lines.len());
+            assert!(
+                text.lines.len() >= 3,
+                "Hard break should add extra line, got {} lines",
+                text.lines.len()
+            );
         } else {
             panic!("Expected Paragraph");
         }
@@ -881,4 +1115,113 @@ mod tests {
             panic!("Expected TaskList");
         }
     }
+    #[test]
+    fn m27_normalize_skips_fenced_code() {
+        // Review M-27: bullet glyphs inside fenced code blocks are preserved.
+        let md = "```\n• keep me\n```\n\n• rewrite me";
+        let out = MarkdownRenderer::normalize_list_markers(md);
+        assert!(out.contains("• keep me"), "fenced bullet must not be rewritten: {out}");
+        assert!(out.contains("- rewrite me"), "outside bullet must be rewritten: {out}");
+    }
+
+    #[test]
+    fn m27_normalize_skips_indented_code() {
+        // Review M-27: 4-space indented code is never a list marker.
+        let md = "    • indented\n\n• top";
+        let out = MarkdownRenderer::normalize_list_markers(md);
+        assert!(out.contains("    • indented"), "indented code must not be rewritten: {out}");
+        assert!(out.contains("- top"));
+    }
+
+    #[test]
+    fn m28_nested_list_keeps_text_between_lists() {
+        // Review M-28: text between two nested lists must not be lost.
+        let blocks = render("- A\n  - sub1\n  B\n  - sub2");
+        assert_eq!(blocks.len(), 1);
+        if let ContentBlock::List { items, .. } = &blocks[0] {
+            assert_eq!(items.len(), 1);
+            let all = text_str(&items[0].text);
+            assert!(all.contains('A'), "parent text lost: {all}");
+            assert!(all.contains('B'), "text between nested lists lost: {all}");
+        } else {
+            panic!("Expected List");
+        }
+    }
+
+    #[test]
+    fn m29_code_span_inside_link() {
+        // Review M-29a: [`cargo`](url) keeps the code text in the link label.
+        let blocks = render("[`cargo`](https://example.com)");
+        assert_eq!(blocks.len(), 1);
+        if let ContentBlock::Paragraph { text } = &blocks[0] {
+            let s = text_str(text);
+            assert!(s.contains("cargo"), "code text lost from link label: {s}");
+            assert!(s.contains("https://example.com"));
+            // No stray duplicated "url (url)" artifact.
+            assert!(!s.contains("(https://example.com) (https://example.com)"), "duplicated URL: {s}");
+        } else {
+            panic!("Expected Paragraph");
+        }
+    }
+
+    #[test]
+    fn m29_link_inside_table_cell() {
+        // Review M-29b: a link in a table cell lands in the cell, not outside.
+        let blocks = render("| Link |\n| --- |\n| [text](https://example.com) |");
+        assert_eq!(blocks.len(), 1);
+        if let ContentBlock::Table { rows, .. } = &blocks[0] {
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0][0].contains("text"), "link label lost from cell: {}", rows[0][0]);
+        } else {
+            panic!("Expected Table");
+        }
+    }
+
+    #[test]
+    fn l48_footnote_reference_and_definition() {
+        // Review L-48: [^n] markers render inline; definitions get a label.
+        let blocks = render("Text[^1].\n\n[^1]: The note.");
+        let all: String = blocks
+            .iter()
+            .map(|b| match b {
+                ContentBlock::Paragraph { text } => text_str(text),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all.contains("[^1]"), "footnote reference dropped: {all}");
+        assert!(all.contains("[^1]: The note."), "definition label missing: {all}");
+    }
+
+    #[test]
+    fn l49_multi_paragraph_block_quote_separated() {
+        // Review L-49: paragraphs inside a quote keep separation.
+        let blocks = render("> first para\n>\n> second para");
+        assert_eq!(blocks.len(), 1);
+        if let ContentBlock::BlockQuote { text } = &blocks[0] {
+            let has_blank = text.lines.iter().any(|l| l.spans.is_empty());
+            assert!(has_blank, "paragraph separation lost in quote");
+        } else {
+            panic!("Expected BlockQuote");
+        }
+    }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

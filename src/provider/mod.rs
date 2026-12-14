@@ -407,9 +407,28 @@ pub fn agent_messages_to_provider_messages(messages: &[AgentMessage]) -> Vec<Mes
     result
 }
 
+/// Hard ceiling on the provider-controlled tool-call delta index (M-10).
+///
+/// `delta.index` comes verbatim from the provider's SSE stream; a buggy or
+/// malicious server emitting a huge index would otherwise grow `pending` to
+/// `index + 1` slots (OOM/hang). No real provider emits more than a few dozen
+/// parallel tool calls, so 256 is generous while bounding the allocation.
+const MAX_TOOL_CALL_INDEX: usize = 256;
+
 /// Accumulate a `ToolCallDelta` into a `PartialToolCall`.
 pub fn accumulate_tool_call(pending: &mut Vec<PartialToolCall>, delta: &ToolCallDelta) {
     let idx = delta.index as usize;
+    if idx >= MAX_TOOL_CALL_INDEX {
+        // M-10: drop the delta rather than allocating up to a provider-chosen
+        // index. Logged once per dropped delta at warn level — a hostile
+        // stream is bounded by the network, not by this guard.
+        tracing::warn!(
+            index = delta.index,
+            limit = MAX_TOOL_CALL_INDEX,
+            "Dropping tool-call delta with out-of-range index"
+        );
+        return;
+    }
     while pending.len() <= idx {
         pending.push(PartialToolCall {
             id: String::new(),
@@ -495,7 +514,12 @@ pub fn parse_tool_call_arguments(raw: &str) -> Option<serde_json::Value> {
     let repaired = partial_json_fixer::fix_json(raw);
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(&repaired) {
         tracing::debug!(
-            tool_call_id = %raw.get(..30).unwrap_or(raw),
+            // L-10: boundary-safe preview (String::get(..30) returns None on a
+            // non-char-boundary and would fall back to the FULL argument
+            // string); the field holds an arguments preview, not an id.
+            // 30 chars (review L-16): short debug preview — long enough to
+            // identify the tool call, short enough to keep logs readable.
+            args_preview = %raw.chars().take(30).collect::<String>(),
             original_len = raw.len(),
             repaired_len = repaired.len(),
             "Tool call arguments repaired via partial-json-fixer"
@@ -505,6 +529,8 @@ pub fn parse_tool_call_arguments(raw: &str) -> Option<serde_json::Value> {
 
     // All strategies failed — log for diagnostics
     tracing::warn!(
+        // 120 chars (review L-16): longer preview than the debug path — a
+        // parse failure is rarer and needs more context to diagnose.
         raw_preview = %raw.chars().take(120).collect::<String>(),
         raw_len = raw.len(),
         "Tool call arguments parse failed — dropping tool call"
@@ -585,11 +611,30 @@ impl ProviderError {
                 if is_context_overflow(*status, body) {
                     return false;
                 }
+                // Transient 4xx: the server reported a temporary condition inside
+                // a 400-class response (e.g. llama.cpp "Resource temporarily
+                // unavailable"). Only 400/425 need the body check — 408/409/429
+                // are retryable unconditionally below.
+                if matches!(*status, 400 | 425) && Self::is_transient_body(&body_lower) {
+                    return true;
+                }
                 // Rate limits and server errors are retryable
                 // 429 (rate limit), 5xx (server errors), 408/409 (timeout/conflict)
                 matches!(*status, 408 | 409 | 429 | 500..=599)
             }
         }
+    }
+
+    /// Check if error body text indicates a transient condition (retryable).
+    ///
+    /// Narrow patterns only: a genuine 400 ("invalid request") matches none of
+    /// these and stays non-retryable. The 3-strike retry cap bounds the damage
+    /// if a provider embeds transient wording in a permanent error.
+    fn is_transient_body(body_lower: &str) -> bool {
+        // "temporarily unavailable" subsumes "resource temporarily unavailable".
+        body_lower.contains("temporarily unavailable")
+            || body_lower.contains("os error 11")
+            || body_lower.contains("eagain")
     }
 
     /// Check if error body text indicates a billing/quota limit (non-retryable).

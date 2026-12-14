@@ -27,10 +27,11 @@ impl LayoutRenderer {
     const MAX_TEXT_ROWS: usize = 6;
 
     /// Calculate the height of the input area.
-    /// Just the visible text rows (1 to `MAX_TEXT_ROWS`). Spacing comes from chat area above.
+    /// Just the visible text rows (1 to `MAX_TEXT_ROWS`). Spacing comes from
+    /// chat area above.
     #[must_use]
     pub fn input_area_height(app: &App) -> usize {
-        Self::input_area_height_for(&app.editor.input_buffer, app.ui.terminal_width)
+        Self::input_area_height_for(&app.editor.input_buffer, app.ui.input_area_width)
     }
 
     /// Pure calculation: input area height from buffer text and wrap width.
@@ -450,7 +451,7 @@ impl LayoutRenderer {
         Self::maybe_add_popup_fade_effect(app, PopupType::FileAutocomplete, popup_area, theme);
 
         // Build display items with front-truncation
-        let inner_width = (popup_width - 2).max(1) as usize;
+        let inner_width = popup_width.saturating_sub(2).max(1) as usize;
         let items: Vec<String> = matches
             .iter()
             .map(|m| m.display_truncated(inner_width))
@@ -505,10 +506,13 @@ impl LayoutRenderer {
         scroll_offset: usize,
         theme: &Theme,
     ) {
-        use super::editor::FILE_POPUP_PAGE_SIZE;
+        // Single source of truth for the skill popup page size (review
+        // M-1/pass-17): the key handler clamps skill scroll with the same
+        // constant, so the two can never desync.
+        use super::autocomplete::SKILL_POPUP_PAGE_SIZE;
 
         // Popup dimensions
-        let visible_count = matches.len().min(FILE_POPUP_PAGE_SIZE);
+        let visible_count = matches.len().min(SKILL_POPUP_PAGE_SIZE);
         let popup_height = (visible_count + 2) as u16; // +2 for borders
 
         // Width: 75% of chat area, clamped between 40 and 120
@@ -541,7 +545,7 @@ impl LayoutRenderer {
             .items(matches.to_vec())
             .selected(selected)
             .scroll_offset(scroll_offset)
-            .max_height(FILE_POPUP_PAGE_SIZE)
+            .max_height(SKILL_POPUP_PAGE_SIZE)
             .centered(true)
             .border_style(theme.panel_border_style())
             .title_style(theme.panel_title_style())
@@ -761,7 +765,10 @@ impl LayoutRenderer {
                 theme.panel_content_style(),
             )),
             Line::from(""),
-            Line::from(Span::styled("  With prompt caching:", Style::default().fg(theme.accent).bg(theme.bg_light))),
+            Line::from(Span::styled(
+                "  With prompt caching:",
+                Style::default().fg(theme.accent).bg(theme.bg_light),
+            )),
             Line::from(Span::styled(
                 format!("  Input:           {}", m(stats.effective_input_tokens)),
                 theme.panel_content_style(),
@@ -787,7 +794,10 @@ impl LayoutRenderer {
                 theme.panel_content_style(),
             )),
             Line::from(""),
-            Line::from(Span::styled("  Raw (no caching):", Style::default().fg(theme.accent).bg(theme.bg_light))),
+            Line::from(Span::styled(
+                "  Raw (no caching):",
+                Style::default().fg(theme.accent).bg(theme.bg_light),
+            )),
             Line::from(Span::styled(
                 format!("  Input:           {}", m(stats.total_input_tokens)),
                 Style::default().fg(theme.text_dim).bg(theme.bg_light),
@@ -974,7 +984,12 @@ impl LayoutRenderer {
     /// `…` if the clamped popup width can't fit it. `Loaded` shows `●`/`○`/`?`
     /// for llamacpp and `-` for openai; `Vision` shows `◉` when supported, `-`
     /// otherwise.
-    pub(crate) fn render_model_select_popup(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    pub(crate) fn render_model_select_popup(
+        frame: &mut Frame,
+        area: Rect,
+        app: &mut App,
+        theme: &Theme,
+    ) {
         use super::editor::FILE_POPUP_PAGE_SIZE;
         use ratatui::style::Modifier;
         use ratatui::text::Text;
@@ -1007,7 +1022,9 @@ impl LayoutRenderer {
         // Popup width from the required table width, clamped 40–100 & area.
         let required_width = (FIXED_W + name_w + 2) as u16; // +2 borders
         let popup_width = required_width.clamp(40, 100).min(area.width);
-        let inner_width = popup_width as usize - 2;
+        // Review M-19: popup_width can be 0 or 1 on extreme resize; the
+        // border subtraction must not underflow.
+        let inner_width = popup_width.saturating_sub(2) as usize;
         // If the clamp shrank the width, the Name column absorbs the loss.
         let name_w = inner_width.saturating_sub(FIXED_W).max(1);
 
@@ -1074,9 +1091,18 @@ impl LayoutRenderer {
         ]);
 
         let mut lines: Vec<Line> = vec![header];
-        for (i, model) in models.iter().enumerate().skip(offset).take(visible_end - offset) {
+        for (i, model) in models
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(visible_end - offset)
+        {
             let is_selected = i == selected;
-            let bg = if is_selected { theme.accent } else { theme.bg_light };
+            let bg = if is_selected {
+                theme.accent
+            } else {
+                theme.bg_light
+            };
 
             // Loaded cell: `●`/`○`/`?` (llamacpp) or `-` (openai).
             let (loaded_icon, loaded_color) = if is_llamacpp {
@@ -1221,7 +1247,10 @@ impl LayoutRenderer {
     ///
     /// Horizontally centered, anchored above the input row, grows upward.
     /// Contains: input row (with "> " prefix), accent divider, filtered command list.
-    const PALETTE_MAX_VISIBLE: usize = 15;
+    ///
+    /// Single source of truth for the palette page size (review L-38): the
+    /// key handler's scroll window imports this constant.
+    pub(crate) const PALETTE_MAX_VISIBLE: usize = 15;
 
     fn render_command_palette(
         frame: &mut Frame,
@@ -1236,13 +1265,43 @@ impl LayoutRenderer {
         let matches = fuzzy_match_palette_commands(&query, Self::PALETTE_MAX_VISIBLE);
         let visible_count = matches.len().min(Self::PALETTE_MAX_VISIBLE);
 
-        // Palette dimensions
-        // Content rows: 1 (input) + N (commands) = N + 1
-        // Block borders: 1 (top) + 1 (bottom) = 2
-        // Total: N + 3
-        let palette_height = (visible_count + 3) as u16;
         let palette_width = (f64::from(chat_area.width) * 0.6) as u16;
         let palette_width = palette_width.clamp(40, 100).min(chat_area.width);
+
+        // Build command list
+        let commands: Vec<(String, String)> = matches
+            .iter()
+            .take(visible_count)
+            .map(|(_, cmd)| {
+                let desc = crate::commands::get_palette_command_description(cmd.id, app);
+                (cmd.name.to_string(), desc)
+            })
+            .collect();
+
+        // Input row prefix
+        let prefix = match app.modal.state {
+            super::mode::AppState::CommandPalette => "> ",
+            _ => "> ",
+        };
+
+        let overlay = CommandPaletteOverlay::new()
+            .query(&query)
+            .commands(commands)
+            .selected(app.modal.command_palette_selected)
+            // Review L-51: don't pass a stale scroll_offset — the widget
+            // computes the correct offset internally from `selected`.
+            .prefix(prefix)
+            .border_style(theme.panel_border_style())
+            .title_style(theme.panel_title_style())
+            .content_bg(theme.bg_light)
+            .text_color(theme.text)
+            .accent_color(theme.accent)
+            .title(" Commands ")
+            .max_visible(Self::PALETTE_MAX_VISIBLE);
+
+        // Palette dimensions: the overlay counts wrapped input/command rows
+        // at the actual width, so long descriptions never clip.
+        let palette_height = overlay.height(palette_width) as u16;
 
         // Clamp height to available space
         let space_above = input_row.y.saturating_sub(chat_area.y);
@@ -1265,36 +1324,6 @@ impl LayoutRenderer {
 
         // Add sweep animation on first render
         Self::maybe_add_popup_fade_effect(app, PopupType::CommandPalette, palette_area, theme);
-
-        // Build command list
-        let commands: Vec<(String, String)> = matches
-            .iter()
-            .take(visible_count)
-            .map(|(_, cmd)| {
-                let desc = crate::commands::get_palette_command_description(cmd.id, app);
-                (cmd.name.to_string(), desc)
-            })
-            .collect();
-
-        // Input row prefix
-        let prefix = match app.modal.state {
-            super::mode::AppState::CommandPalette => "> ",
-            _ => "> ",
-        };
-
-        let overlay = CommandPaletteOverlay::new()
-            .query(&query)
-            .commands(commands)
-            .selected(app.modal.command_palette_selected)
-            .scroll_offset(app.modal.command_palette_scroll_offset)
-            .prefix(prefix)
-            .border_style(theme.panel_border_style())
-            .title_style(theme.panel_title_style())
-            .content_bg(theme.bg_light)
-            .text_color(theme.text)
-            .accent_color(theme.accent)
-            .title(" Commands ")
-            .max_visible(Self::PALETTE_MAX_VISIBLE);
 
         frame.render_widget(Clear, palette_area);
         frame.render_widget(overlay, palette_area);

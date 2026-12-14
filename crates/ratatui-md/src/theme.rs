@@ -18,6 +18,16 @@ pub trait MdTheme {
     /// Style for headings.
     fn heading_style(&self) -> Style;
 
+    /// Style for a heading at the given level (1–6).
+    ///
+    /// Default delegates to [`heading_style`](MdTheme::heading_style); themes
+    /// that want level-dependent emphasis (e.g. dimmer H4–H6) override this.
+    /// Added so the parsed `Heading.level` is not dead data (review L-46).
+    fn heading_style_for_level(&self, level: u8) -> Style {
+        let _ = level;
+        self.heading_style()
+    }
+
     /// Muted text color (used for strikethrough).
     fn text_muted_color(&self) -> Color;
 
