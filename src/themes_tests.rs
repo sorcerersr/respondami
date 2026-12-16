@@ -8,7 +8,7 @@ use crate::themes::{
     reject_name_collisions, resolve_theme,
 };
 
-/// A complete, valid 18-field user theme file.
+/// A complete, valid 35-field user theme file.
 fn valid_theme_json(name: &str) -> String {
     let mut json = String::new();
     json.push_str("{\n");
@@ -23,13 +23,31 @@ fn valid_theme_json(name: &str) -> String {
         ("text_dim", "#6e7681"),
         ("border", "#30363d"),
         ("accent", "#1f6feb"),
-        ("green", "#3fb950"),
-        ("red", "#ff7b72"),
-        ("orange", "#d29922"),
-        ("cyan", "#39c5cf"),
-        ("blue", "#58a6ff"),
-        ("blue_bright", "#79c0ff"),
-        ("purple", "#bc8cff"),
+        ("heading", "#79c0ff"),
+        ("link", "#39c5cf"),
+        ("inline_code", "#39c5cf"),
+        ("list_bullet", "#39c5cf"),
+        ("tool_read", "#39c5cf"),
+        ("tool_write", "#3fb950"),
+        ("tool_edit", "#d29922"),
+        ("tool_bash", "#79c0ff"),
+        ("tool_error", "#ff7b72"),
+        ("diff_add", "#3fb950"),
+        ("diff_remove", "#ff7b72"),
+        ("status_ready", "#3fb950"),
+        ("status_streaming", "#58a6ff"),
+        ("status_tool_exec", "#d29922"),
+        ("status_subagent", "#bc8cff"),
+        ("status_compacting", "#bc8cff"),
+        ("mode_sdd", "#bc8cff"),
+        ("phase_label", "#39c5cf"),
+        ("success", "#3fb950"),
+        ("warning", "#d29922"),
+        ("error", "#ff7b72"),
+        ("skill_embedded", "#bc8cff"),
+        ("help_heading", "#bc8cff"),
+        ("panel_skills", "#bc8cff"),
+        ("panel_hooks", "#3fb950"),
     ] {
         json.push_str(&format!("  \"{field}\": \"{value}\",\n"));
     }
@@ -99,13 +117,31 @@ fn default_builtin_matches_gh_dark() {
     assert_eq!(default.text_dim, gh_dark.text_dim);
     assert_eq!(default.border, gh_dark.border);
     assert_eq!(default.accent, gh_dark.accent);
-    assert_eq!(default.green, gh_dark.green);
-    assert_eq!(default.red, gh_dark.red);
-    assert_eq!(default.orange, gh_dark.orange);
-    assert_eq!(default.cyan, gh_dark.cyan);
-    assert_eq!(default.blue, gh_dark.blue);
-    assert_eq!(default.blue_bright, gh_dark.blue_bright);
-    assert_eq!(default.purple, gh_dark.purple);
+    assert_eq!(default.heading, gh_dark.heading);
+    assert_eq!(default.link, gh_dark.link);
+    assert_eq!(default.inline_code, gh_dark.inline_code);
+    assert_eq!(default.list_bullet, gh_dark.list_bullet);
+    assert_eq!(default.tool_read, gh_dark.tool_read);
+    assert_eq!(default.tool_write, gh_dark.tool_write);
+    assert_eq!(default.tool_edit, gh_dark.tool_edit);
+    assert_eq!(default.tool_bash, gh_dark.tool_bash);
+    assert_eq!(default.tool_error, gh_dark.tool_error);
+    assert_eq!(default.diff_add, gh_dark.diff_add);
+    assert_eq!(default.diff_remove, gh_dark.diff_remove);
+    assert_eq!(default.status_ready, gh_dark.status_ready);
+    assert_eq!(default.status_streaming, gh_dark.status_streaming);
+    assert_eq!(default.status_tool_exec, gh_dark.status_tool_exec);
+    assert_eq!(default.status_subagent, gh_dark.status_subagent);
+    assert_eq!(default.status_compacting, gh_dark.status_compacting);
+    assert_eq!(default.mode_sdd, gh_dark.mode_sdd);
+    assert_eq!(default.phase_label, gh_dark.phase_label);
+    assert_eq!(default.success, gh_dark.success);
+    assert_eq!(default.warning, gh_dark.warning);
+    assert_eq!(default.error, gh_dark.error);
+    assert_eq!(default.skill_embedded, gh_dark.skill_embedded);
+    assert_eq!(default.help_heading, gh_dark.help_heading);
+    assert_eq!(default.panel_skills, gh_dark.panel_skills);
+    assert_eq!(default.panel_hooks, gh_dark.panel_hooks);
 }
 
 #[test]
@@ -120,13 +156,31 @@ fn dark_builtin_matches_zed_mapping() {
     assert_eq!(dark.text_dim, Color::Rgb(0x6e, 0x76, 0x81));
     assert_eq!(dark.border, Color::Rgb(0x30, 0x36, 0x3d));
     assert_eq!(dark.accent, Color::Rgb(0x1f, 0x6f, 0xeb));
-    assert_eq!(dark.green, Color::Rgb(0x3f, 0xb9, 0x50));
-    assert_eq!(dark.red, Color::Rgb(0xff, 0x7b, 0x72));
-    assert_eq!(dark.orange, Color::Rgb(0xd2, 0x99, 0x22));
-    assert_eq!(dark.cyan, Color::Rgb(0x39, 0xc5, 0xcf));
-    assert_eq!(dark.blue, Color::Rgb(0x58, 0xa6, 0xff));
-    assert_eq!(dark.blue_bright, Color::Rgb(0x79, 0xc0, 0xff));
-    assert_eq!(dark.purple, Color::Rgb(0xbc, 0x8c, 0xff));
+    assert_eq!(dark.heading, Color::Rgb(0x79, 0xc0, 0xff));
+    assert_eq!(dark.link, Color::Rgb(0x39, 0xc5, 0xcf));
+    assert_eq!(dark.inline_code, Color::Rgb(0x39, 0xc5, 0xcf));
+    assert_eq!(dark.list_bullet, Color::Rgb(0x39, 0xc5, 0xcf));
+    assert_eq!(dark.tool_read, Color::Rgb(0x39, 0xc5, 0xcf));
+    assert_eq!(dark.tool_write, Color::Rgb(0x3f, 0xb9, 0x50));
+    assert_eq!(dark.tool_edit, Color::Rgb(0xd2, 0x99, 0x22));
+    assert_eq!(dark.tool_bash, Color::Rgb(0x79, 0xc0, 0xff));
+    assert_eq!(dark.tool_error, Color::Rgb(0xff, 0x7b, 0x72));
+    assert_eq!(dark.diff_add, Color::Rgb(0x3f, 0xb9, 0x50));
+    assert_eq!(dark.diff_remove, Color::Rgb(0xff, 0x7b, 0x72));
+    assert_eq!(dark.status_ready, Color::Rgb(0x3f, 0xb9, 0x50));
+    assert_eq!(dark.status_streaming, Color::Rgb(0x58, 0xa6, 0xff));
+    assert_eq!(dark.status_tool_exec, Color::Rgb(0xd2, 0x99, 0x22));
+    assert_eq!(dark.status_subagent, Color::Rgb(0xbc, 0x8c, 0xff));
+    assert_eq!(dark.status_compacting, Color::Rgb(0xbc, 0x8c, 0xff));
+    assert_eq!(dark.mode_sdd, Color::Rgb(0xbc, 0x8c, 0xff));
+    assert_eq!(dark.phase_label, Color::Rgb(0x39, 0xc5, 0xcf));
+    assert_eq!(dark.success, Color::Rgb(0x3f, 0xb9, 0x50));
+    assert_eq!(dark.warning, Color::Rgb(0xd2, 0x99, 0x22));
+    assert_eq!(dark.error, Color::Rgb(0xff, 0x7b, 0x72));
+    assert_eq!(dark.skill_embedded, Color::Rgb(0xbc, 0x8c, 0xff));
+    assert_eq!(dark.help_heading, Color::Rgb(0xbc, 0x8c, 0xff));
+    assert_eq!(dark.panel_skills, Color::Rgb(0xbc, 0x8c, 0xff));
+    assert_eq!(dark.panel_hooks, Color::Rgb(0x3f, 0xb9, 0x50));
 }
 
 // ─── user theme loading ───
@@ -146,7 +200,7 @@ fn user_theme_valid_file_loads() {
     let theme = e.theme.as_ref().unwrap();
     assert_eq!(theme.bg, Color::Rgb(0x0d, 0x11, 0x17));
     assert_eq!(theme.accent, Color::Rgb(0x1f, 0x6f, 0xeb));
-    assert_eq!(theme.purple, Color::Rgb(0xbc, 0x8c, 0xff));
+    assert_eq!(theme.status_subagent, Color::Rgb(0xbc, 0x8c, 0xff));
 }
 
 #[test]
@@ -211,6 +265,40 @@ fn user_theme_empty_name_is_error() {
     assert_eq!(entries.len(), 1);
     assert!(!entries[0].is_selectable());
     assert!(entries[0].error.is_some());
+}
+
+#[test]
+fn user_theme_old_color_named_format_is_error() {
+    let dir = tempfile::tempdir().unwrap();
+    // Old format used color-named fields (green, red, etc.) — must fail validation.
+    let old_format = concat!(
+        "{\n",
+        "  \"name\": \"OldTheme\",\n",
+        "  \"bg\": \"#0d1117\",\n",
+        "  \"bg_dark\": \"#010409\",\n",
+        "  \"bg_light\": \"#161b22\",\n",
+        "  \"bg_active\": \"#171b22\",\n",
+        "  \"text\": \"#e6edf3\",\n",
+        "  \"text_muted\": \"#cbced3\",\n",
+        "  \"text_dim\": \"#6e7681\",\n",
+        "  \"border\": \"#30363d\",\n",
+        "  \"accent\": \"#1f6feb\",\n",
+        "  \"green\": \"#3fb950\",\n",
+        "  \"red\": \"#ff7b72\",\n",
+        "  \"orange\": \"#d29922\",\n",
+        "  \"cyan\": \"#39c5cf\",\n",
+        "  \"blue\": \"#58a6ff\",\n",
+        "  \"blue_bright\": \"#79c0ff\",\n",
+        "  \"purple\": \"#bc8cff\"\n",
+        "}\n",
+    );
+    write_theme(dir.path(), "old.json", old_format);
+
+    let entries = load_user_themes(dir.path());
+    assert_eq!(entries.len(), 1);
+    assert!(!entries[0].is_selectable());
+    assert!(entries[0].error.is_some());
+    assert_eq!(entries[0].name, "old");
 }
 
 #[test]

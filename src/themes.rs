@@ -2,8 +2,8 @@
 //!
 //! Two built-in themes ship with the binary (`default` = the historical
 //! gh-dark colors, `dark` = the Zed GitHub Dark theme adapted to respondami's
-//! 16 color fields). User themes live in `<config_dir>/themes/*.json` and use
-//! a strict native format: 17 required fields (`name` plus the 16 colors as
+//! 34 color fields). User themes live in `<config_dir>/themes/*.json` and use
+//! a strict native format: 35 required fields (`name` plus the 34 colors as
 //! `#rrggbb` hex strings). A malformed user file never breaks the list — it
 //! becomes a [`ThemeEntry`] with an `error` set and is shown (unselectable)
 //! in the theme dialog.
@@ -78,7 +78,7 @@ pub(crate) fn parse_hex_color(s: &str) -> Result<Color, String> {
     Ok(Color::Rgb(r, g, b))
 }
 
-/// Strict on-disk format for a user theme file: `name` plus all 16 color
+/// Strict on-disk format for a user theme file: `name` plus all 34 color
 /// fields, no unknown fields allowed.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -93,13 +93,31 @@ struct UserThemeFile {
     text_dim: HexColor,
     border: HexColor,
     accent: HexColor,
-    green: HexColor,
-    red: HexColor,
-    orange: HexColor,
-    cyan: HexColor,
-    blue: HexColor,
-    blue_bright: HexColor,
-    purple: HexColor,
+    heading: HexColor,
+    link: HexColor,
+    inline_code: HexColor,
+    list_bullet: HexColor,
+    tool_read: HexColor,
+    tool_write: HexColor,
+    tool_edit: HexColor,
+    tool_bash: HexColor,
+    tool_error: HexColor,
+    diff_add: HexColor,
+    diff_remove: HexColor,
+    status_ready: HexColor,
+    status_streaming: HexColor,
+    status_tool_exec: HexColor,
+    status_subagent: HexColor,
+    status_compacting: HexColor,
+    mode_sdd: HexColor,
+    phase_label: HexColor,
+    success: HexColor,
+    warning: HexColor,
+    error: HexColor,
+    skill_embedded: HexColor,
+    help_heading: HexColor,
+    panel_skills: HexColor,
+    panel_hooks: HexColor,
 }
 
 impl UserThemeFile {
@@ -114,13 +132,31 @@ impl UserThemeFile {
             text_dim,
             border,
             accent,
-            green,
-            red,
-            orange,
-            cyan,
-            blue,
-            blue_bright,
-            purple,
+            heading,
+            link,
+            inline_code,
+            list_bullet,
+            tool_read,
+            tool_write,
+            tool_edit,
+            tool_bash,
+            tool_error,
+            diff_add,
+            diff_remove,
+            status_ready,
+            status_streaming,
+            status_tool_exec,
+            status_subagent,
+            status_compacting,
+            mode_sdd,
+            phase_label,
+            success,
+            warning,
+            error,
+            skill_embedded,
+            help_heading,
+            panel_skills,
+            panel_hooks,
             ..
         } = self;
         Theme {
@@ -133,19 +169,37 @@ impl UserThemeFile {
             text_dim: text_dim.0,
             border: border.0,
             accent: accent.0,
-            green: green.0,
-            red: red.0,
-            orange: orange.0,
-            cyan: cyan.0,
-            blue: blue.0,
-            blue_bright: blue_bright.0,
-            purple: purple.0,
+            heading: heading.0,
+            link: link.0,
+            inline_code: inline_code.0,
+            list_bullet: list_bullet.0,
+            tool_read: tool_read.0,
+            tool_write: tool_write.0,
+            tool_edit: tool_edit.0,
+            tool_bash: tool_bash.0,
+            tool_error: tool_error.0,
+            diff_add: diff_add.0,
+            diff_remove: diff_remove.0,
+            status_ready: status_ready.0,
+            status_streaming: status_streaming.0,
+            status_tool_exec: status_tool_exec.0,
+            status_subagent: status_subagent.0,
+            status_compacting: status_compacting.0,
+            mode_sdd: mode_sdd.0,
+            phase_label: phase_label.0,
+            success: success.0,
+            warning: warning.0,
+            error: error.0,
+            skill_embedded: skill_embedded.0,
+            help_heading: help_heading.0,
+            panel_skills: panel_skills.0,
+            panel_hooks: panel_hooks.0,
         }
     }
 }
 
 /// The built-in `dark` theme: the Zed "GitHub Dark Default" theme
-/// (`githubdarktheme.json`) hand-mapped onto respondami's 17 fields.
+/// (`githubdarktheme.json`) hand-mapped onto respondami's 35 fields.
 /// See `docs/plans/2026-12-16-themes-design.md` for the key-by-key mapping.
 #[must_use]
 pub fn dark_theme() -> Theme {
@@ -155,18 +209,36 @@ pub fn dark_theme() -> Theme {
         bg_light: Color::Rgb(0x16, 0x1b, 0x22), // elevated_surface.background
         // editor.active_line.background (#6e76811a) flattened: 10% #6e7681 over #0d1117
         bg_active: Color::Rgb(0x17, 0x1b, 0x22),
-        text: Color::Rgb(0xe6, 0xed, 0xf3),        // text
-        text_muted: Color::Rgb(0xcb, 0xce, 0xd3),  // text.muted
-        text_dim: Color::Rgb(0x6e, 0x76, 0x81),    // ignored
-        border: Color::Rgb(0x30, 0x36, 0x3d),      // border
-        accent: Color::Rgb(0x1f, 0x6f, 0xeb),      // border.focused
-        green: Color::Rgb(0x3f, 0xb9, 0x50),       // terminal.ansi.green
-        red: Color::Rgb(0xff, 0x7b, 0x72),         // terminal.ansi.red
-        orange: Color::Rgb(0xd2, 0x99, 0x22),      // terminal.ansi.yellow
-        cyan: Color::Rgb(0x39, 0xc5, 0xcf),        // terminal.ansi.cyan
-        blue: Color::Rgb(0x58, 0xa6, 0xff),        // terminal.ansi.blue
-        blue_bright: Color::Rgb(0x79, 0xc0, 0xff), // terminal.ansi.bright_blue
-        purple: Color::Rgb(0xbc, 0x8c, 0xff),      // terminal.ansi.magenta
+        text: Color::Rgb(0xe6, 0xed, 0xf3),              // text
+        text_muted: Color::Rgb(0xcb, 0xce, 0xd3),        // text.muted
+        text_dim: Color::Rgb(0x6e, 0x76, 0x81),          // ignored
+        border: Color::Rgb(0x30, 0x36, 0x3d),            // border
+        accent: Color::Rgb(0x1f, 0x6f, 0xeb),            // border.focused
+        heading: Color::Rgb(0x79, 0xc0, 0xff),           // terminal.ansi.bright_blue
+        link: Color::Rgb(0x39, 0xc5, 0xcf),              // terminal.ansi.cyan
+        inline_code: Color::Rgb(0x39, 0xc5, 0xcf),       // terminal.ansi.cyan
+        list_bullet: Color::Rgb(0x39, 0xc5, 0xcf),       // terminal.ansi.cyan
+        tool_read: Color::Rgb(0x39, 0xc5, 0xcf),         // terminal.ansi.cyan
+        tool_write: Color::Rgb(0x3f, 0xb9, 0x50),        // terminal.ansi.green
+        tool_edit: Color::Rgb(0xd2, 0x99, 0x22),         // terminal.ansi.yellow
+        tool_bash: Color::Rgb(0x79, 0xc0, 0xff),         // terminal.ansi.bright_blue
+        tool_error: Color::Rgb(0xff, 0x7b, 0x72),        // terminal.ansi.red
+        diff_add: Color::Rgb(0x3f, 0xb9, 0x50),          // terminal.ansi.green
+        diff_remove: Color::Rgb(0xff, 0x7b, 0x72),       // terminal.ansi.red
+        status_ready: Color::Rgb(0x3f, 0xb9, 0x50),      // terminal.ansi.green
+        status_streaming: Color::Rgb(0x58, 0xa6, 0xff),  // terminal.ansi.blue
+        status_tool_exec: Color::Rgb(0xd2, 0x99, 0x22),  // terminal.ansi.yellow
+        status_subagent: Color::Rgb(0xbc, 0x8c, 0xff),   // terminal.ansi.magenta
+        status_compacting: Color::Rgb(0xbc, 0x8c, 0xff), // terminal.ansi.magenta
+        mode_sdd: Color::Rgb(0xbc, 0x8c, 0xff),          // terminal.ansi.magenta
+        phase_label: Color::Rgb(0x39, 0xc5, 0xcf),       // terminal.ansi.cyan
+        success: Color::Rgb(0x3f, 0xb9, 0x50),           // terminal.ansi.green
+        warning: Color::Rgb(0xd2, 0x99, 0x22),           // terminal.ansi.yellow
+        error: Color::Rgb(0xff, 0x7b, 0x72),             // terminal.ansi.red
+        skill_embedded: Color::Rgb(0xbc, 0x8c, 0xff),    // terminal.ansi.magenta
+        help_heading: Color::Rgb(0xbc, 0x8c, 0xff),      // terminal.ansi.magenta
+        panel_skills: Color::Rgb(0xbc, 0x8c, 0xff),      // terminal.ansi.magenta
+        panel_hooks: Color::Rgb(0x3f, 0xb9, 0x50),       // terminal.ansi.green
     }
 }
 

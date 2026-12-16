@@ -562,11 +562,11 @@ impl LayoutRenderer {
     fn render_help_popup(frame: &mut Frame, area: Rect, app: &mut App) {
         let accent = app.theme.accent;
         let content = app.theme.panel_content_style();
-        let purple = app.theme.purple;
+        let help_heading = app.theme.help_heading;
         let text_dim = app.theme.text_dim;
         let bg_light = app.theme.bg_light;
 
-        let headline_span = |t: &'static str| Span::styled(t, Style::default().fg(purple));
+        let headline_span = |t: &'static str| Span::styled(t, Style::default().fg(help_heading));
         let key_span = |t: &'static str| Span::styled(t, Style::default().fg(accent));
         let desc_span = |t: &'static str| Span::styled(t, content);
 
@@ -897,7 +897,7 @@ impl LayoutRenderer {
             Line::from(""),
             Line::from(Span::styled(
                 format!("  ⚠ {msg}"),
-                Style::default().fg(theme.red),
+                Style::default().fg(theme.error),
             )),
             Line::from(""),
             Line::from(Span::styled(
@@ -1112,8 +1112,8 @@ impl LayoutRenderer {
                     .find(|m| &m.name == model)
                     .and_then(|dm| dm.loaded);
                 match loaded {
-                    Some(true) => ("●", theme.green),
-                    Some(false) => ("○", theme.orange),
+                    Some(true) => ("●", theme.success),
+                    Some(false) => ("○", theme.warning),
                     None => ("?", theme.text_muted),
                 }
             } else {
@@ -1357,7 +1357,7 @@ impl LayoutRenderer {
 
             // Name color mirrors the welcome screen's source-based coloring.
             let name_color = if errored {
-                theme.red
+                theme.error
             } else if matches!(entry.source, crate::themes::ThemeSource::Builtin) {
                 theme.accent
             } else {
@@ -1396,7 +1396,7 @@ impl LayoutRenderer {
                         Span::styled(
                             shown,
                             Style::default()
-                                .fg(theme.red)
+                                .fg(theme.error)
                                 .add_modifier(ratatui::style::Modifier::DIM),
                         ),
                     ])

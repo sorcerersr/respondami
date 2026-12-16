@@ -239,7 +239,7 @@ async fn get_activity_subagent() {
     let theme = Theme::gh_dark();
     let (label, color, animated) = get_activity(&super::mode::AppState::Subagent, &theme);
     assert_eq!(label, "◐ Subagent ◐");
-    assert_eq!(color, theme.purple);
+    assert_eq!(color, theme.status_subagent);
     assert!(animated);
 }
 
@@ -249,11 +249,11 @@ async fn get_activity_other_states_unchanged() {
     let theme = Theme::gh_dark();
     let (label, color, animated) = get_activity(&super::mode::AppState::Streaming, &theme);
     assert_eq!(label, "◐ Streaming ◐");
-    assert_eq!(color, theme.blue);
+    assert_eq!(color, theme.status_streaming);
     assert!(animated);
     let (label, color, animated) = get_activity(&super::mode::AppState::ToolExec, &theme);
     assert_eq!(label, "◆ Tool Exec ◆");
-    assert_eq!(color, theme.orange);
+    assert_eq!(color, theme.status_tool_exec);
     assert!(animated);
     let (label, _color, animated) = get_activity(&super::mode::AppState::Idle, &theme);
     assert_eq!(label, "● Ready ●");

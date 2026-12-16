@@ -171,9 +171,9 @@ async fn skills_content_colors_by_source() {
     let lines = WelcomeScreen::build_skills_content(&skills, &theme);
     assert_eq!(lines.len(), 3);
 
-    // Embedded → purple
+    // Embedded → skill_embedded
     assert_eq!(lines[0].spans[0].content.as_ref(), "embedded-skill");
-    assert_eq!(lines[0].spans[0].style.fg, Some(theme.purple));
+    assert_eq!(lines[0].spans[0].style.fg, Some(theme.skill_embedded));
 
     // Global → text_muted
     assert_eq!(lines[1].spans[0].content.as_ref(), "global-skill");

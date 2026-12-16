@@ -117,13 +117,13 @@ pub(crate) fn phase_cached(
     result
 }
 
-/// Green stop: 0% usage — taken from theme.green.
+/// Green stop: 0% usage — hardcoded gradient stop, intentionally theme-independent.
 pub(crate) const GRADIENT_GREEN: (u8, u8, u8) = (0x57, 0xab, 0x5a);
 
 /// Yellow mid-stop: 50% usage — computed, not in Theme.
 pub(crate) const GRADIENT_YELLOW: (u8, u8, u8) = (0xe6, 0xc6, 0x2b);
 
-/// Red stop: 100% usage — taken from theme.red.
+/// Red stop: 100% usage — hardcoded gradient stop, intentionally theme-independent.
 pub(crate) const GRADIENT_RED: (u8, u8, u8) = (0xe5, 0x53, 0x4b);
 
 /// Linearly interpolate between two RGB colors.
@@ -187,11 +187,11 @@ pub(crate) fn format_k(value: u32) -> String {
 #[must_use]
 pub fn get_activity(state: &AppState, theme: &Theme) -> (&'static str, Color, bool) {
     match state {
-        AppState::Streaming => ("◐ Streaming ◐", theme.blue, true),
-        AppState::ToolExec => ("◆ Tool Exec ◆", theme.orange, true),
-        AppState::Subagent => ("◐ Subagent ◐", theme.purple, true),
-        AppState::Compacting => ("◎ Compacting ◎", theme.purple, true),
-        _ => ("● Ready ●", theme.green, false),
+        AppState::Streaming => ("◐ Streaming ◐", theme.status_streaming, true),
+        AppState::ToolExec => ("◆ Tool Exec ◆", theme.status_tool_exec, true),
+        AppState::Subagent => ("◐ Subagent ◐", theme.status_subagent, true),
+        AppState::Compacting => ("◎ Compacting ◎", theme.status_compacting, true),
+        _ => ("● Ready ●", theme.status_ready, false),
     }
 }
 /// Build the model segment spans for the status bar.
@@ -214,8 +214,8 @@ pub fn build_model_spans(app: &App, theme: &Theme, compact: bool) -> Vec<Span<'s
     }
     if is_llamacpp {
         let (icon, color) = match app.config.loaded {
-            Some(true) => ("●", theme.green),
-            Some(false) => ("○", theme.orange),
+            Some(true) => ("●", theme.success),
+            Some(false) => ("○", theme.warning),
             None => ("?", theme.text_muted),
         };
         spans.push(Span::styled(icon, Style::default().fg(color)));
@@ -250,7 +250,7 @@ pub fn build_model_spans(app: &App, theme: &Theme, compact: bool) -> Vec<Span<'s
 #[must_use]
 pub fn build_mode_spans(mode: WorkMode, theme: &Theme, compact: bool) -> Vec<Span<'static>> {
     let color = match mode {
-        WorkMode::Sdd => theme.purple,
+        WorkMode::Sdd => theme.mode_sdd,
         WorkMode::Normal => theme.text_muted,
     };
     let mut spans = Vec::new();
@@ -314,7 +314,9 @@ pub fn build_phase_spans<S: BuildHasher>(
     }
     spans.push(Span::styled(
         text,
-        Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(theme.phase_label)
+            .add_modifier(Modifier::BOLD),
     ));
     spans.push(Span::styled(
         if compact { "│" } else { " │" },
