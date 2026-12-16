@@ -111,11 +111,16 @@ impl ParseState {
 ///
 /// Updates `chunks_received`, `reasoning_received`, and `finish_reason_received`
 /// through the mutable `state` reference.
+///
+/// Returns `false` when the chunk channel is closed (the consumer dropped its
+/// receiver — e.g. a mid-stream thinking cutoff). The caller must stop reading
+/// the HTTP stream in that case: dropping the response body is what signals
+/// the server to cancel generation.
 pub(crate) async fn process_sse_chunk(
     sse: SseChunk,
     tx: &mpsc::Sender<ChatChunk>,
     state: &mut ParseState,
-) {
+) -> bool {
     for choice in sse.choices {
         if choice.finish_reason.is_some() {
             state.finish_reason_received = true;
@@ -136,11 +141,15 @@ pub(crate) async fn process_sse_chunk(
 
             if let Some(text) = reasoning_text {
                 if !state.in_thinking {
-                    let _ = tx.send(ChatChunk::Thinking(true)).await;
+                    if tx.send(ChatChunk::Thinking(true)).await.is_err() {
+                        return false;
+                    }
                     state.in_thinking = true;
                 }
                 state.reasoning_received = true;
-                let _ = tx.send(ChatChunk::Reasoning(text.clone())).await;
+                if tx.send(ChatChunk::Reasoning(text.clone())).await.is_err() {
+                    return false;
+                }
             }
 
             // Content
@@ -148,14 +157,18 @@ pub(crate) async fn process_sse_chunk(
                 // A text delta closes the open thinking phase (if any) so the
                 // next reasoning delta starts a fresh Thinking block.
                 if state.in_thinking {
-                    let _ = tx.send(ChatChunk::Thinking(false)).await;
+                    if tx.send(ChatChunk::Thinking(false)).await.is_err() {
+                        return false;
+                    }
                     state.in_thinking = false;
                 }
                 // Empty content deltas (e.g. qwen4's leading empty text block)
                 // must not create empty messages downstream — mirror the
                 // reasoning filter above.
                 if !text.is_empty() {
-                    let _ = tx.send(ChatChunk::Content(text.clone())).await;
+                    if tx.send(ChatChunk::Content(text.clone())).await.is_err() {
+                        return false;
+                    }
                     state.chunks_received += 1;
                 }
             }
@@ -169,7 +182,9 @@ pub(crate) async fn process_sse_chunk(
                         name: tc.function.as_ref().and_then(|f| f.name.clone()),
                         arguments: tc.function.as_ref().and_then(|f| f.arguments.clone()),
                     };
-                    let _ = tx.send(ChatChunk::ToolCall(tool_delta)).await;
+                    if tx.send(ChatChunk::ToolCall(tool_delta)).await.is_err() {
+                        return false;
+                    }
                     state.chunks_received += 1;
                 }
             }
@@ -177,15 +192,19 @@ pub(crate) async fn process_sse_chunk(
     }
 
     // Usage
-    if let Some(usage) = sse.usage {
-        let _ = tx
+    if let Some(usage) = sse.usage
+        && tx
             .send(ChatChunk::Usage(Usage {
                 prompt_tokens: usage.prompt_tokens,
                 completion_tokens: usage.completion_tokens,
                 total_tokens: usage.total_tokens,
             }))
-            .await;
+            .await
+            .is_err()
+    {
+        return false;
     }
+    true
 }
 
 /// Record a parse error, capturing only the first one for diagnostics.
@@ -380,7 +399,14 @@ pub(super) async fn parse_sse_stream(
                 }
 
                 match serde_json::from_str::<SseChunk>(data) {
-                    Ok(sse) => process_sse_chunk(sse, &tx, &mut state).await,
+                    Ok(sse) => {
+                        if !process_sse_chunk(sse, &tx, &mut state).await {
+                            // Consumer dropped the channel (mid-stream cutoff):
+                            // stop reading so the HTTP body drops and the
+                            // server cancels generation.
+                            return Ok(());
+                        }
+                    }
                     Err(e) => record_parse_error(&mut state, data, &e.to_string()),
                 }
             }
@@ -410,7 +436,11 @@ pub(super) async fn parse_sse_stream(
             return Err(ProviderError::Network(std::io::Error::other(msg)));
         }
         match serde_json::from_str::<SseChunk>(data) {
-            Ok(sse) => process_sse_chunk(sse, &tx, &mut state).await,
+            Ok(sse) => {
+                if !process_sse_chunk(sse, &tx, &mut state).await {
+                    return Ok(());
+                }
+            }
             Err(e) => record_parse_error(&mut state, data, &format!("{e} (remaining buffer)")),
         }
     }

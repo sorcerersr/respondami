@@ -1410,7 +1410,7 @@ async fn subagent_small_context_threshold_does_not_fail() {
 }
 
 // ---------------------------------------------------------------------------
-// R-3: runaway thinking guard
+// Mid-stream thinking cutoff (R-1..R-4)
 // ---------------------------------------------------------------------------
 
 /// A thinking-only response: `ThinkingStart`, reasoning deltas, `ThinkingEnd`.
@@ -1490,8 +1490,8 @@ fn fast_retry_config() -> crate::config::Config {
 
 #[tokio::test]
 async fn thinking_over_budget_is_dropped_and_retried() {
-    // resp1: thinking-only, ~130k chars ≈ 32.5k tokens > 30k budget → dropped.
-    // resp2: normal text answer → turn completes.
+    // resp1: thinking-only, ~130k chars ≈ 32.5k tokens > 30k budget → cut off
+    // mid-stream, retried. resp2: normal text answer → turn completes.
     let provider = scripted_provider(vec![
         thinking_chunks(&"x".repeat(130_000)),
         vec![crate::provider::ChatChunk::Content("Finally.".to_string())],
@@ -1531,6 +1531,42 @@ async fn thinking_over_budget_is_dropped_and_retried() {
 }
 
 #[tokio::test]
+async fn thinking_overflow_retries_then_fails_cleanly() {
+    // AC-3: a provider that always overflows retries up to `max_retries`
+    // (RetryStart/RetryEnd events visible) and then ends the turn in Done(Err).
+    let mut config = fast_retry_config();
+    config.retry.max_retries = 2;
+    let provider = scripted_provider(vec![thinking_chunks(&"x".repeat(130_000))]);
+    let events = run_turn_collecting(provider, config).await;
+
+    let retries: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::RetryStart { .. }))
+        .collect();
+    assert_eq!(
+        retries.len(),
+        2,
+        "must retry exactly max_retries times before giving up"
+    );
+    if let Some(AgentEvent::RetryStart { error, .. }) = retries.first() {
+        assert!(
+            error.contains("Thinking block exceeds budget"),
+            "retry message must name the cutoff: {error}"
+        );
+    }
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::RetryEnd { success: false, .. })),
+        "exhaustion must emit RetryEnd {{ success: false }}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Done(Err(_)))),
+        "the turn must end in Done(Err) after exhaustion"
+    );
+}
+
+#[tokio::test]
 async fn thinking_under_budget_is_valid() {
     // A thinking-only response under budget is accepted — no retry.
     let provider = scripted_provider(vec![vec![
@@ -1554,8 +1590,45 @@ async fn thinking_under_budget_is_valid() {
 }
 
 #[tokio::test]
-async fn thinking_with_tool_calls_ignores_budget() {
-    // Over-budget thinking + a tool call → the guard must not trip.
+async fn large_tool_call_payload_does_not_count_toward_budget() {
+    // R-2: a large tool-call payload with small thinking never trips the
+    // cutoff — only Reasoning deltas count toward the budget.
+    let big_args = "y".repeat(200_000);
+    let provider = scripted_provider(vec![
+        vec![
+            crate::provider::ChatChunk::Thinking(true),
+            crate::provider::ChatChunk::Reasoning("hmm".to_string()),
+            crate::provider::ChatChunk::Thinking(false),
+            crate::provider::ChatChunk::ToolCall(crate::provider::ToolCallDelta {
+                index: 0,
+                id: Some("tc-1".to_string()),
+                name: Some("bash".to_string()),
+                arguments: Some(format!("{{\"command\":\"echo {big_args}\"}}")),
+            }),
+        ],
+        vec![crate::provider::ChatChunk::Content("Done.".to_string())],
+    ]);
+    let events = run_turn_collecting(provider, fast_retry_config()).await;
+
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::RetryStart { .. })),
+        "large tool-call payloads must never trip the cutoff"
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Done(Ok(())))),
+        "the turn must complete"
+    );
+}
+
+#[tokio::test]
+async fn thinking_over_budget_with_tool_calls_is_cut_off() {
+    // M-1 (review): the cutoff semantics are deliberately broader than the
+    // removed post-hoc guard, which only tripped on thinking-only responses.
+    // The mid-stream cutoff fires on ANY response whose reasoning exceeds the
+    // budget — including one that also carries a tool call (spec R-1/R-2:
+    // "applies to all responses"). This test pins that behavior.
     let provider = scripted_provider(vec![
         vec![
             crate::provider::ChatChunk::Thinking(true),
@@ -1567,11 +1640,47 @@ async fn thinking_with_tool_calls_ignores_budget() {
     ]);
     let events = run_turn_collecting(provider, fast_retry_config()).await;
 
+    let retries: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::RetryStart { .. }))
+        .collect();
+    assert_eq!(
+        retries.len(),
+        1,
+        "over-budget thinking must be cut off even when the response carries a tool call"
+    );
+    if let Some(AgentEvent::RetryStart { error, .. }) = retries.first() {
+        assert!(
+            error.contains("Thinking block exceeds budget"),
+            "retry message must name the cutoff: {error}"
+        );
+    }
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Done(Ok(())))),
+        "the turn must complete after the retry"
+    );
+}
+
+#[tokio::test]
+async fn thinking_cutoff_disabled_when_retries_off() {
+    // R-4: with retries disabled (`retry.enabled = false` →
+    // `max_stream_retries == 0`) the cutoff is inert — a valid long-thinking
+    // response is never turned into a hard failure.
+    let mut config = fast_retry_config();
+    config.retry.enabled = false;
+    let provider = scripted_provider(vec![vec![
+        crate::provider::ChatChunk::Thinking(true),
+        crate::provider::ChatChunk::Reasoning("x".repeat(130_000)),
+        crate::provider::ChatChunk::Thinking(false),
+        crate::provider::ChatChunk::Content("Accepted.".to_string()),
+    ]]);
+    let events = run_turn_collecting(provider, config).await;
+
     assert!(
         !events
             .iter()
             .any(|e| matches!(e, AgentEvent::RetryStart { .. })),
-        "thinking with tool calls must never trip the guard"
+        "retries disabled must disable the cutoff"
     );
     assert!(
         events.iter().any(|e| matches!(e, AgentEvent::Done(Ok(())))),

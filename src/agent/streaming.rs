@@ -152,10 +152,17 @@ pub fn build_provider(config: &Config) -> Result<Provider, ProviderError> {
 /// When cancellation is detected, the SSE stream is aborted via the provider's `cancel_rx`.
 /// Returns `Err(AbortReason::StreamAborted)` if the streaming was aborted.
 ///
+/// `thinking_token_budget` — mid-stream thinking cutoff (R-1). When > 0, a single
+/// response that accumulates more than this many *estimated* thinking tokens is
+/// cut off mid-stream: the chunk channel drops, the SSE parser stops on send
+/// failure, and the HTTP body drops (server cancels generation). Returns
+/// `Err(ProviderError::ThinkingOverflow)` in that case. `0` disables the cutoff.
+///
 /// # Errors
 ///
 /// - Provider streaming errors (network, serialization, context overflow).
 /// - Returns [`AbortReason::StreamAborted`] if the stream was cancelled.
+/// - Returns `ProviderError::ThinkingOverflow` if the thinking budget is exceeded.
 pub async fn stream_response_from_messages(
     provider: &Provider,
     config: &Config,
@@ -163,6 +170,7 @@ pub async fn stream_response_from_messages(
     tx: &mpsc::Sender<AgentEvent>,
     tool_registry: &ToolRegistry,
     cancel_rx: watch::Receiver<bool>,
+    thinking_token_budget: u32,
 ) -> Result<AgentResponse, anyhow::Error> {
     let (chunk_tx, mut chunk_rx) = mpsc::channel::<ChatChunk>(256);
     let messages: Vec<Message> = agent_messages_to_provider_messages(context_messages);
@@ -213,6 +221,14 @@ pub async fn stream_response_from_messages(
     let mut in_thinking = false;
     let mut cancelled = false;
 
+    // Mid-stream thinking cutoff (R-1): char budget precomputed once per
+    // response so the per-chunk check is a single integer compare. The
+    // estimator is the same calibrated one the fallback usage path uses.
+    let est = TokenEstimator::from_messages(context_messages);
+    let thinking_char_budget = (thinking_token_budget as f64 * est.chars_per_token()) as usize;
+    let mut thinking_chars: usize = 0;
+    let mut overflow_tokens: Option<u32> = None;
+
     loop {
         tokio::select! {
             // Receive next chunk from the provider
@@ -249,6 +265,19 @@ pub async fn stream_response_from_messages(
                                 {
                                     existing.push_str(&text);
                                 }
+                                // Count thinking chars only (R-2: tool-call
+                                // payloads never count) and cut off mid-stream
+                                // once the estimated-token budget is exceeded.
+                                thinking_chars += text.chars().count();
+                                if thinking_char_budget > 0
+                                    && thinking_chars > thinking_char_budget
+                                {
+                                    overflow_tokens = Some(
+                                        (thinking_chars as f64 / est.chars_per_token())
+                                            .ceil() as u32,
+                                    );
+                                    break;
+                                }
                                 let _ = tx.send(AgentEvent::Reasoning(text)).await;
                             }
                             ChatChunk::ToolCall(delta) => {
@@ -275,6 +304,38 @@ pub async fn stream_response_from_messages(
                 }
             }
         }
+    }
+
+    // Mid-stream thinking cutoff: drop the chunk channel and abort the
+    // provider task so the HTTP body drops — the server sees the disconnect
+    // and cancels generation. The abort matters when the server stalls: the
+    // parser would otherwise block on the next stream event indefinitely.
+    // Emit ThinkingEnd first so the TUI never sticks in thinking-display mode.
+    if let Some(estimated_tokens) = overflow_tokens {
+        // Cancellation wins (design: "cancellation wins") — an Esc landing in
+        // the same window as the budget breach surfaces as StreamAborted, not
+        // a retryable provider error.
+        if cancelled || *cancel_rx.borrow() {
+            drop(chunk_rx);
+            let _ = stream_handle.await;
+            return Err(anyhow::Error::msg(crate::tui::AbortReason::StreamAborted));
+        }
+        if in_thinking {
+            let _ = tx.send(AgentEvent::ThinkingEnd).await;
+        }
+        drop(chunk_rx);
+        stream_handle.abort();
+        let _ = stream_handle.await;
+        tracing::warn!(
+            estimated_tokens,
+            budget = thinking_token_budget,
+            "Thinking block exceeds budget; aborting stream mid-generation"
+        );
+        return Err(ProviderError::ThinkingOverflow {
+            estimated_tokens,
+            budget: thinking_token_budget,
+        }
+        .into());
     }
 
     // Wait for the streaming task to finish.

@@ -457,3 +457,65 @@ mod sse_data_line_tests {
         assert_eq!(sse_data_line(""), None);
     }
 }
+
+// ---------------------------------------------------------------------------
+// process_sse_chunk — send-failure break (mid-stream thinking cutoff)
+// ---------------------------------------------------------------------------
+
+/// When the consumer drops the chunk receiver (mid-stream cutoff), the parser
+/// must stop on the first failed send instead of looping forever. This is the
+/// mechanism that drops the HTTP body and signals the server to cancel.
+#[tokio::test]
+async fn process_sse_chunk_returns_false_on_dropped_receiver() {
+    let json = r#"{"choices":[{"delta":{"reasoning_content":"hmm"}}]}"#;
+    let chunk: SseChunk = serde_json::from_str(json).unwrap();
+
+    let (tx, rx) = mpsc::channel(1);
+    drop(rx); // consumer gone — every send fails
+
+    let mut state = ParseState::new();
+    let ok = process_sse_chunk(chunk, &tx, &mut state).await;
+    assert!(
+        !ok,
+        "process_sse_chunk must report the closed channel so the parse loop breaks"
+    );
+}
+
+/// A content delta on a dropped receiver must also break (not just reasoning).
+#[tokio::test]
+async fn process_sse_chunk_content_send_failure_returns_false() {
+    let json = r#"{"choices":[{"delta":{"content":"hello"}}]}"#;
+    let chunk: SseChunk = serde_json::from_str(json).unwrap();
+
+    let (tx, rx) = mpsc::channel(1);
+    drop(rx);
+
+    let mut state = ParseState::new();
+    assert!(!process_sse_chunk(chunk, &tx, &mut state).await);
+}
+
+/// A usage-only delta on a dropped receiver must also break.
+#[tokio::test]
+async fn process_sse_chunk_usage_send_failure_returns_false() {
+    let json =
+        r#"{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}"#;
+    let chunk: SseChunk = serde_json::from_str(json).unwrap();
+
+    let (tx, rx) = mpsc::channel(1);
+    drop(rx);
+
+    let mut state = ParseState::new();
+    assert!(!process_sse_chunk(chunk, &tx, &mut state).await);
+}
+
+/// The healthy path still returns true and delivers chunks.
+#[tokio::test]
+async fn process_sse_chunk_returns_true_on_live_receiver() {
+    let json = r#"{"choices":[{"delta":{"content":"hi"}}]}"#;
+    let chunk: SseChunk = serde_json::from_str(json).unwrap();
+
+    let (tx, mut rx) = mpsc::channel(16);
+    let mut state = ParseState::new();
+    assert!(process_sse_chunk(chunk, &tx, &mut state).await);
+    assert!(matches!(rx.try_recv(), Ok(super::ChatChunk::Content(_))));
+}

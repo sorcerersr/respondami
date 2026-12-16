@@ -44,7 +44,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// emitter and the adapter must stay in sync (L-1).
 pub const STEP_LIMIT_MARKER: &str = "[Step limit reached";
 
-use crate::agent::token_estimation::TokenEstimator;
 use crate::config::Config;
 use crate::history_guard::{HistoryGuard, MessageDigest, message_digest};
 use crate::hooks::HookRegistry;
@@ -333,6 +332,15 @@ async fn run_agent_loop(
         0
     };
     let base_delay_ms = config.retry.base_delay_ms;
+    // Mid-stream thinking cutoff budget (R-1/R-4): the token budget passed to
+    // the streaming loop, or 0 when gated off (`max_thinking_tokens == 0` or
+    // retries disabled — a valid long-thinking response must never become a
+    // hard failure when retries are off).
+    let thinking_token_budget = if config.retry.max_thinking_tokens > 0 && max_stream_retries > 0 {
+        config.retry.max_thinking_tokens
+    } else {
+        0
+    };
 
     let mut steps = 0u32;
     loop {
@@ -451,6 +459,7 @@ async fn run_agent_loop(
                 &tx,
                 &tool_registry,
                 cancel_rx.clone(),
+                thinking_token_budget,
             )
             .await
             {
@@ -488,60 +497,6 @@ async fn run_agent_loop(
                             context_digests.pop();
                         }
                         continue;
-                    }
-                    // Runaway thinking guard: a thinking-only response (no text,
-                    // no tool calls) whose thinking exceeds the budget is a
-                    // degenerate stall — drop it and retry like an empty response.
-                    // `max_thinking_tokens: 0` disables the guard; with retry
-                    // disabled (`max_stream_retries == 0`) the guard is inert so
-                    // a valid reasoning-only response is never turned into a
-                    // hard failure.
-                    if resp.has_thinking()
-                        && !has_tool_calls
-                        && resp.text().trim().is_empty()
-                        && config.retry.max_thinking_tokens > 0
-                        && max_stream_retries > 0
-                    {
-                        let thinking_text = resp.thinking();
-                        let est = TokenEstimator::from_messages(&current_context);
-                        // Char-based estimate: `estimate_tokens` divides byte
-                        // length, which over-counts multi-byte scripts (CJK) ~3x
-                        // and would spuriously drop legitimate thinking. Use the
-                        // calibrated ratio directly — no text copy needed.
-                        let thinking_tokens = (thinking_text.chars().count() as f64
-                            / est.chars_per_token())
-                        .ceil() as u32;
-                        if thinking_tokens > config.retry.max_thinking_tokens {
-                            tracing::warn!(
-                                thinking_tokens = thinking_tokens,
-                                budget = config.retry.max_thinking_tokens,
-                                "Thinking block exceeds budget; dropping and retrying"
-                            );
-                            if !retry_or_exhausted(
-                                &tx,
-                                &cancel_rx,
-                                &mut stream_retry_count,
-                                max_stream_retries,
-                                base_delay_ms,
-                                &format!(
-                                    "Thinking block exceeds budget ({} tokens > {})",
-                                    thinking_tokens, config.retry.max_thinking_tokens
-                                ),
-                                &current_context,
-                            )
-                            .await
-                            {
-                                break AgentResponse {
-                                    content: Vec::new(),
-                                    usage: None,
-                                };
-                            }
-                            // No context pop needed: the streamed response is
-                            // never pushed into `current_context` (pushes happen
-                            // only after tool execution, as assistant+tool pairs),
-                            // so there is nothing to remove before the retry.
-                            continue;
-                        }
                     }
                     // Success after retries
                     if stream_retry_count > 0 {

@@ -446,11 +446,11 @@ pub struct RetryConfig {
     pub max_retries: u32,
     #[serde(default = "default_retry_base_delay_ms")]
     pub base_delay_ms: u64,
-    /// Token budget for a single thinking block in a thinking-only response.
+    /// Token budget for the estimated thinking of a single response.
     ///
-    /// A response with no text and no tool calls whose thinking exceeds this
-    /// budget is treated like an empty response: dropped from context and
-    /// retried. `0` disables the guard.
+    /// A single response whose estimated thinking exceeds this budget is cut
+    /// off mid-stream (the HTTP stream drops, stopping server-side generation)
+    /// and retried like any other transient error. `0` disables the cutoff.
     #[serde(default = "default_retry_max_thinking_tokens")]
     pub max_thinking_tokens: u32,
 }

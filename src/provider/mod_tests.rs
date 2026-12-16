@@ -486,6 +486,32 @@ fn is_retryable_incomplete_stream() {
 }
 
 #[test]
+fn is_retryable_thinking_overflow() {
+    let err = ProviderError::ThinkingOverflow {
+        estimated_tokens: 52_169,
+        budget: 30_000,
+    };
+    assert!(err.is_retryable());
+}
+
+#[test]
+fn thinking_overflow_display_shows_tokens_and_budget() {
+    let err = ProviderError::ThinkingOverflow {
+        estimated_tokens: 52_169,
+        budget: 30_000,
+    };
+    let msg = err.to_string();
+    assert!(
+        msg.contains("52169") && msg.contains("30000"),
+        "Display must carry both counts: {msg}"
+    );
+    assert!(
+        msg.contains("Thinking block exceeds budget"),
+        "Display must match the old guard's log line: {msg}"
+    );
+}
+
+#[test]
 fn is_retryable_http_429() {
     let err = ProviderError::Http {
         status: 429,

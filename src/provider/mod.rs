@@ -609,6 +609,12 @@ pub enum ProviderError {
 
     #[error("Incomplete stream: {detail}")]
     IncompleteStream { detail: String },
+
+    /// A single response accumulated more thinking than the budget allows and
+    /// was cut off mid-stream. Retryable: the stall is often transient (the
+    /// model re-rolls its reasoning on the next attempt).
+    #[error("Thinking block exceeds budget ({estimated_tokens} tokens > {budget})")]
+    ThinkingOverflow { estimated_tokens: u32, budget: u32 },
 }
 
 impl ProviderError {
@@ -639,6 +645,9 @@ impl ProviderError {
 
             // Incomplete stream is retryable (matches fantasy's IncompleteStreamError)
             ProviderError::IncompleteStream { .. } => true,
+
+            // Mid-stream thinking cutoff is retryable (the model re-rolls)
+            ProviderError::ThinkingOverflow { .. } => true,
 
             // HTTP errors: classify by status code and body content
             ProviderError::Http { status, body, .. } => {
