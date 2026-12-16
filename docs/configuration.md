@@ -42,7 +42,8 @@ The file is created automatically with default values on first launch. Existing 
     "thinking_display": "collapsed",
     "thinking_max_lines": 5,
     "tool_output_expanded": true,
-    "hook_display": "minimal"
+    "hook_display": "minimal",
+    "theme": "default"
   },
   "rtk": {
     "enabled": true
@@ -115,6 +116,7 @@ Display and interaction settings.
 | | | | - `"minimal"` — Shows only hook status (success/blocked). |
 | | | | - `"full"` — Shows hook output and timing details. |
 | `file_always_visible` | string[] | `["docs/plans/", "docs/reviews/", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.jsonl"]` | Gitignore-style patterns that stay visible in the `@` file autocomplete even when gitignored or excluded by binary-file detection. The 1 MB size cap and hard-excluded directories still apply. The config file value replaces the default; `[]` disables. |
+| `theme` | string | `"default"` | Display name of the active color theme (a built-in or a user theme from `~/.config/respondami/themes/`). When absent or unresolvable, the `default` theme is used. Set it from the `themes` command palette entry or edit it here. See [Themes](themes.md). |
 
 ## RTK
 

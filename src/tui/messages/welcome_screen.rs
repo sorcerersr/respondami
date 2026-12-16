@@ -237,7 +237,8 @@ impl WelcomeScreen {
     }
 
     /// Render the welcome screen into the given area.
-    pub fn render(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+    pub fn render(frame: &mut Frame, area: Rect, app: &App) {
+        let theme = &app.theme;
         let skills = &app.config.skills;
         let agents_md_path = &app.config.agents_md_path;
         let cwd = &app.config.cwd;
@@ -259,7 +260,9 @@ impl WelcomeScreen {
         {
             skills_line_count.max(context_line_count)
         } else {
-            skills_line_count.max(hooks_line_count).max(context_line_count)
+            skills_line_count
+                .max(hooks_line_count)
+                .max(context_line_count)
         };
         let panel_total_height = 2 + panel_content_height; // header(2) + content
 

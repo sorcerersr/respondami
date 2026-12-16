@@ -29,10 +29,9 @@ async fn render_input(
     let mut app = App::new(Config::default(), std::path::PathBuf::from(".")).await;
     app.editor.input_buffer = input.to_string();
     app.editor.cursor_pos = cursor_pos;
-    let theme = Theme::gh_dark();
     let completed = terminal
         .draw(|frame| {
-            EditorRenderer::render(frame, Rect::new(0, 0, width, height), &app, &theme);
+            EditorRenderer::render(frame, Rect::new(0, 0, width, height), &app);
         })
         .expect("render input area");
     completed.buffer.clone()
@@ -52,9 +51,9 @@ fn row_text(buffer: &ratatui::buffer::Buffer, y: u16, width: u16) -> String {
 
 #[tokio::test]
 async fn typed_text_visible_with_cursor_at_end() {
+    let theme = Theme::gh_dark();
     // AC-1/AC-2: 5 chars typed into an empty input at width 40, height 1.
     // All chars on row 0; block cursor at column 5 (the next empty cell).
-    let theme = Theme::gh_dark();
     let buffer = render_input(40, 1, "hello", 5).await;
     assert_eq!(&row_text(&buffer, 0, 40)[..5], "hello");
     assert!(
@@ -65,6 +64,7 @@ async fn typed_text_visible_with_cursor_at_end() {
 
 #[tokio::test]
 async fn long_input_shows_tail_not_head() {
+    let theme = Theme::gh_dark();
     // AC-1/AC-3: 100 chars at width 40, height 3 → 3 visual lines fit exactly;
     // the last row must contain the tail of the input, not be empty.
     let input = "a".repeat(100);
@@ -76,7 +76,6 @@ async fn long_input_shows_tail_not_head() {
     );
     // Cursor at end of a non-full line (100 = 2*40 + 20) → block after the
     // last visible char on the last row.
-    let theme = Theme::gh_dark();
     assert!(
         is_block_cell(&buffer, 20, 2, &theme),
         "block cursor should follow the last char on the last row"
@@ -85,6 +84,7 @@ async fn long_input_shows_tail_not_head() {
 
 #[tokio::test]
 async fn input_exceeding_area_height_is_bottom_anchored() {
+    let theme = Theme::gh_dark();
     // AC-3: 200 chars at width 10 → 20 visual lines + continuation; area
     // height 6 shows the LAST 6 visual lines. Use a digit pattern so the
     // tail is distinguishable from the head (all-'a' input would make every
@@ -104,7 +104,6 @@ async fn input_exceeding_area_height_is_bottom_anchored() {
     );
     // 200 = 20*10 exactly full → the last visual line is the continuation
     // row, which renders empty with the block cursor at col 0.
-    let theme = Theme::gh_dark();
     assert!(
         is_block_cell(&buffer, 0, 5, &theme),
         "cursor on continuation row at col 0"
@@ -113,9 +112,9 @@ async fn input_exceeding_area_height_is_bottom_anchored() {
 
 #[tokio::test]
 async fn exactly_full_line_cursor_on_continuation_row() {
+    let theme = Theme::gh_dark();
     // AC-4: input of exactly wrap_width chars, cursor at end → block cursor
     // renders on a new visual line at column 0, not on the last typed char.
-    let theme = Theme::gh_dark();
     let buffer = render_input(20, 2, &"a".repeat(20), 20).await;
     // Row 0: the 20 typed chars, all normal style (no block on last char).
     let last_char = &buffer[(19, 0)];
@@ -133,10 +132,10 @@ async fn exactly_full_line_cursor_on_continuation_row() {
 
 #[tokio::test]
 async fn cursor_navigated_above_tail_window_stays_visible() {
+    let theme = Theme::gh_dark();
     // H-1 regression: 200 chars at width 10, area height 6, cursor moved to
     // the very start (visual line 0). The window must follow the cursor up
     // so the block cursor renders on screen instead of off-screen.
-    let theme = Theme::gh_dark();
     let input = "a".repeat(200);
     let buffer = render_input(10, 6, &input, 0).await;
     // Cursor at byte 0 → visual line 0, col 0 → block on the first char.

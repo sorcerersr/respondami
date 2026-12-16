@@ -20,10 +20,9 @@ async fn render_welcome(width: u16, height: u16) {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("test terminal");
     let app = App::new(Config::default(), std::path::PathBuf::from(".")).await;
-    let theme = Theme::gh_dark();
     terminal
         .draw(|frame| {
-            WelcomeScreen::render(frame, Rect::new(0, 0, width, height), &app, &theme);
+            WelcomeScreen::render(frame, Rect::new(0, 0, width, height), &app);
         })
         .expect("render welcome screen");
 }

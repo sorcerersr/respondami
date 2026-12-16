@@ -17,7 +17,7 @@ use crate::agent::build_provider;
 use crate::session::{CompactionEngine, CompactionPlan, SessionEntry};
 use crate::tui::messages::tool_call::{SubagentStatus, SubagentToolCall};
 use crate::tui::messages::{ChatMessage, ToolCallMessage, ToolCallVariant};
-use crate::tui::{AbortReason, AgentEvent, App, AppState, CompactionReason, Theme};
+use crate::tui::{AbortReason, AgentEvent, App, AppState, CompactionReason};
 
 /// Pending auto-compaction task and associated metadata.
 ///
@@ -70,7 +70,6 @@ where
     // completion — the final join must not poll a completed handle again
     // (tokio panics "JoinHandle polled after completion").
     let mut handle_joined = false;
-    let theme = Theme::gh_dark();
     // Pending auto-compaction task (spawn-and-poll pattern).
     // When Some, the event loop polls this task instead of blocking on .await.
     let mut pending_compaction: Option<PendingCompaction> = None;
@@ -84,12 +83,12 @@ where
     let mut stop_block_count: u32 = 0;
     while !done {
         // Draw the frame
-        if crate::event_loop::draw_frame(app, terminal, &theme).is_err() {
+        if crate::event_loop::draw_frame(app, terminal).is_err() {
             break;
         }
 
         // Tick activity indicator animation (time-based, ~10 ticks/s)
-        crate::event_loop::tick_activity_indicator(app, &theme);
+        crate::event_loop::tick_activity_indicator(app);
 
         // Poll in-flight auto-compaction task.
         // When a compaction task is running, the event loop continues to draw,
@@ -613,8 +612,7 @@ where
                         // the next `Usage` event's full prompt counts as new
                         // input (the cumulative never decreases — segments only
                         // sum).
-                        app.subagent.current_request =
-                            crate::session::RequestTokenUsage::default();
+                        app.subagent.current_request = crate::session::RequestTokenUsage::default();
                         handle_subagent_compaction_applied(
                             app,
                             &id,

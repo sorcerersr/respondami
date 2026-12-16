@@ -434,9 +434,9 @@ pub(crate) struct StatusBarValues {
 pub(crate) fn build_status_spans(
     app: &App,
     v: &StatusBarValues,
-    theme: &Theme,
     compact: bool,
 ) -> Vec<Span<'static>> {
+    let theme = &app.theme;
     let mut spans: Vec<Span<'_>> = Vec::new();
     spans.extend(build_mode_spans(app.mode, theme, compact));
     spans.extend(build_phase_spans(
@@ -523,10 +523,9 @@ pub(crate) fn build_status_spans(
 pub(crate) fn choose_status_line(
     app: &App,
     v: &StatusBarValues,
-    theme: &Theme,
     area_width: usize,
 ) -> Line<'static> {
-    let normal_line = Line::from(build_status_spans(app, v, theme, false));
+    let normal_line = Line::from(build_status_spans(app, v, false));
     if normal_line.width() <= area_width {
         return normal_line;
     }
@@ -537,7 +536,7 @@ pub(crate) fn choose_status_line(
         Some(GitBranch::Ok(_)) => Some(GitBranch::Ok(String::new())),
         other => other,
     };
-    let base_width = Line::from(build_status_spans(app, &base_values, theme, true)).width();
+    let base_width = Line::from(build_status_spans(app, &base_values, true)).width();
     let branch_name = match &v.branch {
         Some(GitBranch::Ok(b)) => Some(b.as_str()),
         _ => None,
@@ -548,10 +547,11 @@ pub(crate) fn choose_status_line(
     if let Some(GitBranch::Ok(b)) = &mut compact_values.branch {
         *b = truncate_middle(b, branch_budget);
     }
-    Line::from(build_status_spans(app, &compact_values, theme, true))
+    Line::from(build_status_spans(app, &compact_values, true))
 }
 
-pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &mut App) {
+    let theme = &app.theme;
     frame.render_widget(Clear, area);
     // Check for transient status bar message
     if let Some((msg, started_at)) = app.ui.status_bar_message.take() {
@@ -696,7 +696,7 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &mut App, theme: &T
 
     // Fit check: the normal line renders when it fits; otherwise the compact
     // line does, with cwd/branch truncation as a safety net (R-1, R-3).
-    let status_line = choose_status_line(app, &values, theme, usize::from(area.width));
+    let status_line = choose_status_line(app, &values, usize::from(area.width));
 
     let paragraph = Paragraph::new(status_line).style(Style::default().bg(theme.bg));
     frame.render_widget(paragraph, area);

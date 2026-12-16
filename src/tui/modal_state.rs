@@ -3,6 +3,7 @@ use std::time::Instant;
 use super::mode::{AppState, PopupType};
 use super::token_stats::ProjectTokenStats;
 use crate::session::SessionMeta;
+use crate::themes::ThemeEntry;
 use crate::tui::editor::PaletteCommand;
 
 /// Modal and popup state: current app state, session selection, command palette, popups.
@@ -24,6 +25,11 @@ pub struct ModalState {
     pub model_select_models: Vec<String>,
     pub model_select_index: usize,
     pub model_select_scroll_offset: usize,
+    /// Theme dialog state: loaded theme entries (built-ins + user) and the
+    /// selected index. Rescanned from disk every time the dialog opens. The
+    /// visible scroll window is derived from `theme_index` at render time.
+    pub theme_entries: Vec<ThemeEntry>,
+    pub theme_index: usize,
     /// Token stats result. `None` = loading; `Some(Ok(stats))` = stats (possibly
     /// empty when there are no sessions); `Some(Err(msg))` = a read error to show.
     pub token_stats: Option<Result<ProjectTokenStats, String>>,
@@ -48,6 +54,8 @@ impl ModalState {
             model_select_models: Vec::new(),
             model_select_index: 0,
             model_select_scroll_offset: 0,
+            theme_entries: Vec::new(),
+            theme_index: 0,
             token_stats: None,
         }
     }

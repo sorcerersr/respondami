@@ -1,7 +1,7 @@
 use ratatui::style::{Color, Modifier, Style};
 
 /// gh-dark inspired color theme.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Theme {
     pub bg: Color,
     pub bg_dark: Color,

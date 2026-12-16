@@ -1293,7 +1293,9 @@ fn thinking_report() -> crate::agent::LoopReport {
     crate::agent::LoopReport {
         kind: crate::agent::LoopKind::Thinking,
         tool_name: "thinking".to_string(),
-        canonical_args: "I need to verify a few more details before I can finalize the implementation".to_string(),
+        canonical_args:
+            "I need to verify a few more details before I can finalize the implementation"
+                .to_string(),
         args_preview: "I need to verify a few more details".to_string(),
         count: 5,
         removed: None,

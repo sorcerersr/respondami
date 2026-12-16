@@ -358,6 +358,10 @@ pub struct UiConfig {
     /// wholesale.
     #[serde(default = "default_file_always_visible")]
     pub file_always_visible: Vec<String>,
+    /// Display name of the active theme (built-in or user theme).
+    /// `None` (or an unresolvable name) selects the `default` theme.
+    #[serde(default)]
+    pub theme: Option<String>,
 }
 
 fn default_thinking_max_lines() -> usize {
@@ -394,6 +398,7 @@ impl Default for UiConfig {
             hook_display: HookDisplay::default(),
             file_show_hidden: default_file_show_hidden(),
             file_always_visible: default_file_always_visible(),
+            theme: None,
         }
     }
 }
@@ -585,6 +590,11 @@ pub struct Config {
     /// regression tests). Never populated in production.
     #[serde(skip)]
     pub(crate) config_path_override: Option<PathBuf>,
+    /// Test-only seam: when set, theme loading reads user themes from here
+    /// instead of `<config_dir>/themes/`, keeping `App::new` off the host's
+    /// real config directory in tests. Never populated in production.
+    #[serde(skip)]
+    pub(crate) themes_dir_override: Option<PathBuf>,
 }
 
 fn default_compaction_enabled() -> bool {
@@ -644,6 +654,7 @@ impl Default for Config {
             retry: RetryConfig::default(),
             loop_detection: LoopDetectionConfig::default(),
             config_path_override: None,
+            themes_dir_override: None,
         }
     }
 }
@@ -780,7 +791,10 @@ impl Config {
         if let Err(e) = fs::rename(&tmp_path, &path) {
             // Best-effort cleanup of the temp file on rename failure.
             let _ = fs::remove_file(&tmp_path);
-            return Err(anyhow::Error::new(e).context(format!("Failed to rename temp config to {}", path.display())));
+            return Err(anyhow::Error::new(e).context(format!(
+                "Failed to rename temp config to {}",
+                path.display()
+            )));
         }
         // Sync the directory to make the rename durable.
         if let Some(parent) = path.parent() {

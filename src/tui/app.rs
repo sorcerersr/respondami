@@ -21,6 +21,7 @@ use super::messages::{
 use super::modal_state::ModalState;
 use super::mode::WorkMode;
 use super::session_state::SessionState;
+use super::theme::Theme;
 use super::ui_state::UIState;
 use crate::config::Config;
 use crate::session::{RequestTokenUsage, SessionStore, Usage};
@@ -115,6 +116,10 @@ pub struct App {
     /// Per-subagent loop recovery counter (keyed by subagent id / `tool_call_id`).
     /// Incremented on each wrapped `LoopDetected` for display purposes.
     pub subagent_loop_recoveries: std::collections::HashMap<String, u32>,
+    /// The active color theme. Resolved at startup from `ui.theme` (stored
+    /// display name) against the loaded theme entries; replaced live when the
+    /// user selects a theme in the theme dialog.
+    pub theme: Theme,
 }
 
 impl App {
@@ -229,6 +234,17 @@ impl App {
         // Load hooks from directory-based sources
         let hook_registry = crate::hooks::load_all_hooks(&Config::config_dir(), &cwd).await;
 
+        // Resolve the active theme from the stored `ui.theme` display name.
+        // Unresolvable/absent names fall back to the `default` theme. Tests
+        // can point `themes_dir_override` at a temp dir to keep this off the
+        // host's real config directory.
+        let themes_dir = config
+            .themes_dir_override
+            .clone()
+            .unwrap_or_else(|| Config::config_dir().join("themes"));
+        let theme_entries = crate::themes::load_all_themes_with_dir(&themes_dir);
+        let theme = crate::themes::resolve_theme(&theme_entries, config.ui.theme.as_deref());
+
         Self {
             editor: EditorState::new(),
             chat: ChatState::new(),
@@ -273,6 +289,7 @@ impl App {
             text_loop_detector: crate::agent::TextLoopDetector::new(text_window, text_threshold),
             subagent: super::subagent_state::SubagentState::new(),
             subagent_loop_recoveries: std::collections::HashMap::new(),
+            theme,
         }
     }
 
@@ -333,6 +350,7 @@ impl App {
                 | super::mode::AppState::HelpPopup
                 | super::mode::AppState::TokenStatsDialog
                 | super::mode::AppState::ModelSelect
+                | super::mode::AppState::ThemeDialog
         )
     }
 
@@ -827,6 +845,7 @@ impl App {
             super::mode::AppState::TokenStatsDialog => StateHandler::TokenStats,
             super::mode::AppState::CompactKeepPrompt => StateHandler::CompactKeepPrompt,
             super::mode::AppState::ModelSelect => StateHandler::ModelSelect,
+            super::mode::AppState::ThemeDialog => StateHandler::ThemeDialog,
         }
     }
 
