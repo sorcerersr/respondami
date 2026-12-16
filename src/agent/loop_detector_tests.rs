@@ -5,8 +5,8 @@ use serde_json::json;
 use crate::agent::loop_detector::{
     DEFAULT_THINKING_SIMILARITY, DEFAULT_THINKING_THRESHOLD, DEFAULT_THINKING_WINDOW, LoopDetector,
     LoopKind, LoopReport, TextLoopDetector, ThinkingLoopDetector, canonical_args,
-    jaccard_similarity, loop_recovery_prompt, normalize_text, preview_args, text_loop_recovery_prompt,
-    thinking_loop_recovery_prompt, tokenize_thinking,
+    jaccard_similarity, loop_recovery_prompt, normalize_text, preview_args,
+    text_loop_recovery_prompt, thinking_loop_recovery_prompt, tokenize_thinking,
 };
 
 /// Build a detector with the default window/threshold.
@@ -934,7 +934,10 @@ fn thinking_detector_honors_configured_similarity() {
     let a = "alpha beta gamma delta";
     let b = "alpha beta gamma delta epsilon";
     let sim = jaccard_similarity(&tokenize_thinking(a), &tokenize_thinking(b));
-    assert!((sim - 0.8).abs() < f64::EPSILON, "pair must be ~0.8, got {sim}");
+    assert!(
+        (sim - 0.8).abs() < f64::EPSILON,
+        "pair must be ~0.8, got {sim}"
+    );
 
     // Loose detector (0.75): three ~0.8-similar blocks trip.
     let mut loose = ThinkingLoopDetector::new(10, 3, 0.75);

@@ -55,7 +55,11 @@ impl<'a> MarkdownRenderer<'a> {
                 // Toggle fenced code blocks (``` or ~~~, 3+ chars).
                 let trimmed = line.trim_start();
                 if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-                    let marker = if trimmed.starts_with("```") { "```" } else { "~~~" };
+                    let marker = if trimmed.starts_with("```") {
+                        "```"
+                    } else {
+                        "~~~"
+                    };
                     if !in_fence {
                         in_fence = true;
                         fence_marker = marker;
@@ -224,7 +228,9 @@ impl<'a> MarkdownRenderer<'a> {
                         // nested End(List), and by then current_lines has been
                         // consumed by the child items.
                         if let Some(parent) = list_stack.last_mut() {
-                            parent.pending_text.extend(std::mem::take(&mut current_lines));
+                            parent
+                                .pending_text
+                                .extend(std::mem::take(&mut current_lines));
                         }
                     } else {
                         flush_paragraph(&mut blocks, &mut current_lines, false, 0, self.theme);
@@ -589,10 +595,7 @@ impl<'a> MarkdownRenderer<'a> {
                     flush_spans(&mut current_spans, &mut current_lines);
                     flush_paragraph(&mut blocks, &mut current_lines, false, 0, self.theme);
                     // Label the definition paragraph so it is not a stray block.
-                    current_spans.push(Span::styled(
-                        format!("[^{id}]: "),
-                        self.theme.text_style(),
-                    ));
+                    current_spans.push(Span::styled(format!("[^{id}]: "), self.theme.text_style()));
                 }
                 Event::End(TagEnd::FootnoteDefinition) => {
                     flush_spans(&mut current_spans, &mut current_lines);
@@ -1120,8 +1123,14 @@ mod tests {
         // Review M-27: bullet glyphs inside fenced code blocks are preserved.
         let md = "```\n• keep me\n```\n\n• rewrite me";
         let out = MarkdownRenderer::normalize_list_markers(md);
-        assert!(out.contains("• keep me"), "fenced bullet must not be rewritten: {out}");
-        assert!(out.contains("- rewrite me"), "outside bullet must be rewritten: {out}");
+        assert!(
+            out.contains("• keep me"),
+            "fenced bullet must not be rewritten: {out}"
+        );
+        assert!(
+            out.contains("- rewrite me"),
+            "outside bullet must be rewritten: {out}"
+        );
     }
 
     #[test]
@@ -1129,7 +1138,10 @@ mod tests {
         // Review M-27: 4-space indented code is never a list marker.
         let md = "    • indented\n\n• top";
         let out = MarkdownRenderer::normalize_list_markers(md);
-        assert!(out.contains("    • indented"), "indented code must not be rewritten: {out}");
+        assert!(
+            out.contains("    • indented"),
+            "indented code must not be rewritten: {out}"
+        );
         assert!(out.contains("- top"));
     }
 
@@ -1158,7 +1170,10 @@ mod tests {
             assert!(s.contains("cargo"), "code text lost from link label: {s}");
             assert!(s.contains("https://example.com"));
             // No stray duplicated "url (url)" artifact.
-            assert!(!s.contains("(https://example.com) (https://example.com)"), "duplicated URL: {s}");
+            assert!(
+                !s.contains("(https://example.com) (https://example.com)"),
+                "duplicated URL: {s}"
+            );
         } else {
             panic!("Expected Paragraph");
         }
@@ -1171,7 +1186,11 @@ mod tests {
         assert_eq!(blocks.len(), 1);
         if let ContentBlock::Table { rows, .. } = &blocks[0] {
             assert_eq!(rows.len(), 1);
-            assert!(rows[0][0].contains("text"), "link label lost from cell: {}", rows[0][0]);
+            assert!(
+                rows[0][0].contains("text"),
+                "link label lost from cell: {}",
+                rows[0][0]
+            );
         } else {
             panic!("Expected Table");
         }
@@ -1190,7 +1209,10 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(all.contains("[^1]"), "footnote reference dropped: {all}");
-        assert!(all.contains("[^1]: The note."), "definition label missing: {all}");
+        assert!(
+            all.contains("[^1]: The note."),
+            "definition label missing: {all}"
+        );
     }
 
     #[test]
@@ -1206,22 +1228,3 @@ mod tests {
         }
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

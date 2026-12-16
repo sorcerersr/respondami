@@ -80,15 +80,33 @@ mod tests {
         // so themes that don't override keep identical rendering.
         struct T;
         impl crate::theme::MdTheme for T {
-            fn text_style(&self) -> Style { Style::default() }
-            fn heading_style(&self) -> Style { Style::default().fg(Color::Red) }
-            fn text_muted_color(&self) -> Color { Color::Gray }
-            fn link_style(&self) -> Style { Style::default() }
-            fn inline_code_style(&self) -> Style { Style::default() }
-            fn list_bullet_style(&self) -> Style { Style::default() }
-            fn code_block_style(&self) -> Style { Style::default() }
-            fn text_dim_color(&self) -> Color { Color::DarkGray }
-            fn text_muted_style(&self) -> Style { Style::default() }
+            fn text_style(&self) -> Style {
+                Style::default()
+            }
+            fn heading_style(&self) -> Style {
+                Style::default().fg(Color::Red)
+            }
+            fn text_muted_color(&self) -> Color {
+                Color::Gray
+            }
+            fn link_style(&self) -> Style {
+                Style::default()
+            }
+            fn inline_code_style(&self) -> Style {
+                Style::default()
+            }
+            fn list_bullet_style(&self) -> Style {
+                Style::default()
+            }
+            fn code_block_style(&self) -> Style {
+                Style::default()
+            }
+            fn text_dim_color(&self) -> Color {
+                Color::DarkGray
+            }
+            fn text_muted_style(&self) -> Style {
+                Style::default()
+            }
         }
         let t = T;
         assert_eq!(t.heading_style_for_level(1), t.heading_style());

@@ -148,7 +148,11 @@ fn prune_old_logs_keeps_newest_max_files() {
 
     // 10 rotated files + the active log.
     for day in 1..=10 {
-        std::fs::write(log_dir.join(format!("respondami.log.2026-06-{day:02}")), b"x").unwrap();
+        std::fs::write(
+            log_dir.join(format!("respondami.log.2026-06-{day:02}")),
+            b"x",
+        )
+        .unwrap();
     }
     std::fs::write(log_dir.join("respondami.log"), b"active").unwrap();
     // Unrelated file must survive.

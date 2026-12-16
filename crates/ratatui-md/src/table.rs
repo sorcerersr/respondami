@@ -303,7 +303,10 @@ mod tests {
         // Review M-31: CJK chars are 2 cells wide — "日本语" (6 cells) at
         // width 2 chunks into 3 lines of one char each.
         let lines = wrap_text("日本语", 2);
-        assert_eq!(lines, vec!["日".to_string(), "本".to_string(), "语".to_string()]);
+        assert_eq!(
+            lines,
+            vec!["日".to_string(), "本".to_string(), "语".to_string()]
+        );
     }
 
     #[test]
