@@ -1357,15 +1357,16 @@ pub(crate) fn decide_loop_recovery(
             report.window_start,
         ),
         // The thinking detector matched fuzzily, so the anchor is fuzzy too:
-        // the first assistant message whose thinking is ≥ 0.75 Jaccard-similar
-        // to the repeated thought (an exact-match anchor would miss the run's
-        // first textual variant). The scan is bounded by the detector's window
-        // (evidence horizon) so a legitimate older occurrence cannot anchor
-        // the cut (review M-2).
+        // the first assistant message whose thinking is ≥ the configured
+        // similarity to the repeated thought (an exact-match anchor would
+        // miss the run's first textual variant). The scan is bounded by the
+        // detector's window (evidence horizon) so a legitimate older
+        // occurrence cannot anchor the cut (review M-2).
         crate::agent::LoopKind::Thinking => crate::session::find_thinking_loop_cut_index(
             &entries,
             &report.canonical_args,
             app.config.config.loop_detection.thinking_window,
+            app.config.config.loop_detection.thinking_similarity,
         ),
     };
     let mut removed = 0u32;

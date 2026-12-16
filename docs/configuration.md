@@ -57,6 +57,9 @@ The file is created automatically with default values on first launch. Existing 
     "enabled": true,
     "window": 20,
     "threshold": 8,
+    "thinking_window": 10,
+    "thinking_threshold": 3,
+    "thinking_similarity": 0.95,
     "max_recoveries": 3,
     "reset_after_calls": 50
   }
@@ -150,6 +153,9 @@ On detection, the recovery is a **surgical cut**: the session is truncated at th
 | `enabled` | boolean | `true` | Whether loop detection is enabled. When `false`, the detector is never consulted. |
 | `window` | integer | `20` | Sliding window size (in tool calls) over which frequency is measured. |
 | `threshold` | integer | `8` | Number of occurrences of the same call within the window that declares a loop. |
+| `thinking_window` | integer | `10` | Sliding window size (in thinking blocks) for the thinking-spiral detector. |
+| `thinking_threshold` | integer | `3` | Number of near-identical thinking blocks within the thinking window that declares a spiral. |
+| `thinking_similarity` | number | `0.95` | Token-set Jaccard similarity at/above which two thinking blocks count as "the same thought". Must be in `(0.0, 1.0]`; values outside that range (including NaN) are rejected at config load. Lower values catch drifting loops earlier but risk false positives on legitimate iterative reasoning. |
 | `max_recoveries` | integer | `3` | Maximum automatic recoveries per user turn before stopping for manual intervention. |
 | `reset_after_calls` | integer | `50` | Number of loop-free tool calls after which the recovery counter decays to zero (a later, distinct loop gets a fresh budget). |
 

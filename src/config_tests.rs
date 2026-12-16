@@ -281,6 +281,28 @@ fn config_validate_https_url_ok() {
 }
 
 #[test]
+fn config_validate_thinking_similarity_bounds() {
+    // Valid boundary values pass.
+    let mut config = Config::default();
+    config.loop_detection.thinking_similarity = 1.0;
+    config.validate().unwrap();
+    config.loop_detection.thinking_similarity = 0.01;
+    config.validate().unwrap();
+
+    // Out-of-range values are rejected.
+    config.loop_detection.thinking_similarity = 0.0;
+    assert!(config.validate().is_err());
+    config.loop_detection.thinking_similarity = -0.5;
+    assert!(config.validate().is_err());
+    config.loop_detection.thinking_similarity = 1.5;
+    assert!(config.validate().is_err());
+
+    // NaN fails both comparisons and must be rejected.
+    config.loop_detection.thinking_similarity = f64::NAN;
+    assert!(config.validate().is_err());
+}
+
+#[test]
 fn config_validate_llamacpp_no_models_ok() {
     // `llamacpp` requires only a valid URL; no models needed.
     let mut config = Config::default();
@@ -585,6 +607,7 @@ fn loop_detection_config_default_values() {
     assert_eq!(config.text_threshold, 3);
     assert_eq!(config.thinking_window, 10);
     assert_eq!(config.thinking_threshold, 3);
+    assert_eq!(config.thinking_similarity, 0.95);
 }
 
 #[test]
@@ -598,7 +621,8 @@ fn loop_detection_config_custom_values() {
     "text_window": 20,
     "text_threshold": 5,
     "thinking_window": 15,
-    "thinking_threshold": 4
+    "thinking_threshold": 4,
+    "thinking_similarity": 0.8
 }"#;
     let config: LoopDetectionConfig = serde_json::from_str(json).unwrap();
     assert!(!config.enabled);
@@ -610,6 +634,7 @@ fn loop_detection_config_custom_values() {
     assert_eq!(config.text_threshold, 5);
     assert_eq!(config.thinking_window, 15);
     assert_eq!(config.thinking_threshold, 4);
+    assert!((config.thinking_similarity - 0.8).abs() < f64::EPSILON);
 }
 
 #[test]
@@ -624,6 +649,7 @@ fn loop_detection_config_missing_uses_defaults() {
     assert_eq!(config.text_threshold, 3);
     assert_eq!(config.thinking_window, 10);
     assert_eq!(config.thinking_threshold, 3);
+    assert_eq!(config.thinking_similarity, 0.95);
 }
 
 #[test]
@@ -642,6 +668,7 @@ fn loop_detection_config_legacy_block_without_thinking_keys_loads() {
     let config: LoopDetectionConfig = serde_json::from_str(json).unwrap();
     assert_eq!(config.thinking_window, 10);
     assert_eq!(config.thinking_threshold, 3);
+    assert_eq!(config.thinking_similarity, 0.95);
 }
 
 #[test]

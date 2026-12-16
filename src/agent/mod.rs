@@ -319,6 +319,7 @@ async fn run_agent_loop(
         ThinkingLoopDetector::new(
             config.loop_detection.thinking_window,
             config.loop_detection.thinking_threshold,
+            config.loop_detection.thinking_similarity,
         )
     });
 
@@ -739,6 +740,7 @@ async fn run_agent_loop(
                     detector,
                     report: &report,
                     thinking_window: config.loop_detection.thinking_window,
+                    thinking_similarity: config.loop_detection.thinking_similarity,
                     recovery: loop_recoveries,
                     max_recoveries,
                 });
@@ -1943,14 +1945,15 @@ struct ThinkingRecoveryArgs<'a> {
     detector: &'a mut ThinkingLoopDetector,
     report: &'a LoopReport,
     thinking_window: usize,
+    thinking_similarity: f64,
     recovery: u32,
     max_recoveries: u32,
 }
 
 /// Subagent in-place recovery for a *thinking* loop: cut the in-memory
-/// context at the first assistant message whose thinking block is ≥ 0.75
-/// Jaccard-similar to the repeated thought, reset the guard + detector, and
-/// append the re-orienting prompt.
+/// context at the first assistant message whose thinking block is ≥ the
+/// configured similarity to the repeated thought, reset the guard +
+/// detector, and append the re-orienting prompt.
 ///
 /// Mirrors [`apply_self_loop_recovery`] (the tool-call variant); the only
 /// differences are the cut anchor (fuzzy thinking match instead of exact
@@ -1960,6 +1963,7 @@ fn apply_self_thinking_loop_recovery(args: ThinkingRecoveryArgs<'_>) -> u32 {
         args.context,
         &args.report.canonical_args,
         args.thinking_window,
+        args.thinking_similarity,
     );
 
     // M-3: the fuzzy anchor can land mid-pair — if the message just before
@@ -2021,18 +2025,19 @@ fn apply_self_thinking_loop_recovery(args: ThinkingRecoveryArgs<'_>) -> u32 {
 /// loop recovery.
 ///
 /// Scans for the first assistant message (floor: index 2 — system=0,
-/// user=1) carrying a thinking block ≥ [`DEFAULT_THINKING_SIMILARITY`]
-/// Jaccard-similar to the repeated thought. The scan is bounded by an
-/// *evidence horizon* — the `window_size`-th newest thinking-bearing
-/// assistant message — so a legitimate older occurrence cannot anchor the
-/// cut and delete intervening work (review M-2, mirroring the session
-/// locator's bound). Returns `None` when no matching block exists inside
-/// the horizon (loop predates the detector window).
+/// user=1) carrying a thinking block ≥ `similarity` Jaccard-similar to the
+/// repeated thought. The scan is bounded by an *evidence horizon* — the
+/// `window_size`-th newest thinking-bearing assistant message — so a
+/// legitimate older occurrence cannot anchor the cut and delete intervening
+/// work (review M-2, mirroring the session locator's bound). Returns `None`
+/// when no matching block exists inside the horizon (loop predates the
+/// detector window).
 #[must_use]
 pub(crate) fn find_context_thinking_cut_index(
     context: &[AgentMessage],
     repeated_thought: &str,
     window_size: usize,
+    similarity: f64,
 ) -> Option<usize> {
     // Evidence horizon: the index of the (`window_size` - 1)-th newest
     // thinking-bearing assistant message. The detector records the tripping
@@ -2061,7 +2066,7 @@ pub(crate) fn find_context_thinking_cut_index(
             && content.iter().any(|block| {
                 if let ContentBlock::Thinking { thinking } = block {
                     let tokens = tokenize_thinking(thinking);
-                    jaccard_similarity(&tokens, &target) >= DEFAULT_THINKING_SIMILARITY
+                    jaccard_similarity(&tokens, &target) >= similarity
                 } else {
                     false
                 }

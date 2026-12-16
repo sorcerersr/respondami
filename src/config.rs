@@ -510,10 +510,15 @@ pub struct LoopDetectionConfig {
     /// Sliding window of recent thinking blocks to scan for repetition.
     #[serde(default = "default_loop_detection_thinking_window")]
     pub thinking_window: usize,
-    /// This many near-identical thinking blocks (Jaccard ≥ 0.75 to the
-    /// newest) within the thinking window → thinking loop.
+    /// This many near-identical thinking blocks (Jaccard ≥
+    /// [`thinking_similarity`](Self::thinking_similarity) to the newest)
+    /// within the thinking window → thinking loop.
     #[serde(default = "default_loop_detection_thinking_threshold")]
     pub thinking_threshold: usize,
+    /// Token-set Jaccard similarity at/above which two thinking blocks count
+    /// as "the same thought" (must be in `(0.0, 1.0]`).
+    #[serde(default = "default_loop_detection_thinking_similarity")]
+    pub thinking_similarity: f64,
 }
 
 fn default_loop_detection_enabled() -> bool {
@@ -552,6 +557,10 @@ fn default_loop_detection_thinking_threshold() -> usize {
     crate::agent::DEFAULT_THINKING_THRESHOLD
 }
 
+fn default_loop_detection_thinking_similarity() -> f64 {
+    crate::agent::DEFAULT_THINKING_SIMILARITY
+}
+
 impl Default for LoopDetectionConfig {
     fn default() -> Self {
         Self {
@@ -564,6 +573,7 @@ impl Default for LoopDetectionConfig {
             text_threshold: default_loop_detection_text_threshold(),
             thinking_window: default_loop_detection_thinking_window(),
             thinking_threshold: default_loop_detection_thinking_threshold(),
+            thinking_similarity: default_loop_detection_thinking_similarity(),
         }
     }
 }
@@ -838,6 +848,14 @@ impl Config {
         if !url.starts_with("http://") && !url.starts_with("https://") {
             return Err(anyhow::anyhow!(
                 "provider url must start with http:// or https://"
+            ));
+        }
+        // NaN fails both comparisons, so this form rejects it too.
+        if !(self.loop_detection.thinking_similarity > 0.0
+            && self.loop_detection.thinking_similarity <= 1.0)
+        {
+            return Err(anyhow::anyhow!(
+                "loop_detection.thinking_similarity must be in (0.0, 1.0]"
             ));
         }
         Ok(())

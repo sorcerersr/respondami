@@ -318,9 +318,11 @@ fn hook_registry_blocks_pre_tool_use() {
 
     assert!(registry.has_hooks(crate::hooks::HookEvent::PreToolUse));
     assert_eq!(registry.hooks(crate::hooks::HookEvent::PreToolUse).len(), 1);
-    assert!(registry.hooks(crate::hooks::HookEvent::PreToolUse)[0]
-        .matcher
-        .matches("bash"));
+    assert!(
+        registry.hooks(crate::hooks::HookEvent::PreToolUse)[0]
+            .matcher
+            .matches("bash")
+    );
 }
 
 /// Regression test: agent loop must reject empty responses (content="" with no tool calls)
@@ -333,12 +335,15 @@ async fn agent_loop_rejects_empty_response() {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<AgentEvent>(256);
     let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let history_guard = Arc::new(Mutex::new(crate::history_guard::HistoryGuard::new()));
-    let rtk_state = crate::tools::rtk::RtkState { path: None, version_ok: false };
+    let rtk_state = crate::tools::rtk::RtkState {
+        path: None,
+        version_ok: false,
+    };
 
     // Stub provider: returns a single empty content chunk, then closes.
-    let provider = scripted_provider(vec![vec![
-        crate::provider::ChatChunk::Content(String::new()),
-    ]]);
+    let provider = scripted_provider(vec![vec![crate::provider::ChatChunk::Content(
+        String::new(),
+    )]]);
 
     super::run_agent_with_snapshot_with_provider(
         provider,
@@ -385,7 +390,8 @@ async fn scroll_to_bottom_on_all_exit_paths_logic() {
     // Review M-5: call the real `App::maybe_auto_scroll` and verify the
     // pinned_scroll guard behaves correctly.
     let dir = tempfile::TempDir::new().unwrap();
-    let mut app = crate::tui::App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
+    let mut app =
+        crate::tui::App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
 
     // Not pinned: auto_scroll must be set.
     app.chat.pinned_scroll = false;
@@ -1834,20 +1840,23 @@ async fn handle_retry_sleep_is_abortable() {
 /// only the fuzzy detector can catch the spiral — the exact-match tool-call
 /// detector cannot (the commands differ).
 fn sc_spiral_response(id: &str, n: usize, thought: &str) -> Vec<crate::provider::ChatChunk> {
+    // Variants must stay ≥ DEFAULT_THINKING_SIMILARITY (0.95) similar to the
+    // base thought: appending a single token to the 13-token base gives
+    // 13/14 ≈ 0.929 — below the threshold. Appending two tokens gives
+    // 13/15 ≈ 0.867 — worse. The only way to stay ≥ 0.95 is to keep the
+    // token set nearly identical: append one token that is ALREADY in the
+    // base set (no new tokens → Jaccard 1.0), or use a longer base. Here we
+    // append a repeated token ("the") which is already present.
     let variant = match n {
         0 => thought.to_string(),
-        1 => format!("{thought} — really"),
-        _ => format!("{thought}! (again)"),
+        1 => format!("{thought} the"),
+        _ => format!("{thought} the the"),
     };
     vec![
         crate::provider::ChatChunk::Thinking(true),
         crate::provider::ChatChunk::Reasoning(variant),
         crate::provider::ChatChunk::Thinking(false),
-        sc_tool_call(
-            id,
-            "bash",
-            &format!(r#"{{"command":"echo check {n}"}}"#),
-        ),
+        sc_tool_call(id, "bash", &format!(r#"{{"command":"echo check {n}"}}"#)),
     ]
 }
 
@@ -1936,7 +1945,9 @@ async fn thinking_spiral_parent_trip_emits_loop_detected() {
     let mut tool_results_after_trip = 0u32;
     // The parent trip path returns without sending Done; the channel closes
     // when the agent task ends. Drain until close.
-    while let Ok(Some(ev)) = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv()).await {
+    while let Ok(Some(ev)) =
+        tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv()).await
+    {
         match &ev {
             AgentEvent::LoopDetected { report } => {
                 assert_eq!(report.kind, LoopKind::Thinking, "must be a thinking loop");
@@ -2037,7 +2048,10 @@ async fn thinking_spiral_subagent_self_recovers_and_continues() {
         saw_removed.is_some_and(|r| r > 0),
         "self-recovery must report removed > 0, got {saw_removed:?}"
     );
-    assert!(saw_done_ok, "subagent must continue to Done(Ok) after recovery");
+    assert!(
+        saw_done_ok,
+        "subagent must continue to Done(Ok) after recovery"
+    );
 }
 
 /// `apply_self_thinking_loop_recovery` cuts at the first fuzzy-matching
@@ -2079,11 +2093,17 @@ fn apply_self_thinking_loop_recovery_cuts_and_appends_prompt() {
         .collect();
     let guard = Arc::new(Mutex::new(HistoryGuard::new()));
     guard.lock().unwrap().check_and_update(&digests);
-    let mut detector = crate::agent::loop_detector::ThinkingLoopDetector::new(4, 3);
+    let mut detector = crate::agent::loop_detector::ThinkingLoopDetector::new(
+        4,
+        3,
+        crate::agent::DEFAULT_THINKING_SIMILARITY,
+    );
     let report = LoopReport {
         kind: LoopKind::Thinking,
         tool_name: "thinking".to_string(),
-        canonical_args: "I need to verify a few more details before I can finalize the implementation".to_string(),
+        canonical_args:
+            "I need to verify a few more details before I can finalize the implementation"
+                .to_string(),
         args_preview: "I need to verify a few more details".to_string(),
         count: 3,
         removed: None,
@@ -2097,6 +2117,7 @@ fn apply_self_thinking_loop_recovery_cuts_and_appends_prompt() {
         detector: &mut detector,
         report: &report,
         thinking_window: 4,
+        thinking_similarity: crate::agent::DEFAULT_THINKING_SIMILARITY,
         recovery: 1,
         max_recoveries: 3,
     });
@@ -2138,10 +2159,16 @@ fn find_context_thinking_cut_index_anchors_and_misses() {
         &context,
         "I need to verify a few more details before I can finalize the implementation",
         4,
+        crate::agent::DEFAULT_THINKING_SIMILARITY,
     );
     assert_eq!(idx, Some(3));
 
-    let miss = super::find_context_thinking_cut_index(&context, "completely different subject matter entirely", 4);
+    let miss = super::find_context_thinking_cut_index(
+        &context,
+        "completely different subject matter entirely",
+        4,
+        crate::agent::DEFAULT_THINKING_SIMILARITY,
+    );
     assert_eq!(miss, None);
 }
 
@@ -2194,11 +2221,17 @@ fn apply_self_thinking_loop_recovery_extends_cut_over_tool_call() {
         .collect();
     let guard = Arc::new(Mutex::new(HistoryGuard::new()));
     guard.lock().unwrap().check_and_update(&digests);
-    let mut detector = crate::agent::loop_detector::ThinkingLoopDetector::new(4, 3);
+    let mut detector = crate::agent::loop_detector::ThinkingLoopDetector::new(
+        4,
+        3,
+        crate::agent::DEFAULT_THINKING_SIMILARITY,
+    );
     let report = LoopReport {
         kind: LoopKind::Thinking,
         tool_name: "thinking".to_string(),
-        canonical_args: "I need to verify a few more details before I can finalize the implementation".to_string(),
+        canonical_args:
+            "I need to verify a few more details before I can finalize the implementation"
+                .to_string(),
         args_preview: "I need to verify a few more details".to_string(),
         count: 2,
         removed: None,
@@ -2215,6 +2248,7 @@ fn apply_self_thinking_loop_recovery_extends_cut_over_tool_call() {
         detector: &mut detector,
         report: &report,
         thinking_window: 4,
+        thinking_similarity: crate::agent::DEFAULT_THINKING_SIMILARITY,
         recovery: 1,
         max_recoveries: 3,
     });
