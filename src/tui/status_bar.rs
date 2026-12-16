@@ -204,15 +204,12 @@ pub fn get_activity(state: &AppState, theme: &Theme) -> (&'static str, Color, bo
 /// `compact` removes all inter-segment whitespace (see `build_status_spans`).
 #[must_use]
 pub fn build_model_spans(app: &App, theme: &Theme, compact: bool) -> Vec<Span<'static>> {
-    let is_llamacpp = matches!(
-        app.config.config.provider.settings,
-        crate::provider::ProviderSettings::LlamaCpp(_)
-    );
+    let autodetects = app.config.config.provider.settings.autodetects_models();
     let mut spans: Vec<Span<'static>> = Vec::new();
     if !compact {
         spans.push(Span::raw(" "));
     }
-    if is_llamacpp {
+    if autodetects {
         let (icon, color) = match app.config.loaded {
             Some(true) => ("●", theme.success),
             Some(false) => ("○", theme.warning),

@@ -7,12 +7,15 @@
 
 mod llamacpp;
 mod openai;
+mod rustingstrata;
 mod sse;
 
 #[doc(inline)]
 pub use llamacpp::LlamaCppProvider;
 #[doc(inline)]
 pub use openai::OpenAIProvider;
+#[doc(inline)]
+pub use rustingstrata::RustingStrataProvider;
 
 #[cfg(test)]
 mod finalize_tool_calls_tests;
@@ -20,6 +23,8 @@ mod finalize_tool_calls_tests;
 mod mod_tests;
 #[cfg(test)]
 mod openai_tests;
+#[cfg(test)]
+mod rustingstrata_tests;
 #[cfg(test)]
 mod sse_tests;
 
@@ -198,7 +203,7 @@ impl Provider {
     /// Construct a provider from config settings.
     ///
     /// Dispatches to the appropriate provider implementation based on the
-    /// `ProviderSettings` variant (`OpenAI` or `LlamaCpp`).
+    /// `ProviderSettings` variant (`OpenAI`, `LlamaCpp`, or `RustingStrata`).
     ///
     /// # Errors
     ///
@@ -211,6 +216,9 @@ impl Provider {
             }),
             ProviderSettings::LlamaCpp(s) => Ok(Provider {
                 inner: Box::new(LlamaCppProvider::from_settings(s)),
+            }),
+            ProviderSettings::RustingStrata(s) => Ok(Provider {
+                inner: Box::new(RustingStrataProvider::from_settings(s)),
             }),
         }
     }
@@ -298,6 +306,21 @@ pub enum ProviderSettings {
     OpenAI(OpenAISettings),
     #[serde(rename = "llamacpp")]
     LlamaCpp(LlamaCppSettings),
+    #[serde(rename = "rustingstrata")]
+    RustingStrata(RustingStrataSettings),
+}
+
+impl ProviderSettings {
+    /// Whether the provider discovers its models (loaded state, vision,
+    /// context window) from the server, overriding the configured model list.
+    ///
+    /// The single source of truth for provider-type branching in the TUI and
+    /// config layers: every "is this a server-discovered provider?" check goes
+    /// through here, so adding a provider is a one-line change.
+    #[must_use]
+    pub fn autodetects_models(&self) -> bool {
+        matches!(self, Self::LlamaCpp(_) | Self::RustingStrata(_))
+    }
 }
 
 /// Settings for OpenAI-compatible providers (llama.cpp, Ollama, vLLM, `OpenAI`).
@@ -316,6 +339,23 @@ pub struct LlamaCppSettings {
     pub url: String,
     #[serde(default)]
     pub api_key: String,
+}
+
+/// Settings for the `RustingStrata` provider (autodetects models, context,
+/// and vision from the server).
+///
+/// `vision` is the fallback for models whose vision support cannot be
+/// auto-detected: `RustingStrata` reports per-model vision only on its
+/// admin-only `/api/models` endpoint, so a customer key (403) or an
+/// unreachable endpoint falls back to this value.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RustingStrataSettings {
+    #[serde(default = "default_url")]
+    pub url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub vision: bool,
 }
 
 fn default_url() -> String {

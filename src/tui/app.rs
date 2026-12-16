@@ -171,25 +171,22 @@ impl std::fmt::Debug for App {
 
 impl App {
     pub async fn new(config: Config, cwd: PathBuf) -> Self {
-        // The `llamacpp` provider autodetects its model at startup (resolved
-        // non-blocking by the event loop). Until then it shows a `…`
-        // placeholder with the graceful defaults. The `openai` provider reads
-        // its model synchronously from config.
-        let is_llamacpp = matches!(
-            config.provider.settings,
-            crate::provider::ProviderSettings::LlamaCpp(_)
-        );
-        let model_name = if is_llamacpp {
+        // The autodetecting providers (`llamacpp`, `rustingstrata`) resolve
+        // their model at startup (non-blocking, via the event loop). Until
+        // then they show a `…` placeholder with the graceful defaults. The
+        // `openai` provider reads its model synchronously from config.
+        let autodetects = config.provider.settings.autodetects_models();
+        let model_name = if autodetects {
             "…".to_string()
         } else {
             config.provider.active_model.clone()
         };
-        let context_window = if is_llamacpp {
+        let context_window = if autodetects {
             32768
         } else {
             config.provider.active_context_window()
         };
-        let vision = if is_llamacpp {
+        let vision = if autodetects {
             false
         } else {
             config.provider.active_vision()
@@ -853,16 +850,14 @@ impl App {
     /// status bar.
     ///
     /// `openai`: updates `config.provider.active_model` (persisted) and the
-    /// context window from the configured model list. `llamacpp`: updates the
-    /// live `ConfigState` fields from `discovered_models` and persists nothing
-    /// to config (the startup model is always the server's loaded model, not a
-    /// remembered selection).
+    /// context window from the configured model list. The autodetecting
+    /// providers (`llamacpp`, `rustingstrata`): update the live `ConfigState`
+    /// fields from `discovered_models` and persist nothing to config (the
+    /// startup model is always the server's loaded model, not a remembered
+    /// selection).
     pub fn switch_model(&mut self, model_name: &str) {
-        let is_llamacpp = matches!(
-            self.config.config.provider.settings,
-            crate::provider::ProviderSettings::LlamaCpp(_)
-        );
-        if is_llamacpp {
+        let autodetects = self.config.config.provider.settings.autodetects_models();
+        if autodetects {
             // Resolve the new model's attributes from the discovered list with
             // the graceful fallbacks; keep the current state if not found.
             if let Some((ctx, vision, loaded)) = self.config.resolve_discovered(model_name) {
@@ -894,10 +889,11 @@ impl App {
         }
         self.modal.state = super::mode::AppState::Idle;
         self.add_system_message(&format!("Model switched to: {model_name}"));
-        // `llamacpp`: refresh the model list after a switch so the loaded/
-        // vision/ctx of the newly selected model are current (the server may
-        // have loaded it since the last fetch). Best-effort; silent on failure.
-        if is_llamacpp {
+        // Autodetecting providers: refresh the model list after a switch so the
+        // loaded/vision/ctx of the newly selected model are current (the server
+        // may have loaded it since the last fetch). Best-effort; silent on
+        // failure.
+        if autodetects {
             self.spawn_model_fetch(true);
         }
     }
@@ -909,12 +905,9 @@ impl App {
     /// attributes). The result is delivered to the main loop via the
     /// `model_fetch` oneshot, which calls [`App::apply_fetched_models`]. A
     /// new fetch replaces any in-flight one (the stale task's send fails
-    /// harmlessly). No-op for the `openai` provider (no autodetection).
+    /// harmlessly). No-op for providers without autodetection (e.g. `openai`).
     pub fn spawn_model_fetch(&mut self, keep_current: bool) {
-        if !matches!(
-            self.config.config.provider.settings,
-            crate::provider::ProviderSettings::LlamaCpp(_)
-        ) {
+        if !self.config.config.provider.settings.autodetects_models() {
             return;
         }
         let provider =
@@ -995,13 +988,10 @@ impl App {
     /// server has loaded it. One-way (stays loaded until a switch or re-fetch
     /// reports otherwise). Updates both `config.loaded` (status bar) and the
     /// matching `discovered_models` entry (picker) so the two stay consistent.
-    /// No-op for the `openai` provider, where the concept doesn't apply.
+    /// No-op for providers without autodetection, where the concept doesn't
+    /// apply.
     pub fn mark_model_loaded(&mut self) {
-        let is_llamacpp = matches!(
-            self.config.config.provider.settings,
-            crate::provider::ProviderSettings::LlamaCpp(_)
-        );
-        if !is_llamacpp {
+        if !self.config.config.provider.settings.autodetects_models() {
             return;
         }
         self.config.loaded = Some(true);

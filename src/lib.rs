@@ -107,18 +107,17 @@ pub async fn run() -> anyhow::Result<()> {
     tracing::info!("Config loaded");
 
     // Check endpoint (non-blocking, result shown as system message via oneshot).
-    // `llamacpp` skips the ping: it can't run without a resolved model name, and
-    // the startup model fetch is itself the reachability check (its failure is
-    // surfaced as a system message by the main loop).
-    let is_llamacpp = matches!(
-        config.provider.settings,
-        crate::provider::ProviderSettings::LlamaCpp(_)
-    );
+    // Autodetecting providers (`llamacpp`, `rustingstrata`) skip the ping: they
+    // can't run without a resolved model name, and the startup model fetch is
+    // itself the reachability check (its failure is surfaced as a system
+    // message by the main loop).
+    let autodetects = config.provider.settings.autodetects_models();
     let (endpoint_tx, endpoint_rx) = tokio::sync::oneshot::channel();
     let mut endpoint_check: Option<tokio::task::JoinHandle<()>> = None;
-    if is_llamacpp {
-        // No ping for llamacpp; drop the sender so the receiver is `Closed`
-        // (the main loop treats a closed endpoint channel as "no check").
+    if autodetects {
+        // No ping for autodetecting providers; drop the sender so the receiver
+        // is `Closed` (the main loop treats a closed endpoint channel as "no
+        // check").
         drop(endpoint_tx);
     } else {
         let provider = crate::provider::Provider::from_settings(&config.provider.settings);

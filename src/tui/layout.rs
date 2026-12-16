@@ -1000,10 +1000,7 @@ impl LayoutRenderer {
             return;
         }
 
-        let is_llamacpp = matches!(
-            app.config.config.provider.settings,
-            crate::provider::ProviderSettings::LlamaCpp(_)
-        );
+        let autodetects = app.config.config.provider.settings.autodetects_models();
 
         // Column widths (display columns). The Name column is dynamic.
         const ARROW_W: usize = 2;
@@ -1104,7 +1101,7 @@ impl LayoutRenderer {
             };
 
             // Loaded cell: `●`/`○`/`?` (llamacpp) or `-` (openai).
-            let (loaded_icon, loaded_color) = if is_llamacpp {
+            let (loaded_icon, loaded_color) = if autodetects {
                 let loaded = app
                     .config
                     .discovered_models
@@ -1121,7 +1118,7 @@ impl LayoutRenderer {
             };
 
             // Vision cell: `◉` when supported, `-` otherwise.
-            let vision = if is_llamacpp {
+            let vision = if autodetects {
                 app.config
                     .discovered_models
                     .iter()

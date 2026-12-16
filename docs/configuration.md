@@ -68,23 +68,27 @@ The file is created automatically with default values on first launch. Existing 
 
 ## Provider
 
-Settings for connecting to the LLM backend. Two provider types are supported:
+Settings for connecting to the LLM backend. Three provider types are supported:
 
 - `"openai"` — generic OpenAI-compatible endpoint (llama.cpp, Ollama, vLLM, OpenAI). You configure the model list explicitly; the active model is remembered in the config.
 - `"llamacpp"` — a llama.cpp server/router that reports per-model state on `/v1/models`. Models, the active model, context window, and vision are autodetected at runtime, so the config carries no model block. The active model resolves to the server's loaded model at startup.
+- `"rustingstrata"` — a [RustingStrata](https://github.com/rustingstrata) inference server. Like `llamacpp`, models, the active model, context window, and vision are autodetected at runtime (no model block), with one addition: per-model vision support is read from RustingStrata's admin-only `/api/models` endpoint when available (see the key note below). The active model resolves to the server's loaded model at startup.
 
-Legacy configs using `"llamacpp"` with a model block (or no `type`) are auto-migrated to `"openai"` on load and re-saved with the new type.
+Legacy configs using `"llamacpp"` or `"rustingstrata"` with a model block (or no `type`) are auto-migrated to `"openai"` on load and re-saved with the new type.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `type` | string | `"openai"` | Provider type. One of `"openai"` or `"llamacpp"`. |
+| `type` | string | `"openai"` | Provider type. One of `"openai"`, `"llamacpp"`, or `"rustingstrata"`. |
 | `url` | string | `"http://localhost:8080"` | Base URL of the provider server. Must start with `http://` or `https://`. |
 | `api_key` | string | `""` | API key for authentication (if required by the server). |
-| `active_model` | string | first model | `openai` only. The active model name; updated by the `/model` picker and persisted. `llamacpp` omits this (resolved at startup). |
-| `models` | array | one default model | `openai` only. Per-model config, keyed by `name`. Each entry: `name` (string), `context_window` (integer, > 0), `vision` (boolean, default `true`). `llamacpp` omits this (autodetected). |
+| `vision` | boolean | `false` | `rustingstrata` only. Fallback vision support for models whose support cannot be auto-detected (customer key or unreachable `/api/models`). Ignored by the other types. |
+| `active_model` | string | first model | `openai` only. The active model name; updated by the `/model` picker and persisted. `llamacpp`/`rustingstrata` omit this (resolved at startup). |
+| `models` | array | one default model | `openai` only. Per-model config, keyed by `name`. Each entry: `name` (string), `context_window` (integer, > 0), `vision` (boolean, default `true`). `llamacpp`/`rustingstrata` omit this (autodetected). |
 | `strip_images_after_view` | boolean | `false` | Workaround for some server/provider environments where images in the conversation interfere with prompt caching. When enabled, an image is removed from the context after the model has seen it (a text note is left in its place, and the file can be re-read). |
 
-For `llamacpp`, the status bar and `/model` picker show each model's loaded state (`●` loaded / `○` not loaded) and vision support (`◉`), both read from the server. The `read` tool's vision gate follows the autodetected `vision` flag for the active model.
+For `llamacpp` and `rustingstrata`, the status bar and `/model` picker show each model's loaded state (`●` loaded / `○` not loaded) and vision support (`◉`), both read from the server. The `read` tool's vision gate follows the autodetected `vision` flag for the active model.
+
+**RustingStrata keys:** RustingStrata exposes per-model vision and loaded state on two endpoints with different access levels. `/v1/models` (the model list and context windows) works with any valid key — or no key on an open server. `/api/models` (per-model vision and loaded state) is **admin-only**: a customer key gets `403`, and respondami then degrades gracefully — it shows only the models the server lists for that key (loaded ones), marks them loaded, and falls back to the configured `vision` value. Use an admin key to get full vision auto-detection and the complete offered-model list.
 
 ## Compaction
 

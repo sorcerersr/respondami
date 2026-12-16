@@ -92,6 +92,97 @@ fn provider_config_llamacpp_roundtrip_skips_models() {
 }
 
 #[test]
+fn provider_config_rustingstrata_autodetect() {
+    // `rustingstrata` provider: no model block, no active_model, vision
+    // defaults to false.
+    let json = r#"{
+    "type": "rustingstrata",
+    "url": "http://192.168.178.68:8080",
+    "api_key": "1234"
+}"#;
+    let config: ProviderConfig = serde_json::from_str(json).unwrap();
+    assert_eq!(config.provider_type(), "rustingstrata");
+    assert!(
+        config.models.is_empty(),
+        "rustingstrata has no configured models"
+    );
+    assert_eq!(
+        config.active_model, "",
+        "rustingstrata active model resolved at startup"
+    );
+    let ProviderSettings::RustingStrata(s) = &config.settings else {
+        panic!("expected RustingStrata settings");
+    };
+    assert_eq!(s.url, "http://192.168.178.68:8080");
+    assert_eq!(s.api_key, "1234");
+    assert!(!s.vision, "vision defaults to false");
+}
+
+#[test]
+fn provider_config_rustingstrata_vision_is_native_setting() {
+    // `vision` is a native rustingstrata setting (the auto-detect fallback),
+    // not a legacy model block — it must not trigger migration to `openai`.
+    let json = r#"{
+    "type": "rustingstrata",
+    "url": "http://localhost:8080",
+    "vision": true
+}"#;
+    let config: ProviderConfig = serde_json::from_str(json).unwrap();
+    assert_eq!(config.provider_type(), "rustingstrata");
+    let ProviderSettings::RustingStrata(s) = &config.settings else {
+        panic!("expected RustingStrata settings");
+    };
+    assert!(s.vision);
+}
+
+#[test]
+fn provider_config_rustingstrata_with_model_block_migrates() {
+    // Legacy `rustingstrata` + model block migrates to `openai` (same rule as
+    // `llamacpp`).
+    let json = r#"{
+    "type": "rustingstrata",
+    "url": "http://example.com:8080",
+    "models": [{"name": "my-model", "context_window": 4096}]
+}"#;
+    let config: ProviderConfig = serde_json::from_str(json).unwrap();
+    assert_eq!(config.provider_type(), "openai");
+    assert_eq!(config.active_model, "my-model");
+}
+
+#[test]
+fn provider_config_rustingstrata_roundtrip_skips_models() {
+    // `rustingstrata` serializes without active_model/models but persists
+    // url/api_key/vision.
+    let config = ProviderConfig {
+        settings: ProviderSettings::RustingStrata(crate::provider::RustingStrataSettings {
+            url: "http://192.168.178.68:8080".to_string(),
+            api_key: "1234".to_string(),
+            vision: true,
+        }),
+        models: Vec::new(),
+        active_model: String::new(),
+        strip_images_after_view: false,
+    };
+    let json = serde_json::to_string(&config).unwrap();
+    assert!(json.contains("\"type\":\"rustingstrata\""), "{json}");
+    assert!(
+        !json.contains("\"models\""),
+        "rustingstrata must not serialize models: {json}"
+    );
+    assert!(
+        !json.contains("\"active_model\""),
+        "rustingstrata must not serialize active_model: {json}"
+    );
+    let decoded: ProviderConfig = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded.provider_type(), "rustingstrata");
+    assert_eq!(decoded.models.len(), 0);
+    let ProviderSettings::RustingStrata(s) = &decoded.settings else {
+        panic!("expected RustingStrata settings after round-trip");
+    };
+    assert!(s.vision, "vision must survive the round-trip");
+}
+
+#[test]
 fn provider_config_openai_explicit_type() {
     let json = r#"{
     "type": "openai",
@@ -322,6 +413,33 @@ fn config_validate_llamacpp_bad_url_rejects() {
         url: "not-a-url".to_string(),
         api_key: String::new(),
     });
+    assert!(config.validate().is_err());
+}
+
+#[test]
+fn config_validate_rustingstrata_no_models_ok() {
+    // `rustingstrata` requires only a valid URL; no models needed.
+    let mut config = Config::default();
+    config.provider.settings =
+        ProviderSettings::RustingStrata(crate::provider::RustingStrataSettings {
+            url: "http://192.168.178.68:8080".to_string(),
+            api_key: "1234".to_string(),
+            vision: false,
+        });
+    config.provider.models.clear();
+    config.provider.active_model.clear();
+    config.validate().unwrap();
+}
+
+#[test]
+fn config_validate_rustingstrata_bad_url_rejects() {
+    let mut config = Config::default();
+    config.provider.settings =
+        ProviderSettings::RustingStrata(crate::provider::RustingStrataSettings {
+            url: "not-a-url".to_string(),
+            api_key: String::new(),
+            vision: false,
+        });
     assert!(config.validate().is_err());
 }
 

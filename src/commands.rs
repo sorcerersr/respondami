@@ -103,12 +103,9 @@ where
                 }
             };
 
-            let is_llamacpp = matches!(
-                app.config.config.provider.settings,
-                crate::provider::ProviderSettings::LlamaCpp(_)
-            );
+            let autodetects = app.config.config.provider.settings.autodetects_models();
 
-            let models: Vec<String> = if is_llamacpp {
+            let models: Vec<String> = if autodetects {
                 // Store the discovered list and re-resolve the current model's
                 // attributes (keep the active model; the picker shows exactly
                 // what the server reports).
