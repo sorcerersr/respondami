@@ -1,7 +1,7 @@
 //! `RustingStrata` provider — wraps the OpenAI-compatible provider to add
 //! RustingStrata-specific model autodetection.
 //!
-//! `RustingStrata` reports its model state across two endpoints:
+//! `RustingStrata` reports its model state across three endpoints:
 //!
 //! - `/v1/models` (any valid key, or an open server): the model list with
 //!   chat-compatible stem ids; the loaded model carries `meta.n_ctx` (its
@@ -10,11 +10,17 @@
 //!   `image` (vision support, i.e. an mmproj projector is present) and
 //!   `loaded`/`unloaded` state. Its ids are file paths including `.gguf`,
 //!   so they are normalized to the `/v1/models` stem space before merging.
+//! - `/props` (admin key only): the loaded model's `model_alias` and
+//!   `model_path`. When the loaded model is served under a `--router`/`--alias`
+//!   name, its `/v1/models` id is the alias while `/api/models` lists the file
+//!   by name — `/props` is the only bridge between the two id spaces.
 //!
 //! The merge degrades gracefully: a 403 means a customer key (whose
 //! `/v1/models` lists only loaded models), and an unreachable endpoint leaves
 //! the loaded state unknown. Vision always falls back to the configured
-//! `vision` default when it cannot be detected.
+//! `vision` default when it cannot be detected. Projector files (ids
+//! containing `mmproj`) are filtered out — `RustingStrata` lists them as
+//! models, but they are not chat models.
 //!
 //! Streaming, completion, and ping are delegated to the underlying
 //! [`OpenAIProvider`].
@@ -28,8 +34,8 @@ use std::collections::HashMap;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 
-/// Timeout for the best-effort `/api/models` fetch (mirrors the models-list
-/// fetch cap in `OpenAIProvider`).
+/// Timeout for the best-effort discovery fetches (`/api/models`, `/props`)
+/// (mirrors the models-list fetch cap in `OpenAIProvider`).
 const API_MODELS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Per-model state from the admin-only `/api/models` endpoint.
@@ -54,6 +60,49 @@ pub(crate) enum ApiModelsState {
     CustomerKey,
     /// Network error, 5xx, or unparseable body — loaded state unknown.
     Unavailable,
+}
+
+/// Outcome of the best-effort `/props` fetch: the alias↔file bridge for the
+/// loaded model.
+#[derive(Debug, Clone)]
+pub(crate) enum PropsState {
+    /// 200 OK — the loaded model's `/v1/models` alias and file path.
+    Fetched {
+        /// The `model_alias` field: the loaded model's id in `/v1/models`
+        /// (router alias, `--alias`, or file stem).
+        alias: String,
+        /// The `model_path` field: the loaded model's file path (or stem),
+        /// normalized through [`normalize_model_id`] before map lookup.
+        path: String,
+    },
+    /// 403 (customer key), network error, or unparseable body — no bridge.
+    Unavailable,
+}
+
+/// Parse a `/props` response body into the `(model_alias, model_path)` pair.
+///
+/// Tolerant: `None` on a non-JSON body or a missing/non-string `model_alias`
+/// or `model_path` field (the caller degrades to [`PropsState::Unavailable`]).
+#[must_use]
+pub(crate) fn parse_props(body: &str) -> Option<(String, String)> {
+    let value = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    let alias = value.get("model_alias")?.as_str()?.to_string();
+    let path = value.get("model_path")?.as_str()?.to_string();
+    Some((alias, path))
+}
+
+/// Whether a discovered id names a vision projector file rather than a chat
+/// model.
+///
+/// `RustingStrata` lists every `.gguf` under its models directory as a model,
+/// including mmproj projector files (`mmproj-*.gguf`, or user-named ones like
+/// `unbound_mmproj.gguf`). The id contains `mmproj` case-insensitively; no
+/// server-side flag distinguishes projectors, so this substring rule is the
+/// only available signal. Trade-off: a chat model named with "mmproj"
+/// anywhere would be hidden.
+#[must_use]
+pub(crate) fn is_projector(id: &str) -> bool {
+    id.to_ascii_lowercase().contains("mmproj")
 }
 
 /// Normalize a `/api/models` id to the `/v1/models` stem space.
@@ -96,7 +145,9 @@ fn strip_shard_suffix(name: &str) -> &str {
 ///
 /// Tolerant: `None` on a non-JSON body or a missing/non-array `models` field
 /// (the caller degrades to [`ApiModelsState::Unavailable`]). Entries without
-/// an `id` are skipped; `loaded && !unloaded` yields the in-memory state.
+/// an `id` are skipped; projector files (ids containing `mmproj`, see
+/// [`is_projector`]) are dropped; `loaded && !unloaded` yields the in-memory
+/// state.
 #[must_use]
 pub(crate) fn parse_api_models(body: &str) -> Option<Vec<ApiModelEntry>> {
     let value = serde_json::from_str::<serde_json::Value>(body).ok()?;
@@ -109,6 +160,10 @@ pub(crate) fn parse_api_models(body: &str) -> Option<Vec<ApiModelEntry>> {
                 if id.is_empty() {
                     return None;
                 }
+                let id = normalize_model_id(id);
+                if is_projector(&id) {
+                    return None;
+                }
                 let loaded = m
                     .get("loaded")
                     .and_then(serde_json::Value::as_bool)
@@ -118,7 +173,7 @@ pub(crate) fn parse_api_models(body: &str) -> Option<Vec<ApiModelEntry>> {
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
                 Some(ApiModelEntry {
-                    id: normalize_model_id(id),
+                    id,
                     vision: m
                         .get("image")
                         .and_then(serde_json::Value::as_bool)
@@ -136,10 +191,17 @@ pub(crate) fn parse_api_models(body: &str) -> Option<Vec<ApiModelEntry>> {
 /// admin endpoint when available; otherwise `vision` falls back to
 /// `default_vision` and `loaded` stays `None` (unknown) — except for a
 /// customer key, where every listed model is loaded by definition.
+///
+/// An unmatched base model whose name equals the `/props` `model_alias` is
+/// bridged through the normalized `model_path`: the loaded model served under
+/// a router/alias name appears in `/api/models` under its file name, so the
+/// alias entry would otherwise never match. A bridge hit transfers the api
+/// entry's `vision`/`loaded`; a miss keeps the fallback.
 #[must_use]
 pub(crate) fn merge_discovered(
     base: Vec<DiscoveredModel>,
     api: &ApiModelsState,
+    props: &PropsState,
     default_vision: bool,
 ) -> Vec<DiscoveredModel> {
     match api {
@@ -148,14 +210,21 @@ pub(crate) fn merge_discovered(
                 entries.iter().map(|e| (e.id.as_str(), e)).collect();
             base.into_iter()
                 .map(|mut m| {
-                    match map.get(m.name.as_str()) {
-                        Some(entry) => {
+                    if let Some(entry) = map.get(m.name.as_str()) {
+                        m.vision = Some(entry.vision);
+                        m.loaded = Some(entry.loaded);
+                    // Not in the admin list: fall back for vision, keep
+                    // loaded unknown — unless the `/props` bridge maps
+                    // this alias to a known file (see fn docs).
+                    } else {
+                        m.vision = Some(default_vision);
+                        if let PropsState::Fetched { alias, path } = props
+                            && m.name == *alias
+                            && let Some(entry) = map.get(normalize_model_id(path).as_str())
+                        {
                             m.vision = Some(entry.vision);
                             m.loaded = Some(entry.loaded);
                         }
-                        // Not in the admin list (e.g. added between fetches):
-                        // keep the model, fall back for vision, unknown loaded.
-                        None => m.vision = Some(default_vision),
                     }
                     m
                 })
@@ -198,6 +267,8 @@ pub struct RustingStrataProvider {
     /// source), kept separate because the inner provider's URL is canonicalized
     /// to include `/v1`.
     api_models_url: String,
+    /// Root-derived `/props` endpoint (the admin-only alias↔file bridge).
+    props_url: String,
     /// Configured vision fallback for models whose support cannot be detected.
     default_vision: bool,
     /// API key for the `/api/models` fetch (the inner provider's copy is
@@ -210,6 +281,7 @@ impl std::fmt::Debug for RustingStrataProvider {
         f.debug_struct("RustingStrataProvider")
             .field("inner", &self.inner)
             .field("api_models_url", &self.api_models_url)
+            .field("props_url", &self.props_url)
             .field("default_vision", &self.default_vision)
             .finish_non_exhaustive()
     }
@@ -226,6 +298,7 @@ impl RustingStrataProvider {
         Self {
             inner: OpenAIProvider::from_settings(&openai_settings),
             api_models_url: format!("{}/api/models", root_url(&settings.url)),
+            props_url: format!("{}/props", root_url(&settings.url)),
             default_vision: settings.vision,
             api_key: settings.api_key.clone(),
         }
@@ -237,24 +310,30 @@ impl RustingStrataProvider {
         Self {
             inner: self.inner.clone_provider(),
             api_models_url: self.api_models_url.clone(),
+            props_url: self.props_url.clone(),
             default_vision: self.default_vision,
             api_key: self.api_key.clone(),
         }
     }
 
     /// List models: the `/v1/models` base list enriched with the
-    /// `/api/models` vision/loaded state.
+    /// `/api/models` vision/loaded state and the `/props` alias bridge.
     ///
-    /// The `/api/models` fetch is best-effort and never fails the list — see
-    /// [`ApiModelsState`] for the degradation paths.
+    /// Both extra fetches are best-effort and never fail the list — see
+    /// [`ApiModelsState`] and [`PropsState`] for the degradation paths.
     pub(super) async fn list_models_inner(&self) -> Result<Vec<DiscoveredModel>, ProviderError> {
         let body = self.inner.fetch_models_body().await?;
         // The rich parser already reads `meta.n_ctx` into `context_length`;
         // `loaded`/`vision` come back `None` (RustingStrata does not report
         // them in llama.cpp's shape) and are filled by the merge below.
-        let base = super::openai::parse_models_rich(&body);
+        // Projector files are dropped here so they never reach the picker.
+        let base: Vec<DiscoveredModel> = super::openai::parse_models_rich(&body)
+            .into_iter()
+            .filter(|m| !is_projector(&m.name))
+            .collect();
         let api = self.fetch_api_models().await;
-        Ok(merge_discovered(base, &api, self.default_vision))
+        let props = self.fetch_props().await;
+        Ok(merge_discovered(base, &api, &props, self.default_vision))
     }
 
     /// Best-effort fetch of the admin-only `/api/models` endpoint.
@@ -296,6 +375,48 @@ impl RustingStrataProvider {
             Err(e) => {
                 tracing::debug!("RustingStrata /api/models body unreadable: {e}");
                 ApiModelsState::Unavailable
+            }
+        }
+    }
+
+    /// Best-effort fetch of the admin-only `/props` endpoint (the alias↔file
+    /// bridge for the loaded model).
+    ///
+    /// Never returns an error: everything that is not a clean 200 with a
+    /// parseable body maps to [`PropsState::Unavailable`] (customer keys get
+    /// 403, which degrades the same way — their branch of the merge never
+    /// needs the bridge).
+    async fn fetch_props(&self) -> PropsState {
+        let mut req = self
+            .inner
+            .http_client()
+            .get(&self.props_url)
+            .timeout(API_MODELS_TIMEOUT);
+        if !self.api_key.is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", self.api_key));
+        }
+        let response = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::debug!("RustingStrata /props fetch failed: {e}");
+                return PropsState::Unavailable;
+            }
+        };
+        if !response.status().is_success() {
+            tracing::debug!(
+                status = %response.status(),
+                "RustingStrata /props returned non-success"
+            );
+            return PropsState::Unavailable;
+        }
+        match response.text().await {
+            Ok(body) => match parse_props(&body) {
+                Some((alias, path)) => PropsState::Fetched { alias, path },
+                None => PropsState::Unavailable,
+            },
+            Err(e) => {
+                tracing::debug!("RustingStrata /props body unreadable: {e}");
+                PropsState::Unavailable
             }
         }
     }

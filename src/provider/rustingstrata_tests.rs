@@ -1,10 +1,16 @@
 //! Tests for the `RustingStrata` provider's pure functions: id normalization,
-//! `/api/models` parsing, and the two-endpoint merge.
+//! `/api/models` parsing, `/props` parsing, projector filtering, and the
+//! merge with the alias bridge.
 
 use super::DiscoveredModel;
 use super::rustingstrata::{
-    ApiModelEntry, ApiModelsState, merge_discovered, normalize_model_id, parse_api_models, root_url,
+    ApiModelEntry, ApiModelsState, PropsState, is_projector, merge_discovered, normalize_model_id,
+    parse_api_models, parse_props, root_url,
 };
+
+/// Stand-in for "no `/props` bridge": every pre-bridge test uses this so the
+/// degradation behavior stays pinned.
+const NO_PROPS: PropsState = PropsState::Unavailable;
 
 // ---------------------------------------------------------------------------
 // normalize_model_id
@@ -136,6 +142,54 @@ fn parse_api_models_rejects_malformed() {
     assert!(parse_api_models(r#"{"models": "nope"}"#).is_none());
 }
 
+#[test]
+fn parse_api_models_drops_projector_entries() {
+    // RustingStrata lists projector files as models; they must never reach
+    // the merge (neither the `mmproj-` prefix nor a suffixed name).
+    let body = r#"{"models": [
+        {"id": "mmproj-Kvark-F16.gguf", "image": true, "loaded": false},
+        {"id": "unbound_mmproj.gguf", "image": true, "loaded": false},
+        {"id": "a.gguf", "image": false, "loaded": true}
+    ]}"#;
+    let entries = parse_api_models(body).expect("valid body");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, "a");
+}
+
+// ---------------------------------------------------------------------------
+// parse_props
+// ---------------------------------------------------------------------------
+
+#[test]
+fn parse_props_extracts_alias_and_path() {
+    let body = r#"{"model_alias": "qwen4", "model_path": "Kvark-Sparkle-2.1-35B-A3B-Q4_K_M", "n_ctx": 156000}"#;
+    assert_eq!(
+        parse_props(body),
+        Some(("qwen4".to_string(), "Kvark-Sparkle-2.1-35B-A3B-Q4_K_M".to_string()))
+    );
+}
+
+#[test]
+fn parse_props_rejects_malformed() {
+    assert!(parse_props("not json").is_none());
+    assert!(parse_props(r#"{"model_alias": "qwen4"}"#).is_none());
+    assert!(parse_props(r#"{"model_path": "foo"}"#).is_none());
+    assert!(parse_props(r#"{"model_alias": 42, "model_path": "foo"}"#).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// is_projector
+// ---------------------------------------------------------------------------
+
+#[test]
+fn is_projector_matches_mmproj_substring_case_insensitively() {
+    assert!(is_projector("unbound_mmproj"));
+    assert!(is_projector("mmproj-Kvark-Sparkle-2.1-35B-A3B-F16"));
+    assert!(is_projector("MMProj"));
+    assert!(!is_projector("qwen4"));
+    assert!(!is_projector("Qwen4-35B-A3B-UD-IQ4_XS"));
+}
+
 // ---------------------------------------------------------------------------
 // merge_discovered
 // ---------------------------------------------------------------------------
@@ -157,7 +211,7 @@ fn merge_fetched_enriches_matched_models() {
         vision: true,
         loaded: true,
     }]);
-    let merged = merge_discovered(base, &api, false);
+    let merged = merge_discovered(base, &api, &NO_PROPS, false);
     assert_eq!(merged.len(), 2);
     // Matched: vision + loaded from the admin endpoint, context preserved.
     assert_eq!(merged[0].vision, Some(true));
@@ -174,7 +228,7 @@ fn merge_fetched_enriches_matched_models() {
 #[test]
 fn merge_customer_key_marks_all_loaded() {
     let base = vec![base_model("foo", Some(8192))];
-    let merged = merge_discovered(base, &ApiModelsState::CustomerKey, true);
+    let merged = merge_discovered(base, &ApiModelsState::CustomerKey, &NO_PROPS, true);
     assert_eq!(merged[0].loaded, Some(true));
     assert_eq!(merged[0].vision, Some(true));
     assert_eq!(merged[0].context_length, Some(8192));
@@ -183,7 +237,7 @@ fn merge_customer_key_marks_all_loaded() {
 #[test]
 fn merge_unavailable_keeps_loaded_unknown() {
     let base = vec![base_model("foo", None)];
-    let merged = merge_discovered(base, &ApiModelsState::Unavailable, false);
+    let merged = merge_discovered(base, &ApiModelsState::Unavailable, &NO_PROPS, false);
     assert_eq!(merged[0].loaded, None);
     assert_eq!(merged[0].vision, Some(false));
 }
@@ -191,7 +245,7 @@ fn merge_unavailable_keeps_loaded_unknown() {
 #[test]
 fn merge_default_vision_true_propagates() {
     let base = vec![base_model("foo", None)];
-    let merged = merge_discovered(base, &ApiModelsState::Unavailable, true);
+    let merged = merge_discovered(base, &ApiModelsState::Unavailable, &NO_PROPS, true);
     assert_eq!(merged[0].vision, Some(true));
 }
 
@@ -202,5 +256,98 @@ fn merge_empty_base_is_empty() {
         vision: true,
         loaded: true,
     }]);
-    assert!(merge_discovered(Vec::new(), &api, false).is_empty());
+    assert!(merge_discovered(Vec::new(), &api, &NO_PROPS, false).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// merge_discovered — /props alias bridge
+// ---------------------------------------------------------------------------
+
+#[test]
+fn merge_props_bridge_resolves_aliased_loaded_model() {
+    // The production case: `/v1/models` lists the loaded model under its
+    // alias (`qwen4`), `/api/models` lists the same file by name.
+    let base = vec![base_model("qwen4", Some(156000))];
+    let api = ApiModelsState::Fetched(vec![ApiModelEntry {
+        id: "Kvark-Sparkle-2.1-35B-A3B-Q4_K_M".into(),
+        vision: true,
+        loaded: true,
+    }]);
+    let props = PropsState::Fetched {
+        alias: "qwen4".into(),
+        path: "Kvark-Sparkle-2.1-35B-A3B-Q4_K_M".into(),
+    };
+    let merged = merge_discovered(base, &api, &props, false);
+    assert_eq!(merged[0].vision, Some(true));
+    assert_eq!(merged[0].loaded, Some(true));
+    assert_eq!(merged[0].context_length, Some(156000));
+}
+
+#[test]
+fn merge_props_bridge_normalizes_sharded_path() {
+    // A sharded loaded file: the api entry id and the props path normalize
+    // to the same stem.
+    let base = vec![base_model("foo", None)];
+    let api = ApiModelsState::Fetched(vec![ApiModelEntry {
+        id: "foo".into(),
+        vision: true,
+        loaded: true,
+    }]);
+    let props = PropsState::Fetched {
+        alias: "foo".into(),
+        path: "dir/foo-00001-of-00002.gguf".into(),
+    };
+    let merged = merge_discovered(base, &api, &props, false);
+    assert_eq!(merged[0].vision, Some(true));
+    assert_eq!(merged[0].loaded, Some(true));
+}
+
+#[test]
+fn merge_props_bridge_miss_keeps_fallback() {
+    // Alias matches but the api entry is absent: today's fallback behavior.
+    let base = vec![base_model("foo", None)];
+    let api = ApiModelsState::Fetched(vec![]);
+    let props = PropsState::Fetched {
+        alias: "foo".into(),
+        path: "missing".into(),
+    };
+    let merged = merge_discovered(base, &api, &props, true);
+    assert_eq!(merged[0].vision, Some(true)); // default_vision, not bridged
+    assert_eq!(merged[0].loaded, None);
+}
+
+#[test]
+fn merge_props_bridge_ignores_non_alias_models() {
+    // Only the alias model is bridged; other unmatched models keep the
+    // fallback even though props is available.
+    let base = vec![base_model("foo", None), base_model("bar", None)];
+    let api = ApiModelsState::Fetched(vec![ApiModelEntry {
+        id: "target".into(),
+        vision: true,
+        loaded: true,
+    }]);
+    let props = PropsState::Fetched {
+        alias: "other".into(),
+        path: "target".into(),
+    };
+    let merged = merge_discovered(base, &api, &props, false);
+    assert_eq!(merged[0].vision, Some(false));
+    assert_eq!(merged[0].loaded, None);
+    assert_eq!(merged[1].vision, Some(false));
+    assert_eq!(merged[1].loaded, None);
+}
+
+#[test]
+fn merge_props_unavailable_matches_pre_bridge_behavior() {
+    // Regression guard (R-2): with props unavailable, the alias case falls
+    // back exactly as before the bridge existed.
+    let base = vec![base_model("qwen4", Some(156000))];
+    let api = ApiModelsState::Fetched(vec![ApiModelEntry {
+        id: "Kvark-Sparkle-2.1-35B-A3B-Q4_K_M".into(),
+        vision: true,
+        loaded: true,
+    }]);
+    let merged = merge_discovered(base, &api, &NO_PROPS, false);
+    assert_eq!(merged[0].vision, Some(false));
+    assert_eq!(merged[0].loaded, None);
 }
