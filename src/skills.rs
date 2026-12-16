@@ -196,7 +196,9 @@ pub(crate) fn parse_frontmatter_result(
         return Ok(None);
     }
     let after_first = &trimmed[3..];
-    let end = after_first.find("---").ok_or("unterminated frontmatter block")?;
+    let end = after_first
+        .find("---")
+        .ok_or("unterminated frontmatter block")?;
     let yaml_block = after_first[..end].trim();
     if yaml_block.is_empty() {
         return Ok(Some((SkillFrontmatter::default(), String::new())));
@@ -598,6 +600,7 @@ pub(crate) fn load_skills_from_dir(
 /// loaded and take priority over user/project skills on name collision (R-12).
 #[must_use]
 pub fn embedded_skills() -> Vec<Skill> {
+    const REFINE_TEMPLATE: &str = include_str!("embedded_skills/refine/DESIGN_TEMPLATE.md");
     const RAW: &[(&str, &str)] = &[
         ("refine", include_str!("embedded_skills/refine/SKILL.md")),
         (
@@ -608,8 +611,46 @@ pub fn embedded_skills() -> Vec<Skill> {
         ("commit", include_str!("embedded_skills/commit/SKILL.md")),
     ];
     RAW.iter()
-        .map(|(name, content)| parse_embedded_skill(name, content))
+        .map(|(name, content)| {
+            let expanded = expand_includes(content, &[("DESIGN_TEMPLATE.md", REFINE_TEMPLATE)]);
+            parse_embedded_skill(name, &expanded)
+        })
         .collect()
+}
+
+/// Replace `{{include:FILENAME}}` markers with the matching file's content.
+///
+/// Each marker must appear on its own line; the marker line is replaced by
+/// the file body. Content without any marker is returned byte-identical; a
+/// marker line with an unknown filename is kept verbatim (the surrounding
+/// lines may gain a trailing newline from the line-based reconstruction).
+pub(crate) fn expand_includes(content: &str, files: &[(&str, &str)]) -> String {
+    // Short-circuit: content without any marker is returned byte-identical.
+    if !content.contains("{{include:") {
+        return content.to_string();
+    }
+    let mut result = String::with_capacity(content.len());
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("{{include:")
+            .and_then(|r| r.strip_suffix("}}"))
+        {
+            if let Some((_, body)) = files.iter().find(|(name, _)| *name == rest.trim()) {
+                result.push_str(body);
+                if !body.ends_with('\n') {
+                    result.push('\n');
+                }
+            } else {
+                result.push_str(line);
+                result.push('\n');
+            }
+        } else {
+            result.push_str(line);
+            result.push('\n');
+        }
+    }
+    result
 }
 
 /// Parse an embedded skill from a compile-time string.

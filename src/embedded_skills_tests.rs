@@ -362,3 +362,73 @@ fn review_skill_precompact_pointer_unchanged() {
         vec!["docs/reviews/.active_report".to_string()]
     );
 }
+
+// ---- design template include expansion ----
+
+#[test]
+fn refine_body_contains_design_template() {
+    let refine = embedded_skills()
+        .into_iter()
+        .find(|s| s.name == "refine")
+        .expect("refine skill");
+    let body = refine.body().expect("embedded skill must have a body");
+    // The marker is expanded away and the template's required headings are
+    // present in the injected body.
+    assert!(
+        !body.contains("{{include:"),
+        "the include marker must be expanded, not injected verbatim"
+    );
+    for heading in [
+        "## Summary",
+        "## Requirements",
+        "## Design",
+        "## API Verification",
+        "## Acceptance Criteria",
+    ] {
+        assert!(
+            body.contains(heading),
+            "refine body must contain template heading {heading:?}"
+        );
+    }
+}
+
+#[test]
+fn non_refine_skills_are_not_expanded() {
+    // Skills without the marker must not gain template content (no bloat).
+    for skill in embedded_skills() {
+        if skill.name == "refine" {
+            continue;
+        }
+        let body = skill.body().expect("embedded skill must have a body");
+        assert!(
+            !body.contains("Fill out this template when writing a design spec draft"),
+            "skill {} must not contain the design template",
+            skill.name
+        );
+        assert!(
+            !body.contains("{{include:"),
+            "skill {} must not contain an unexpanded marker",
+            skill.name
+        );
+    }
+}
+
+#[test]
+fn expand_includes_replaces_known_marker() {
+    let out = crate::skills::expand_includes("a\n{{include:T.md}}\nb", &[("T.md", "X\nY")]);
+    assert_eq!(out, "a\nX\nY\nb\n");
+}
+
+#[test]
+fn expand_includes_leaves_unknown_marker_and_plain_content() {
+    let unknown = "a\n{{include:MISSING.md}}\nb";
+    assert_eq!(
+        crate::skills::expand_includes(unknown, &[("T.md", "X")]),
+        "a\n{{include:MISSING.md}}\nb\n"
+    );
+    let plain = "no markers here\nsecond line";
+    assert_eq!(
+        crate::skills::expand_includes(plain, &[("T.md", "X")]),
+        plain
+    );
+}

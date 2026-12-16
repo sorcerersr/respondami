@@ -63,7 +63,7 @@ design first.
 
   Repeat until the user approves.
 
-- Persist each approved section to a draft file as it is approved:
+- Persist each approved section to a draft file **following the structure in the embedded design template** (injected below as `DESIGN_TEMPLATE.md`): the template's headings are the checklist — every approved section maps to a template heading.
   1. After the **first** approved section, create `docs/plans/YYYY-MM-DD-<topic>-design.draft.md`, write the section into it, and write the draft's relative path to `docs/plans/.active_draft`.
   2. After each **subsequent** approved section, append it to the draft.
   3. If an approved section is later revised and re-approved, replace that section's content in the draft (no duplicates).
@@ -87,7 +87,10 @@ design first.
 **Documentation:**
 
 - On completion (all sections approved), rename the draft to `docs/plans/YYYY-MM-DD-<topic>-design.md` and clear `docs/plans/.active_draft`.
-- Before renaming, the completion gate: check that every API claim in the design has a row in `## API Verification` with evidence and a status. If any claim is unverified, the gate fails — verify it, or run the flag-and-alternatives flow. The spec is not complete until the gate passes.
+- Before renaming, the completion gate has two checks:
+  1. **API check** — every API claim in the design has a row in `## API Verification` with evidence and a status. If any claim is unverified, the gate fails — verify it, or run the flag-and-alternatives flow.
+  2. **Structure check** — read the draft back in full and verify every required heading from the design template (`DESIGN_TEMPLATE.md` below) is present, in order: `## Summary`, `## Requirements`, the design sections, `## API Verification`, `## Acceptance Criteria`. If a section was approved in chat but is missing from the draft (most commonly Acceptance Criteria), write it to the draft **before** renaming. The gate fails until the draft matches the template.
+- The spec is not complete until the gate passes.
 
 **Completion Summary:**
 
@@ -124,3 +127,7 @@ design first.
 - **Be flexible** - Go back and clarify if something doesn't make sense
 - **Always create the design document** - Don't skip creating the `docs/plans/YYYY-MM-DD-<topic>-design.md` file
 - **Never start implementation** - The refine skill ends with a design document and a summary. Implementation is a separate phase that requires explicit user command.
+
+## Design Spec Template
+
+{{include:DESIGN_TEMPLATE.md}}
