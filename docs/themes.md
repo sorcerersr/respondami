@@ -10,7 +10,15 @@ remembered across restarts.
 | Name | Description |
 |------|-------------|
 | `default` | The classic GitHub-dark-inspired palette Respondami has always used. |
-| `dark` | The Zed GitHub Dark theme, hand-mapped onto Respondami's color fields. |
+| `dark` | Respondami dark palette. |
+
+### Default theme
+
+![Respondami default theme](images/themes/default.png)
+
+### Dark theme
+
+![Respondami dark theme](images/themes/dark.png)
 
 ## The Themes Directory
 
@@ -27,9 +35,9 @@ only the built-ins are listed.
 
 ## Theme File Format
 
-A theme file is JSON with exactly **17 required fields**: `name` plus the 16
-color fields. Every color is a `#rrggbb` hex string (e.g. `"#0d1117"`). The
-format is strict:
+A theme file is JSON with exactly **35 required fields**: `name` plus the 34
+semantic color fields. Every color is a `#rrggbb` hex string (e.g. `"#0d1117"`).
+The format is strict:
 
 - Missing fields are errors.
 - Unknown (extra) fields are errors.
@@ -40,6 +48,10 @@ A file that fails validation never breaks the list — it appears in the theme
 dialog with a `✗` icon and the parse error, and cannot be selected.
 
 ### Fields
+
+Fields are named by usage (semantic roles), not by color.
+
+**Neutral palette**
 
 | Field | Purpose |
 |-------|---------|
@@ -53,13 +65,56 @@ dialog with a `✗` icon and the parse error, and cannot be selected.
 | `text_dim` | Dimmed text. |
 | `border` | Borders and dividers. |
 | `accent` | Accent color (built-in theme names, highlights). |
-| `green` | Green (success, diffs). |
-| `red` | Red (errors, deletions). |
-| `orange` | Orange (warnings). |
-| `cyan` | Cyan. |
-| `blue` | Blue. |
-| `blue_bright` | Bright blue. |
-| `purple` | Purple. |
+
+**Text & markdown**
+
+| Field | Purpose |
+|-------|---------|
+| `heading` | Markdown headings. |
+| `link` | Markdown links. |
+| `inline_code` | Inline code spans. |
+| `list_bullet` | List bullet markers. |
+
+**Tool calls**
+
+| Field | Purpose |
+|-------|---------|
+| `tool_read` | Read tool call header. |
+| `tool_write` | Write tool call header. |
+| `tool_edit` | Edit tool call header. |
+| `tool_bash` | Bash tool call header. |
+| `tool_error` | Failed tool call header. |
+| `diff_add` | Added lines in diffs. |
+| `diff_remove` | Removed lines in diffs. |
+
+**Status bar & state**
+
+| Field | Purpose |
+|-------|---------|
+| `status_ready` | Idle/ready status indicator. |
+| `status_streaming` | Streaming status indicator. |
+| `status_tool_exec` | Tool-executing status indicator. |
+| `status_subagent` | Subagent activity indicator. |
+| `status_compacting` | Compaction-in-progress status indicator. |
+| `mode_sdd` | SDD work-mode badge. |
+| `phase_label` | Phase label in the status bar. |
+
+**Generic semantic roles**
+
+| Field | Purpose |
+|-------|---------|
+| `success` | General success color. |
+| `warning` | Warnings. |
+| `error` | Errors. |
+
+**Misc**
+
+| Field | Purpose |
+|-------|---------|
+| `skill_embedded` | "Embedded" source tag in the skills panel. |
+| `help_heading` | Section headings in the help popup. |
+| `panel_skills` | Skills panel header and border (welcome screen). |
+| `panel_hooks` | Hooks panel header and border (welcome screen). |
 
 ### Example
 
@@ -77,13 +132,31 @@ dialog with a `✗` icon and the parse error, and cannot be selected.
   "text_dim": "#657b83",
   "border": "#073642",
   "accent": "#268bd2",
-  "green": "#859900",
-  "red": "#dc322f",
-  "orange": "#b58900",
-  "cyan": "#2aa198",
-  "blue": "#268bd2",
-  "blue_bright": "#6ab0f3",
-  "purple": "#6c71c4"
+  "heading": "#6ab0f3",
+  "link": "#2aa198",
+  "inline_code": "#2aa198",
+  "list_bullet": "#2aa198",
+  "tool_read": "#2aa198",
+  "tool_write": "#859900",
+  "tool_edit": "#b58900",
+  "tool_bash": "#268bd2",
+  "tool_error": "#dc322f",
+  "diff_add": "#859900",
+  "diff_remove": "#dc322f",
+  "status_ready": "#859900",
+  "status_streaming": "#268bd2",
+  "status_tool_exec": "#b58900",
+  "status_subagent": "#6c71c4",
+  "status_compacting": "#6c71c4",
+  "mode_sdd": "#6c71c4",
+  "phase_label": "#2aa198",
+  "success": "#859900",
+  "warning": "#b58900",
+  "error": "#dc322f",
+  "skill_embedded": "#6c71c4",
+  "help_heading": "#6c71c4",
+  "panel_skills": "#6c71c4",
+  "panel_hooks": "#859900"
 }
 ```
 
