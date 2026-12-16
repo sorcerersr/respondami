@@ -130,7 +130,8 @@ pub fn process_image_bytes(bytes: &[u8]) -> Result<ImageContent, ImageError> {
     if mime == "image/gif" && is_animated_gif(bytes)? {
         return Err(ImageError::Unsupported);
     }
-    let img = image::load_from_memory(bytes).map_err(|e| ImageError::DecodeFailed(e.to_string()))?;
+    let img =
+        image::load_from_memory(bytes).map_err(|e| ImageError::DecodeFailed(e.to_string()))?;
     let resized = if img.width() > MAX_DIMENSION || img.height() > MAX_DIMENSION {
         img.resize(
             MAX_DIMENSION,

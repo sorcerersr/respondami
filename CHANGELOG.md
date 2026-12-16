@@ -4,6 +4,19 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-16
+
+### Highlights
+
+- **Themes** — a full theme system: built-in themes with a selection dialog, user-defined themes, and persistence across restarts; theme configs use a 35-field semantic role format (e.g. `header_bg`, not raw color names)
+- **RustingStrata provider** — new provider with autodetection, including detection of vision support
+
+### Features
+
+- Agent: over-budget thinking is cut off mid-stream instead of running past the budget
+- Loop detection: thinking-similarity threshold is now configurable
+- SDD: the design template is embedded into the refine skill
+
 ## [0.4.0] - 2026-12-13
 
 ### Highlights

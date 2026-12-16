@@ -31,23 +31,28 @@ impl WelcomeScreen {
         "██  ▀██ ▀██████ ▀█████▀ ██      ▀█████▀ ██   ██ ██████▀ ██   ██ ██ ██ ██ ▐██▌",
     ];
 
-    /// Gradient start color (white/text: #d1d7e0).
-    const GRADIENT_START: (u8, u8, u8) = (0xd1, 0xd7, 0xe0);
-    /// Gradient end color (accent blue: #478be6).
-    const GRADIENT_END: (u8, u8, u8) = (0x47, 0x8b, 0xe6);
-
     /// Minimum width for two-column info panel layout.
     const TWO_COLUMN_MIN_WIDTH: u16 = 64;
     /// Minimum width for three-column info panel layout.
     const THREE_COLUMN_MIN_WIDTH: u16 = 110;
 
-    /// Linearly interpolate between two RGB colors.
-    fn interpolate_color(start: (u8, u8, u8), end: (u8, u8, u8), t: f64) -> Color {
+    /// Linearly interpolate between two Colors.
+    fn interpolate_color(start: Color, end: Color, t: f64) -> Color {
         let t = t.clamp(0.0, 1.0);
-        let r = (f64::from(start.0) + (f64::from(end.0) - f64::from(start.0)) * t) as u8;
-        let g = (f64::from(start.1) + (f64::from(end.1) - f64::from(start.1)) * t) as u8;
-        let b = (f64::from(start.2) + (f64::from(end.2) - f64::from(start.2)) * t) as u8;
+        let (sr, sg, sb) = Self::color_to_rgb(start);
+        let (er, eg, eb) = Self::color_to_rgb(end);
+        let r = (f64::from(sr) + (f64::from(er) - f64::from(sr)) * t) as u8;
+        let g = (f64::from(sg) + (f64::from(eg) - f64::from(sg)) * t) as u8;
+        let b = (f64::from(sb) + (f64::from(eb) - f64::from(sb)) * t) as u8;
         Color::Rgb(r, g, b)
+    }
+
+    /// Extract RGB components from a Color (non-Rgb colors fall back to white).
+    fn color_to_rgb(c: Color) -> (u8, u8, u8) {
+        match c {
+            Color::Rgb(r, g, b) => (r, g, b),
+            _ => (255, 255, 255),
+        }
     }
 
     /// Render a centered line of text at the given row within the area.
@@ -99,7 +104,7 @@ impl WelcomeScreen {
 
     /// Render gradient-colored big text into the buffer, clipped to area width.
     /// Returns the number of display columns actually used (for centering calculation).
-    fn render_big_text(buf: &mut Buffer, area: Rect, start_y: u16) -> usize {
+    fn render_big_text(buf: &mut Buffer, area: Rect, start_y: u16, theme: &Theme) -> usize {
         let max_width = area.width as usize;
         let mut total_display_width = 0usize;
 
@@ -138,7 +143,7 @@ impl WelcomeScreen {
                 } else {
                     0.0
                 };
-                let color = Self::interpolate_color(Self::GRADIENT_START, Self::GRADIENT_END, t);
+                let color = Self::interpolate_color(theme.text, theme.accent, t);
 
                 // Draw character (may span multiple columns for wide chars)
                 for sub_col in 0..ch_width {
@@ -149,7 +154,7 @@ impl WelcomeScreen {
                             cell.set_symbol(ch.to_string().as_str());
                         }
                         cell.set_fg(color);
-                        cell.set_bg(Color::Rgb(0x21, 0x28, 0x30));
+                        cell.set_bg(theme.bg);
                     }
                 }
 
@@ -176,7 +181,7 @@ impl WelcomeScreen {
                 .iter()
                 .map(|s| {
                     let color = match s.source {
-                        crate::skills::SkillSource::Embedded => theme.purple,
+                        crate::skills::SkillSource::Embedded => theme.skill_embedded,
                         crate::skills::SkillSource::Global => theme.text_muted,
                         crate::skills::SkillSource::Project => theme.text_dim,
                     };
@@ -237,7 +242,8 @@ impl WelcomeScreen {
     }
 
     /// Render the welcome screen into the given area.
-    pub fn render(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+    pub fn render(frame: &mut Frame, area: Rect, app: &App) {
+        let theme = &app.theme;
         let skills = &app.config.skills;
         let agents_md_path = &app.config.agents_md_path;
         let cwd = &app.config.cwd;
@@ -259,7 +265,9 @@ impl WelcomeScreen {
         {
             skills_line_count.max(context_line_count)
         } else {
-            skills_line_count.max(hooks_line_count).max(context_line_count)
+            skills_line_count
+                .max(hooks_line_count)
+                .max(context_line_count)
         };
         let panel_total_height = 2 + panel_content_height; // header(2) + content
 
@@ -307,7 +315,7 @@ impl WelcomeScreen {
         let mut row = area.y + top_pad as u16;
 
         // 1. Big text with gradient
-        Self::render_big_text(buf, area, row);
+        Self::render_big_text(buf, area, row, theme);
         row += big_text_height as u16;
 
         // 2. Blank row
@@ -372,28 +380,28 @@ impl WelcomeScreen {
                 height: panel_h,
             };
 
-            // Skills panel (purple header)
+            // Skills panel
             let skills_widget = FilledHeaderBar::new("Skills")
-                .header_color(Color::Rgb(0xb0, 0x83, 0xf0))
-                .border_color(Color::Rgb(0xb0, 0x83, 0xf0))
+                .header_color(theme.panel_skills)
+                .border_color(theme.panel_skills)
                 .content(skills_content)
                 .content_bg(theme.bg)
                 .content_fg(theme.text_muted);
             skills_widget.render_into(left_area, buf);
 
-            // Hooks panel (green header)
+            // Hooks panel
             let hooks_widget = FilledHeaderBar::new("Hooks")
-                .header_color(Color::Rgb(0x3f, 0xb9, 0x50))
-                .border_color(Color::Rgb(0x3f, 0xb9, 0x50))
+                .header_color(theme.panel_hooks)
+                .border_color(theme.panel_hooks)
                 .content(hooks_content)
                 .content_bg(theme.bg)
                 .content_fg(theme.text_muted);
             hooks_widget.render_into(mid_area, buf);
 
-            // Context panel (cyan header)
+            // Context panel
             let context_widget = FilledHeaderBar::new("Context")
-                .header_color(theme.cyan)
-                .border_color(theme.cyan)
+                .header_color(theme.link)
+                .border_color(theme.link)
                 .content(context_content)
                 .content_bg(theme.bg)
                 .content_fg(theme.text_muted);
@@ -436,16 +444,16 @@ impl WelcomeScreen {
             };
 
             let skills_widget = FilledHeaderBar::new("Skills")
-                .header_color(Color::Rgb(0xb0, 0x83, 0xf0))
-                .border_color(Color::Rgb(0xb0, 0x83, 0xf0))
+                .header_color(theme.panel_skills)
+                .border_color(theme.panel_skills)
                 .content(skills_content)
                 .content_bg(theme.bg)
                 .content_fg(theme.text_muted);
             skills_widget.render_into(left_area, buf);
 
             let context_widget = FilledHeaderBar::new("Context")
-                .header_color(theme.cyan)
-                .border_color(theme.cyan)
+                .header_color(theme.link)
+                .border_color(theme.link)
                 .content(context_content)
                 .content_bg(theme.bg)
                 .content_fg(theme.text_muted);
@@ -455,8 +463,8 @@ impl WelcomeScreen {
         } else {
             // Single-column layout: stacked, full width
             let skills_widget = FilledHeaderBar::new("Skills")
-                .header_color(Color::Rgb(0xb0, 0x83, 0xf0))
-                .border_color(Color::Rgb(0xb0, 0x83, 0xf0))
+                .header_color(theme.panel_skills)
+                .border_color(theme.panel_skills)
                 .content(skills_content)
                 .content_bg(theme.bg)
                 .content_fg(theme.text_muted);
@@ -473,8 +481,8 @@ impl WelcomeScreen {
             row += 1;
 
             let hooks_widget = FilledHeaderBar::new("Hooks")
-                .header_color(Color::Rgb(0x3f, 0xb9, 0x50))
-                .border_color(Color::Rgb(0x3f, 0xb9, 0x50))
+                .header_color(theme.panel_hooks)
+                .border_color(theme.panel_hooks)
                 .content(hooks_content)
                 .content_bg(theme.bg)
                 .content_fg(theme.text_muted);
@@ -491,8 +499,8 @@ impl WelcomeScreen {
             row += 1;
 
             let context_widget = FilledHeaderBar::new("Context")
-                .header_color(theme.cyan)
-                .border_color(theme.cyan)
+                .header_color(theme.link)
+                .border_color(theme.link)
                 .content(context_content)
                 .content_bg(theme.bg)
                 .content_fg(theme.text_muted);

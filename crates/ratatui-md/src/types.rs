@@ -90,7 +90,9 @@ pub fn render_block(block: &ContentBlock, area: Rect, buf: &mut Buffer, theme: &
 
     match block {
         ContentBlock::Paragraph { text } => crate::paragraph::render(text, area, buf, theme),
-        ContentBlock::Heading { level, text } => crate::heading::render(text, *level, area, buf, theme),
+        ContentBlock::Heading { level, text } => {
+            crate::heading::render(text, *level, area, buf, theme)
+        }
         ContentBlock::CodeBlock { lang, content } => {
             crate::code::render(lang, content, area, buf, theme)
         }

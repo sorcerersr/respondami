@@ -25,7 +25,7 @@ pub const FILE_POPUP_PAGE_SIZE: usize = 10;
 pub struct EditorRenderer;
 
 impl EditorRenderer {
-    pub fn render(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+    pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         let input = &app.editor.input_buffer;
         let cursor_pos = app.editor.cursor_pos;
 
@@ -34,7 +34,7 @@ impl EditorRenderer {
             | AutocompleteMode::File { .. }
             | AutocompleteMode::Skill { .. } => {
                 // Both overlays rendered in layout.rs. Here we just render input.
-                Self::render_input_only(frame, area, input, cursor_pos, theme);
+                Self::render_input_only(frame, area, input, cursor_pos, &app.theme);
             }
         }
     }

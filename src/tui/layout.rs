@@ -15,7 +15,6 @@ use tachyonfx::{EffectTimer, Interpolation, fx};
 use super::app::App;
 use super::editor::FileMatch;
 use super::mode::PopupType;
-use super::theme::Theme;
 use ratatui_widgets::{AutocompletePopup, CommandPaletteOverlay, PanelOverlay};
 
 /// Main layout renderer.
@@ -45,12 +44,8 @@ impl LayoutRenderer {
     }
 
     /// Add fade-in animation for overlay popups.
-    fn maybe_add_popup_fade_effect(
-        app: &mut App,
-        popup_type: PopupType,
-        popup_area: Rect,
-        theme: &Theme,
-    ) {
+    fn maybe_add_popup_fade_effect(app: &mut App, popup_type: PopupType, popup_area: Rect) {
+        let theme = &app.theme;
         if let Some((current_type, _)) = app.modal.popup_animation
             && current_type == popup_type
         {
@@ -81,7 +76,7 @@ impl LayoutRenderer {
     /// │ ──────────────────────────────────── │
     /// │ ◐ Streaming ◐ │ ⌂ cwd │ model │ ... │
     /// └─────────────────────────────────────┘
-    pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme) {
+    pub fn render(frame: &mut Frame, app: &mut App) {
         let area = frame.area();
 
         // Track render timing — computed once per frame at the layout level.
@@ -109,47 +104,52 @@ impl LayoutRenderer {
         let (chat_row, input_row, status_row) = (vertical[0], vertical[1], vertical[2]);
 
         // Chat area
-        Self::render_chat_area(frame, chat_row, app, theme);
+        Self::render_chat_area(frame, chat_row, app);
 
         // Prompt input area
-        Self::render_input_area(frame, input_row, app, theme);
+        Self::render_input_area(frame, input_row, app);
 
         // Status bar
-        super::status_bar::render_status_bar(frame, status_row, app, theme);
+        super::status_bar::render_status_bar(frame, status_row, app);
 
         // Init popup overlay (drawn on top of chat area)
         if app.modal.state == super::mode::AppState::InitPopup {
-            Self::render_init_popup(frame, chat_row, app, theme);
+            Self::render_init_popup(frame, chat_row, app);
         }
 
         // Session selector overlay (drawn on top of chat area)
         if app.modal.state == super::mode::AppState::SessionSelect {
-            Self::render_session_select_popup(frame, chat_row, app, theme);
+            Self::render_session_select_popup(frame, chat_row, app);
         }
 
         // Command palette overlay (drawn on top of chat/input boundary)
         if matches!(app.modal.state, super::mode::AppState::CommandPalette) {
-            Self::render_command_palette(frame, chat_row, input_row, app, theme);
+            Self::render_command_palette(frame, chat_row, input_row, app);
         }
 
         // Help popup overlay (drawn on top of chat area)
         if app.modal.state == super::mode::AppState::HelpPopup {
-            Self::render_help_popup(frame, chat_row, app, theme);
+            Self::render_help_popup(frame, chat_row, app);
         }
 
         // Token statistics dialog overlay (drawn on top of chat area)
         if app.modal.state == super::mode::AppState::TokenStatsDialog {
-            Self::render_token_stats_dialog(frame, chat_row, app, theme);
+            Self::render_token_stats_dialog(frame, chat_row, app);
         }
 
         // Keep-N compaction prompt overlay (drawn on top of chat area)
         if app.modal.state == super::mode::AppState::CompactKeepPrompt {
-            Self::render_compact_keep_prompt(frame, chat_row, app, theme);
+            Self::render_compact_keep_prompt(frame, chat_row, app);
         }
 
         // Model select popup overlay (drawn on top of chat area)
         if app.modal.state == super::mode::AppState::ModelSelect {
-            Self::render_model_select_popup(frame, chat_row, app, theme);
+            Self::render_model_select_popup(frame, chat_row, app);
+        }
+
+        // Theme dialog overlay (drawn on top of chat area)
+        if app.modal.state == super::mode::AppState::ThemeDialog {
+            Self::render_theme_dialog_popup(frame, chat_row, app);
         }
 
         // File autocomplete popup overlay (drawn on top of chat/input boundary)
@@ -185,7 +185,6 @@ impl LayoutRenderer {
                 file_selected,
                 file_scroll,
                 file_show_hidden,
-                theme,
             );
         }
 
@@ -208,7 +207,6 @@ impl LayoutRenderer {
                 &skill_matches,
                 skill_selected,
                 skill_scroll,
-                theme,
             );
         }
 
@@ -223,6 +221,7 @@ impl LayoutRenderer {
             || app.modal.state == super::mode::AppState::TokenStatsDialog
             || app.modal.state == super::mode::AppState::CompactKeepPrompt
             || app.modal.state == super::mode::AppState::ModelSelect
+            || app.modal.state == super::mode::AppState::ThemeDialog
             || any_autocomplete_popup;
         if app.modal.popup_animation.is_some() && !any_popup_active {
             Self::clear_popup_animation(app);
@@ -242,7 +241,7 @@ impl LayoutRenderer {
     /// Render the AGENTS.md generation popup.
     ///
     /// Centered Block with Yes/No options, drawn on top of the chat area.
-    fn render_init_popup(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    fn render_init_popup(frame: &mut Frame, area: Rect, app: &mut App) {
         let popup_height = 8;
         let popup_width = 52;
         let popup_height = popup_height.min(area.height);
@@ -272,7 +271,8 @@ impl LayoutRenderer {
         }
 
         // Add sweep animation on first render
-        Self::maybe_add_popup_fade_effect(app, PopupType::Init, popup_area, theme);
+        Self::maybe_add_popup_fade_effect(app, PopupType::Init, popup_area);
+        let theme = &app.theme;
 
         let yes_label = if app.modal.popup_selection == 0 {
             " ▸ Yes, generate AGENTS.md "
@@ -330,7 +330,7 @@ impl LayoutRenderer {
     /// Render the session selector popup as a large centered overlay.
     ///
     /// Fills the chat area with 4-char padding on all sides.
-    fn render_session_select_popup(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    fn render_session_select_popup(frame: &mut Frame, area: Rect, app: &mut App) {
         use chrono::DateTime;
 
         if app.modal.session_select_matches.is_empty() {
@@ -351,7 +351,8 @@ impl LayoutRenderer {
         };
 
         // Add sweep animation on first render (before borrowing sessions)
-        Self::maybe_add_popup_fade_effect(app, PopupType::SessionSelect, popup_area, theme);
+        Self::maybe_add_popup_fade_effect(app, PopupType::SessionSelect, popup_area);
+        let theme = &app.theme;
 
         let sessions = &app.modal.session_select_matches;
 
@@ -414,7 +415,6 @@ impl LayoutRenderer {
         selected: usize,
         scroll_offset: usize,
         show_hidden: bool,
-        theme: &Theme,
     ) {
         use super::editor::FILE_POPUP_PAGE_SIZE;
 
@@ -448,7 +448,8 @@ impl LayoutRenderer {
         };
 
         // Add sweep animation on first render
-        Self::maybe_add_popup_fade_effect(app, PopupType::FileAutocomplete, popup_area, theme);
+        Self::maybe_add_popup_fade_effect(app, PopupType::FileAutocomplete, popup_area);
+        let theme = &app.theme;
 
         // Build display items with front-truncation
         let inner_width = popup_width.saturating_sub(2).max(1) as usize;
@@ -492,10 +493,6 @@ impl LayoutRenderer {
     /// Render the skill autocomplete popup as a centered overlay.
     ///
     /// Horizontally centered, anchored above the input row, grows upward.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "render signature unified across all message types"
-    )]
     fn render_skill_autocomplete_popup(
         frame: &mut Frame,
         chat_area: Rect,
@@ -504,7 +501,6 @@ impl LayoutRenderer {
         matches: &[String],
         selected: usize,
         scroll_offset: usize,
-        theme: &Theme,
     ) {
         // Single source of truth for the skill popup page size (review
         // M-1/pass-17): the key handler clamps skill scroll with the same
@@ -539,7 +535,8 @@ impl LayoutRenderer {
         };
 
         // Add sweep animation on first render
-        Self::maybe_add_popup_fade_effect(app, PopupType::SkillAutocomplete, popup_area, theme);
+        Self::maybe_add_popup_fade_effect(app, PopupType::SkillAutocomplete, popup_area);
+        let theme = &app.theme;
 
         let popup = AutocompletePopup::new()
             .items(matches.to_vec())
@@ -562,11 +559,14 @@ impl LayoutRenderer {
     /// Render the help popup as a centered overlay.
     ///
     /// Height is computed from content (~25 rows for current keybindings). Width is fixed at 60.
-    fn render_help_popup(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
-        let accent = theme.accent;
-        let content = theme.panel_content_style();
+    fn render_help_popup(frame: &mut Frame, area: Rect, app: &mut App) {
+        let accent = app.theme.accent;
+        let content = app.theme.panel_content_style();
+        let help_heading = app.theme.help_heading;
+        let text_dim = app.theme.text_dim;
+        let bg_light = app.theme.bg_light;
 
-        let headline_span = |t: &'static str| Span::styled(t, Style::default().fg(theme.purple));
+        let headline_span = |t: &'static str| Span::styled(t, Style::default().fg(help_heading));
         let key_span = |t: &'static str| Span::styled(t, Style::default().fg(accent));
         let desc_span = |t: &'static str| Span::styled(t, content);
 
@@ -631,7 +631,7 @@ impl LayoutRenderer {
             Line::from(""),
             Line::from(Span::styled(
                 "  Esc to close",
-                Style::default().fg(theme.text_dim).bg(theme.bg_light),
+                Style::default().fg(text_dim).bg(bg_light),
             )),
         ];
 
@@ -665,7 +665,8 @@ impl LayoutRenderer {
         }
 
         // Add fade-in animation on first render
-        Self::maybe_add_popup_fade_effect(app, PopupType::Help, popup_area, theme);
+        Self::maybe_add_popup_fade_effect(app, PopupType::Help, popup_area);
+        let theme = &app.theme;
 
         let overlay = PanelOverlay::new(" Help ")
             .border_style(theme.panel_border_style())
@@ -683,17 +684,17 @@ impl LayoutRenderer {
     ///
     /// Shows `Keep last N user turns: [1]  (Enter to compact, Esc to cancel)`
     /// where the bracketed value is the current digit input.
-    fn render_compact_keep_prompt(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    fn render_compact_keep_prompt(frame: &mut Frame, area: Rect, app: &mut App) {
         let prompt = app.modal.compact_keep_input.clone();
+        let text = app.theme.text;
+        let accent = app.theme.accent;
+        let text_dim = app.theme.text_dim;
 
-        let label = Span::styled("Keep last N user turns: ", Style::default().fg(theme.text));
-        let value = Span::styled(
-            format!("[{prompt}]"),
-            Style::default().fg(theme.accent).bold(),
-        );
+        let label = Span::styled("Keep last N user turns: ", Style::default().fg(text));
+        let value = Span::styled(format!("[{prompt}]"), Style::default().fg(accent).bold());
         let hint = Span::styled(
             "  (Enter to compact, Esc to cancel)",
-            Style::default().fg(theme.text_dim),
+            Style::default().fg(text_dim),
         );
 
         let lines = vec![Line::from(vec![label, value, hint])];
@@ -722,7 +723,8 @@ impl LayoutRenderer {
             return;
         }
 
-        Self::maybe_add_popup_fade_effect(app, PopupType::CompactKeepPrompt, popup_area, theme);
+        Self::maybe_add_popup_fade_effect(app, PopupType::CompactKeepPrompt, popup_area);
+        let theme = &app.theme;
 
         let overlay = PanelOverlay::new(" Compact ")
             .border_style(theme.panel_border_style())
@@ -741,15 +743,15 @@ impl LayoutRenderer {
     /// Shows a loading indicator with sweep animation while stats are being
     /// computed, the full statistics panel once data is available, or an error
     /// message when the computation failed to read the sessions.
-    fn render_token_stats_dialog(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    fn render_token_stats_dialog(frame: &mut Frame, area: Rect, app: &mut App) {
         let stats = match app.modal.token_stats.as_ref() {
             Some(Ok(s)) => s,
             Some(Err(msg)) => {
                 let msg = msg.clone();
-                return Self::render_token_stats_error(frame, area, app, theme, &msg);
+                return Self::render_token_stats_error(frame, area, app, &msg);
             }
             None => {
-                return Self::render_token_stats_loading(frame, area, app, theme);
+                return Self::render_token_stats_loading(frame, area, app);
             }
         };
 
@@ -758,60 +760,64 @@ impl LayoutRenderer {
         // Two sections: the cache-aware numbers are primary (what the model
         // actually processed); the raw sum is a dimmed secondary reference
         // (the theoretical upper bound without prompt caching).
-        let lines = vec![
-            Line::from(""),
-            Line::from(Span::styled(
-                format!("  Sessions:        {}", stats.session_count),
-                theme.panel_content_style(),
-            )),
-            Line::from(""),
-            Line::from(Span::styled(
-                "  With prompt caching:",
-                Style::default().fg(theme.accent).bg(theme.bg_light),
-            )),
-            Line::from(Span::styled(
-                format!("  Input:           {}", m(stats.effective_input_tokens)),
-                theme.panel_content_style(),
-            )),
-            Line::from(Span::styled(
-                format!("  Output:          {}", m(stats.total_output_tokens)),
-                theme.panel_content_style(),
-            )),
-            Line::from(Span::styled(
-                format!("  Total:           {}", m(stats.effective_total_tokens())),
-                theme.panel_content_style(),
-            )),
-            Line::from(Span::styled(
-                format!("  Avg input/sess:  {}", m(stats.avg_input_per_session())),
-                theme.panel_content_style(),
-            )),
-            Line::from(Span::styled(
-                format!(
-                    "  I/O ratio:       {}% / {}%",
-                    stats.input_ratio(),
-                    stats.output_ratio()
-                ),
-                theme.panel_content_style(),
-            )),
-            Line::from(""),
-            Line::from(Span::styled(
-                "  Raw (no caching):",
-                Style::default().fg(theme.accent).bg(theme.bg_light),
-            )),
-            Line::from(Span::styled(
-                format!("  Input:           {}", m(stats.total_input_tokens)),
-                Style::default().fg(theme.text_dim).bg(theme.bg_light),
-            )),
-            Line::from(Span::styled(
-                format!("  Total:           {}", m(stats.total_tokens())),
-                Style::default().fg(theme.text_dim).bg(theme.bg_light),
-            )),
-            Line::from(""),
-            Line::from(Span::styled(
-                "  Press Esc to close",
-                Style::default().fg(theme.text_dim).bg(theme.bg_light),
-            )),
-        ];
+        // Built in a scoped borrow so the fade effect below can take &mut App.
+        let lines = {
+            let theme = &app.theme;
+            vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    format!("  Sessions:        {}", stats.session_count),
+                    theme.panel_content_style(),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "  With prompt caching:",
+                    Style::default().fg(theme.accent).bg(theme.bg_light),
+                )),
+                Line::from(Span::styled(
+                    format!("  Input:           {}", m(stats.effective_input_tokens)),
+                    theme.panel_content_style(),
+                )),
+                Line::from(Span::styled(
+                    format!("  Output:          {}", m(stats.total_output_tokens)),
+                    theme.panel_content_style(),
+                )),
+                Line::from(Span::styled(
+                    format!("  Total:           {}", m(stats.effective_total_tokens())),
+                    theme.panel_content_style(),
+                )),
+                Line::from(Span::styled(
+                    format!("  Avg input/sess:  {}", m(stats.avg_input_per_session())),
+                    theme.panel_content_style(),
+                )),
+                Line::from(Span::styled(
+                    format!(
+                        "  I/O ratio:       {}% / {}%",
+                        stats.input_ratio(),
+                        stats.output_ratio()
+                    ),
+                    theme.panel_content_style(),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "  Raw (no caching):",
+                    Style::default().fg(theme.accent).bg(theme.bg_light),
+                )),
+                Line::from(Span::styled(
+                    format!("  Input:           {}", m(stats.total_input_tokens)),
+                    Style::default().fg(theme.text_dim).bg(theme.bg_light),
+                )),
+                Line::from(Span::styled(
+                    format!("  Total:           {}", m(stats.total_tokens())),
+                    Style::default().fg(theme.text_dim).bg(theme.bg_light),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "  Press Esc to close",
+                    Style::default().fg(theme.text_dim).bg(theme.bg_light),
+                )),
+            ]
+        };
 
         let popup_height = (lines.len() + 2) as u16;
         let popup_width = 42;
@@ -841,7 +847,8 @@ impl LayoutRenderer {
         }
 
         // Add fade-in animation on first render
-        Self::maybe_add_popup_fade_effect(app, PopupType::TokenStats, popup_area, theme);
+        Self::maybe_add_popup_fade_effect(app, PopupType::TokenStats, popup_area);
+        let theme = &app.theme;
 
         let overlay = PanelOverlay::new(" Project Token Statistics ")
             .border_style(theme.panel_border_style())
@@ -857,13 +864,7 @@ impl LayoutRenderer {
 
     /// Render the token statistics error state (a read failure, distinct from
     /// an empty "no sessions" result).
-    fn render_token_stats_error(
-        frame: &mut Frame,
-        area: Rect,
-        app: &mut App,
-        theme: &Theme,
-        msg: &str,
-    ) {
+    fn render_token_stats_error(frame: &mut Frame, area: Rect, app: &mut App, msg: &str) {
         let popup_height = 6u16.min(area.height);
         let popup_width = 52u16.min(area.width);
 
@@ -889,13 +890,14 @@ impl LayoutRenderer {
             return;
         }
 
-        Self::maybe_add_popup_fade_effect(app, PopupType::TokenStats, popup_area, theme);
+        Self::maybe_add_popup_fade_effect(app, PopupType::TokenStats, popup_area);
+        let theme = &app.theme;
 
         let lines = vec![
             Line::from(""),
             Line::from(Span::styled(
                 format!("  ⚠ {msg}"),
-                Style::default().fg(theme.red),
+                Style::default().fg(theme.error),
             )),
             Line::from(""),
             Line::from(Span::styled(
@@ -917,7 +919,7 @@ impl LayoutRenderer {
     }
 
     /// Render the token statistics loading state with sweep animation.
-    fn render_token_stats_loading(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    fn render_token_stats_loading(frame: &mut Frame, area: Rect, app: &mut App) {
         let popup_height = 6;
         let popup_width = 42;
         let popup_height = popup_height.min(area.height);
@@ -946,7 +948,8 @@ impl LayoutRenderer {
         }
 
         // Add fade-in animation on first render (before borrowing activity_indicator)
-        Self::maybe_add_popup_fade_effect(app, PopupType::TokenStats, popup_area, theme);
+        Self::maybe_add_popup_fade_effect(app, PopupType::TokenStats, popup_area);
+        let theme = &app.theme;
 
         let label = "Gathering metrics";
         let spans = app
@@ -984,12 +987,7 @@ impl LayoutRenderer {
     /// `…` if the clamped popup width can't fit it. `Loaded` shows `●`/`○`/`?`
     /// for llamacpp and `-` for openai; `Vision` shows `◉` when supported, `-`
     /// otherwise.
-    pub(crate) fn render_model_select_popup(
-        frame: &mut Frame,
-        area: Rect,
-        app: &mut App,
-        theme: &Theme,
-    ) {
+    pub(crate) fn render_model_select_popup(frame: &mut Frame, area: Rect, app: &mut App) {
         use super::editor::FILE_POPUP_PAGE_SIZE;
         use ratatui::style::Modifier;
         use ratatui::text::Text;
@@ -1002,10 +1000,7 @@ impl LayoutRenderer {
             return;
         }
 
-        let is_llamacpp = matches!(
-            app.config.config.provider.settings,
-            crate::provider::ProviderSettings::LlamaCpp(_)
-        );
+        let autodetects = app.config.config.provider.settings.autodetects_models();
 
         // Column widths (display columns). The Name column is dynamic.
         const ARROW_W: usize = 2;
@@ -1044,7 +1039,8 @@ impl LayoutRenderer {
             height: popup_height,
         };
 
-        Self::maybe_add_popup_fade_effect(app, PopupType::ModelSelect, popup_area, theme);
+        Self::maybe_add_popup_fade_effect(app, PopupType::ModelSelect, popup_area);
+        let theme = &app.theme;
 
         let selected = app.modal.model_select_index;
         let scroll_offset = app.modal.model_select_scroll_offset;
@@ -1105,7 +1101,7 @@ impl LayoutRenderer {
             };
 
             // Loaded cell: `●`/`○`/`?` (llamacpp) or `-` (openai).
-            let (loaded_icon, loaded_color) = if is_llamacpp {
+            let (loaded_icon, loaded_color) = if autodetects {
                 let loaded = app
                     .config
                     .discovered_models
@@ -1113,8 +1109,8 @@ impl LayoutRenderer {
                     .find(|m| &m.name == model)
                     .and_then(|dm| dm.loaded);
                 match loaded {
-                    Some(true) => ("●", theme.green),
-                    Some(false) => ("○", theme.orange),
+                    Some(true) => ("●", theme.success),
+                    Some(false) => ("○", theme.warning),
                     None => ("?", theme.text_muted),
                 }
             } else {
@@ -1122,7 +1118,7 @@ impl LayoutRenderer {
             };
 
             // Vision cell: `◉` when supported, `-` otherwise.
-            let vision = if is_llamacpp {
+            let vision = if autodetects {
                 app.config
                     .discovered_models
                     .iter()
@@ -1196,7 +1192,242 @@ impl LayoutRenderer {
         frame.render_widget(paragraph, popup_area);
     }
 
-    fn render_chat_area(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    /// Render the theme dialog as a centered two-column table.
+    ///
+    /// Columns: status icon (`●` active, `○` idle, `✗` error) and name. Built-in
+    /// names render in `accent`, user themes in `text_muted`, errored themes in
+    /// `red` with a dimmed row and a truncated parse-error second line. The
+    /// selected row uses `panel_selected_style`.
+    pub(crate) fn render_theme_dialog_popup(frame: &mut Frame, area: Rect, app: &mut App) {
+        use super::editor::FILE_POPUP_PAGE_SIZE;
+        use ratatui::text::Text;
+        use ratatui::widgets::{Block, Borders, Paragraph};
+        use ratatui_widgets::PANEL_BORDER;
+        use unicode_width::UnicodeWidthStr;
+
+        if app.modal.theme_entries.is_empty() {
+            return;
+        }
+
+        // Column widths (display columns).
+        const ICON_W: usize = 2; // icon + space
+        const GAP: usize = 1;
+        const RIGHT_PAD: usize = 1;
+        const FIXED_W: usize = ICON_W + GAP + RIGHT_PAD;
+
+        // Popup width: a minimum sensible width, clamped to the area. The Name
+        // column absorbs whatever is left after the fixed icon column and
+        // borders (computed below), so it is purely area-derived.
+        let popup_width = 40u16.min(area.width);
+        let inner_width = popup_width.saturating_sub(2) as usize;
+        let name_w = inner_width.saturating_sub(FIXED_W).max(1);
+
+        let visible_count = app.modal.theme_entries.len().min(FILE_POPUP_PAGE_SIZE);
+        // Each errored entry occupies two rows (name + parse error), so the
+        // height budget counts those extra rows.
+        let error_rows = app
+            .modal
+            .theme_entries
+            .iter()
+            .take(visible_count)
+            .filter(|e| e.error.is_some())
+            .count();
+        let popup_height = (visible_count + error_rows + 3) as u16; // header + rows + 2 borders
+        let popup_height = popup_height.min(area.height);
+        if popup_height < 4 {
+            return;
+        }
+
+        let popup_x = area.x + (area.width - popup_width) / 2;
+        let popup_y = area.y + (area.height - popup_height) / 2;
+        let popup_area = Rect {
+            x: popup_x,
+            y: popup_y,
+            width: popup_width,
+            height: popup_height,
+        };
+
+        Self::maybe_add_popup_fade_effect(app, PopupType::ThemeDialog, popup_area);
+        let theme = &app.theme;
+        let entries = &app.modal.theme_entries;
+
+        let selected = app.modal.theme_index;
+
+        // Virtual scroll window over the theme rows (header is fixed above).
+        // The window is tracked in ROWS, not entries: an errored entry costs
+        // two rows (name + parse error), so we walk entries from `offset`
+        // accumulating row cost and stop when the content budget is exhausted.
+        // This keeps the selected row (and its error line) inside the popup
+        // even when errored entries are visible on a short terminal.
+        let content_budget = (popup_height as usize).saturating_sub(3); // rows - header
+        let mut offset = 0usize;
+        // Advance `offset` until the selected entry's rows fit in the window.
+        loop {
+            let mut rows = 0usize;
+            let mut end = offset;
+            while end < entries.len() && rows < content_budget {
+                rows += if entries[end].error.is_some() { 2 } else { 1 };
+                end += 1;
+            }
+            // Does the selected entry fall within [offset, end)?
+            if selected < end {
+                break;
+            }
+            // Selected is below the window: slide `offset` down by one entry.
+            offset += 1;
+            if offset >= entries.len() {
+                offset = entries.len() - 1;
+                break;
+            }
+        }
+        let mut rows_used = 0usize;
+        let mut visible_end = offset;
+        // Stop *before* overshooting: an errored entry costs 2 rows, so adding
+        // it at `rows_used == content_budget - 1` would exceed the budget and
+        // clip its error line on short terminals.
+        while visible_end < entries.len() {
+            let cost = if entries[visible_end].error.is_some() {
+                2
+            } else {
+                1
+            };
+            if rows_used + cost > content_budget {
+                break;
+            }
+            rows_used += cost;
+            visible_end += 1;
+        }
+
+        // Right-pad a string to `w` display columns.
+        let pad = |s: &str, w: usize| -> String {
+            let cur = s.width();
+            if cur >= w {
+                s.to_string()
+            } else {
+                format!("{s}{}", " ".repeat(w - cur))
+            }
+        };
+
+        // Active theme name: the stored name only counts when it resolves to
+        // a selectable entry (same rule as `resolve_theme`); a deleted or
+        // corrupted theme file falls back to marking `default` as live.
+        let active_name = if app.config.config.ui.theme.as_deref().is_some_and(|stored| {
+            entries
+                .iter()
+                .any(|e| e.name == stored && e.is_selectable())
+        }) {
+            app.config.config.ui.theme.clone().unwrap_or_default()
+        } else {
+            "default".to_string()
+        };
+
+        // Header row (muted), fixed at the top of the content.
+        let header_bg = theme.bg_light;
+        let header = Line::from(vec![
+            Span::styled(" ", Style::default().bg(header_bg)),
+            Span::styled(
+                pad("Name", name_w),
+                Style::default().fg(theme.text_muted).bg(header_bg),
+            ),
+            Span::styled(" ", Style::default().bg(header_bg)),
+        ]);
+
+        let mut lines: Vec<Line> = vec![header];
+        for (i, entry) in entries
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(visible_end - offset)
+        {
+            let is_selected = i == selected;
+            let is_active = entry.name == active_name;
+            let errored = entry.error.is_some();
+
+            // Status icon: ✗ for errors, ● for the active theme, ○ otherwise.
+            let icon = if errored {
+                "✗"
+            } else if is_active {
+                "●"
+            } else {
+                "○"
+            };
+
+            // Name color mirrors the welcome screen's source-based coloring.
+            let name_color = if errored {
+                theme.error
+            } else if matches!(entry.source, crate::themes::ThemeSource::Builtin) {
+                theme.accent
+            } else {
+                theme.text_muted
+            };
+
+            let spans = vec![
+                Span::styled(format!("{icon} "), Style::default().fg(name_color)),
+                Span::styled(pad(&entry.name, name_w), Style::default().fg(name_color)),
+            ];
+
+            let row_style = if is_selected {
+                theme.panel_selected_style().bg(theme.bg_active)
+            } else if errored {
+                // Dimmed row for invalid files.
+                Style::default()
+                    .fg(theme.text_muted)
+                    .add_modifier(ratatui::style::Modifier::DIM)
+            } else {
+                Style::default()
+            };
+
+            lines.push(Line::from(spans).style(row_style));
+
+            // Errored themes show the parse error as a truncated second line.
+            if let Some(err) = &entry.error {
+                let budget = name_w.saturating_sub(2);
+                let shown = if err.width() > budget {
+                    format!("{}…", &err[..err.floor_char_boundary(budget)])
+                } else {
+                    err.clone()
+                };
+                lines.push(
+                    Line::from(vec![
+                        Span::styled("  ", Style::default()),
+                        Span::styled(
+                            shown,
+                            Style::default()
+                                .fg(theme.error)
+                                .add_modifier(ratatui::style::Modifier::DIM),
+                        ),
+                    ])
+                    .style(Style::default().bg(theme.bg_light)),
+                );
+            }
+        }
+
+        // Pad the remaining content rows (up to the clamped inner height) so
+        // the panel keeps a stable height even on short terminals.
+        let content_rows = (popup_height as usize).saturating_sub(2);
+        while lines.len() < content_rows {
+            lines.push(Line::from(Span::styled(
+                " ".repeat(inner_width),
+                Style::default().bg(theme.bg_light),
+            )));
+        }
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_set(PANEL_BORDER)
+            .border_style(theme.panel_border_style())
+            .title(Span::styled(" Themes ", theme.panel_title_style()));
+
+        let paragraph = Paragraph::new(Text::from(lines))
+            .block(block)
+            .style(Style::default().bg(theme.bg_light));
+
+        frame.render_widget(Clear, popup_area);
+        frame.render_widget(paragraph, popup_area);
+    }
+
+    fn render_chat_area(frame: &mut Frame, area: Rect, app: &mut App) {
+        let theme = &app.theme;
         use super::messages::ChatRenderer;
         use ratatui::widgets::Block;
         frame.render_widget(Clear, area);
@@ -1211,11 +1442,12 @@ impl LayoutRenderer {
             height: area.height,
         };
         if padded.width > 0 {
-            ChatRenderer::render(frame, padded, app, theme);
+            ChatRenderer::render(frame, padded, app);
         }
     }
 
-    fn render_input_area(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+    fn render_input_area(frame: &mut Frame, area: Rect, app: &App) {
+        let theme = &app.theme;
         use super::editor::EditorRenderer;
         use ratatui::widgets::Block;
         frame.render_widget(Clear, area);
@@ -1239,7 +1471,7 @@ impl LayoutRenderer {
             height: area.height,
         };
         if inner.width > 0 {
-            EditorRenderer::render(frame, inner, app, theme);
+            EditorRenderer::render(frame, inner, app);
         }
     }
 
@@ -1252,13 +1484,8 @@ impl LayoutRenderer {
     /// key handler's scroll window imports this constant.
     pub(crate) const PALETTE_MAX_VISIBLE: usize = 15;
 
-    fn render_command_palette(
-        frame: &mut Frame,
-        chat_area: Rect,
-        input_row: Rect,
-        app: &mut App,
-        theme: &Theme,
-    ) {
+    fn render_command_palette(frame: &mut Frame, chat_area: Rect, input_row: Rect, app: &mut App) {
+        let theme = &app.theme;
         use super::editor::fuzzy_match_palette_commands;
 
         let query = app.palette_query().to_string();
@@ -1323,7 +1550,7 @@ impl LayoutRenderer {
         };
 
         // Add sweep animation on first render
-        Self::maybe_add_popup_fade_effect(app, PopupType::CommandPalette, palette_area, theme);
+        Self::maybe_add_popup_fade_effect(app, PopupType::CommandPalette, palette_area);
 
         frame.render_widget(Clear, palette_area);
         frame.render_widget(overlay, palette_area);

@@ -237,8 +237,7 @@ pub fn spawn_subagent(
     // discover skills at all (e.g. the review subagent skipping guideline
     // skills because it cannot see them), even though `activate_skill` is
     // in its toolset and `skills` is passed for activation lookups.
-    let (system_prompt, _load_error) =
-        super::build_system_prompt_with_agents_md(&cwd, &skills);
+    let (system_prompt, _load_error) = super::build_system_prompt_with_agents_md(&cwd, &skills);
     let system_prompt = format!("{}\n\n{}", subagent.system_prompt, system_prompt);
     let context = vec![AgentMessage::system(system_prompt)];
     let task = task.to_string();

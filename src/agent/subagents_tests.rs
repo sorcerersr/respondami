@@ -1007,9 +1007,11 @@ impl ProviderTrait for CapturingProvider {
             *self.system.lock().expect("system lock poisoned") = Some(content.clone());
         }
         for chunk in text_chunks("done") {
-            tx.send(chunk).await.map_err(|_e| ProviderError::IncompleteStream {
-                detail: "channel closed".into(),
-            })?;
+            tx.send(chunk)
+                .await
+                .map_err(|_e| ProviderError::IncompleteStream {
+                    detail: "channel closed".into(),
+                })?;
         }
         Ok(())
     }

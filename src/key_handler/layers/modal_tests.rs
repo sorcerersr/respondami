@@ -90,3 +90,19 @@ async fn ctrl_t_toggles_tool_output() {
     assert_eq!(key.code, KeyCode::Char('t'));
     assert!(key.modifiers.contains(KeyModifiers::CONTROL));
 }
+
+#[tokio::test]
+async fn theme_dialog_is_modal() {
+    // Regression: `ThemeDialog` was missing from `App::is_modal`, so F1
+    // replaced it with HelpPopup and PgUp/PgDown scrolled the chat behind it.
+    let mut app = crate::tui::App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.modal.state = AppState::ThemeDialog;
+    assert!(
+        app.is_modal(),
+        "ThemeDialog must be treated as a modal state"
+    );
+}

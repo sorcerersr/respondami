@@ -145,10 +145,11 @@ const SEPARATOR_HEIGHT: usize = 1;
 pub struct ChatRenderer;
 
 impl ChatRenderer {
-    pub fn render(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
+        let theme = &app.theme;
         let messages = &app.chat.chat_messages;
         if messages.is_empty() {
-            WelcomeScreen::render(frame, area, app, theme);
+            WelcomeScreen::render(frame, area, app);
             app.chat.last_total_height = 0;
             app.chat.last_viewport_height = area.height as usize;
             return;
@@ -291,7 +292,7 @@ impl ChatRenderer {
         }
 
         // Process stretch effects for new messages
-        Self::process_effects(frame, area, app, theme);
+        Self::process_effects(frame, area, app);
     }
 
     /// Build total height for scroll calculations.
@@ -314,7 +315,8 @@ impl ChatRenderer {
     }
 
     /// Add stretch effects for Pending tool calls within their animation window.
-    fn process_effects(_frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    fn process_effects(_frame: &mut Frame, area: Rect, app: &mut App) {
+        let theme = &app.theme;
         let (messages, heights) = (&mut app.chat.chat_messages, &mut app.chat.heights);
         let display = app.config.thinking_display;
         let max_lines = app.config.config.ui.thinking_max_lines;

@@ -150,9 +150,9 @@ pub fn find_loop_cut_index(
 ///
 /// The detector matched *fuzzily* (the sample session's repeats carried
 /// backtick/em-dash variants), so the anchor is fuzzy too: the first assistant
-/// message whose thinking block is ≥ [`DEFAULT_THINKING_SIMILARITY`] Jaccard-
-/// similar to the repeated thought. An exact-match anchor would miss the run's
-/// first textual variant.
+/// message whose thinking block is ≥ `similarity` Jaccard-similar to the
+/// repeated thought. An exact-match anchor would miss the run's first textual
+/// variant.
 ///
 /// The scan is bounded by an *evidence horizon*: it starts at the
 /// `window_size`-th newest thinking-bearing assistant message (never before
@@ -171,6 +171,7 @@ pub fn find_thinking_loop_cut_index(
     entries: &[SessionEntry],
     repeated_thought: &str,
     window_size: usize,
+    similarity: f64,
 ) -> usize {
     // Floor: the last user message, if any. Subagent-tagged messages are
     // display-only and must never anchor a main-thread cut.
@@ -227,8 +228,7 @@ pub fn find_thinking_loop_cut_index(
             && content.iter().any(|block| {
                 if let ContentBlock::Thinking { thinking } = block {
                     let tokens = crate::agent::tokenize_thinking(thinking);
-                    crate::agent::jaccard_similarity(&tokens, &target)
-                        >= crate::agent::DEFAULT_THINKING_SIMILARITY
+                    crate::agent::jaccard_similarity(&tokens, &target) >= similarity
                 } else {
                     false
                 }
@@ -1010,8 +1010,7 @@ impl SessionStore {
                 output += u.completion_tokens;
             }
         }
-        let input = parent_max_prompt
-            .saturating_add(subagent_maxes.values().sum::<u32>());
+        let input = parent_max_prompt.saturating_add(subagent_maxes.values().sum::<u32>());
         (input, output)
     }
 

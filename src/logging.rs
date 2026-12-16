@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use tracing::subscriber::set_global_default;
-use tracing_appender::rolling::{Rotation, RollingFileAppender};
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
 
 /// Respondami data directory name (relative to CWD).
@@ -198,9 +198,7 @@ pub(crate) fn prune_old_logs(log_dir: &Path) {
                     suffix.len() == 10
                         && suffix.as_bytes()[4] == b'-'
                         && suffix.as_bytes()[7] == b'-'
-                        && suffix
-                            .bytes()
-                            .all(|b| b.is_ascii_digit() || b == b'-')
+                        && suffix.bytes().all(|b| b.is_ascii_digit() || b == b'-')
                 })
             })
         })

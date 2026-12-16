@@ -127,7 +127,10 @@ fn sniff_bmp() {
 fn sniff_bm_text_file_rejected() {
     // Review M-7 regression: a text file starting with "BM" must NOT sniff as
     // BMP — the 2-byte tag alone is too weak.
-    assert_eq!(sniff_mime(b"BM test file, not a bitmap"), Err(ImageError::Unsupported));
+    assert_eq!(
+        sniff_mime(b"BM test file, not a bitmap"),
+        Err(ImageError::Unsupported)
+    );
     // "BM" + non-zero reserved fields → rejected.
     let mut b = b"BM".to_vec();
     b.extend_from_slice(&18u32.to_le_bytes());

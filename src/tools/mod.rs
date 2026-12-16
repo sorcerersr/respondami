@@ -123,26 +123,24 @@ pub(crate) async fn atomic_write(path: &Path, content: &[u8]) -> std::io::Result
     // M-1/pass-22): `canonicalize` fails with NotFound on a dangling link,
     // but writing through it must still create the target.
     let resolved = match tokio::fs::symlink_metadata(path).await {
-        Ok(md) if md.file_type().is_symlink() => {
-            match tokio::fs::canonicalize(path).await {
-                Ok(target) => target,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let link_target = tokio::fs::read_link(path).await.map_err(|e| {
-                        std::io::Error::other(format!("cannot read symlink {}: {e}", path.display()))
-                    })?;
-                    match path.parent() {
-                        Some(p) if !p.as_os_str().is_empty() => p.join(link_target),
-                        _ => link_target,
-                    }
-                }
-                Err(e) => {
-                    return Err(std::io::Error::other(format!(
-                        "cannot resolve symlink {}: {e}",
-                        path.display()
-                    )));
+        Ok(md) if md.file_type().is_symlink() => match tokio::fs::canonicalize(path).await {
+            Ok(target) => target,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let link_target = tokio::fs::read_link(path).await.map_err(|e| {
+                    std::io::Error::other(format!("cannot read symlink {}: {e}", path.display()))
+                })?;
+                match path.parent() {
+                    Some(p) if !p.as_os_str().is_empty() => p.join(link_target),
+                    _ => link_target,
                 }
             }
-        }
+            Err(e) => {
+                return Err(std::io::Error::other(format!(
+                    "cannot resolve symlink {}: {e}",
+                    path.display()
+                )));
+            }
+        },
         _ => path.to_path_buf(),
     };
     let path = &resolved;
@@ -163,16 +161,20 @@ pub(crate) async fn atomic_write(path: &Path, content: &[u8]) -> std::io::Result
     // process-local, so two processes writing the same path could otherwise
     // produce identical temp names.
     let nonce = fastrand::u64(..) ^ COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let temp_name =
-        format!(".{}.tmp.{}.{}", file_name.to_string_lossy(), std::process::id(), nonce);
+    let temp_name = format!(
+        ".{}.tmp.{}.{}",
+        file_name.to_string_lossy(),
+        std::process::id(),
+        nonce
+    );
     let temp = parent.map_or_else(
         || std::path::PathBuf::from(&temp_name),
         |dir| dir.join(&temp_name),
     );
 
     let result = async {
-        use tokio::io::AsyncWriteExt;
         use tokio::fs::OpenOptions;
+        use tokio::io::AsyncWriteExt;
         // create_new (O_EXCL) (review M-1/pass-21): never follow or truncate
         // a pre-existing/raced file at the temp path.
         let mut file = OpenOptions::new()

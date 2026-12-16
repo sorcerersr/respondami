@@ -65,16 +65,16 @@ fn subagent_header_text_step_limited() {
     assert!(card.header_text().contains("step limit"));
 }
 
-/// Purple while running, red on error, orange on cancel.
+/// Subagent color while running, error on error, warning on cancel.
 #[test]
 fn subagent_header_color() {
     let theme = Theme::gh_dark();
     let mut card = SubagentToolCall::new("id", "research", "task", 1000);
-    assert_eq!(card.header_color(&theme), theme.purple);
+    assert_eq!(card.header_color(&theme), theme.status_subagent);
     card.status = SubagentStatus::Error;
-    assert_eq!(card.header_color(&theme), theme.red);
+    assert_eq!(card.header_color(&theme), theme.error);
     card.status = SubagentStatus::Cancelled;
-    assert_eq!(card.header_color(&theme), theme.orange);
+    assert_eq!(card.header_color(&theme), theme.warning);
 }
 
 /// The four `(has_error, cancelled)` combos map to terminal statuses.

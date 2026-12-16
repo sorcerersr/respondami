@@ -39,7 +39,7 @@ On first run, Respondami creates `~/.config/respondami/config.json` with default
 }
 ```
 
-The `llamacpp` type autodetects the model, context window, and vision support from the server's `/v1/models` endpoint, so no model block is needed. (For a generic OpenAI-compatible endpoint with an explicit model list, use `"type": "openai"` — see [configuration.md](./configuration.md).)
+The `llamacpp` type autodetects the model, context window, and vision support from the server's `/v1/models` endpoint, so no model block is needed. (For a generic OpenAI-compatible endpoint with an explicit model list, use `"type": "openai"`; for a RustingStrata server, use `"type": "rustingstrata"` — see [configuration.md](./configuration.md).)
 
 ## 4. Run
 

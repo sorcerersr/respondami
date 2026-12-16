@@ -471,17 +471,17 @@ fn bash_from_args_not_cancelled() {
 #[test]
 fn cancelled_header_color_is_warning() {
     let theme = dummy_theme();
-    // A cancelled call is a warning (orange), not an error (red).
+    // A cancelled call is a warning, not an error.
     let color = theme.tool_header_color("bash", false, true);
-    assert_eq!(color, theme.orange, "cancelled header must be orange");
+    assert_eq!(color, theme.warning, "cancelled header must be warning");
 }
 
-/// A plain error (not cancelled) must be red.
+/// A plain error (not cancelled) must be the error color.
 #[test]
 fn error_header_color_is_red() {
     let theme = dummy_theme();
     let color = theme.tool_header_color("bash", true, false);
-    assert_eq!(color, theme.red, "error header must be red");
+    assert_eq!(color, theme.error, "error header must be error color");
 }
 
 /// A successful call (not cancelled) must be the tool's semantic color.
@@ -490,8 +490,8 @@ fn success_header_color_is_tool_semantic() {
     let theme = dummy_theme();
     let color = theme.tool_header_color("bash", false, false);
     assert_eq!(
-        color, theme.blue_bright,
-        "bash success header must be blue_bright"
+        color, theme.tool_bash,
+        "bash success header must be tool_bash"
     );
 }
 
@@ -499,10 +499,10 @@ fn success_header_color_is_tool_semantic() {
 #[test]
 fn cancelled_error_header_color_is_warning() {
     let theme = dummy_theme();
-    // Even with has_error=true, cancelled takes precedence → orange.
+    // Even with has_error=true, cancelled takes precedence → warning.
     let color = theme.tool_header_color("bash", true, true);
     assert_eq!(
-        color, theme.red,
+        color, theme.error,
         "has_error takes precedence over cancelled"
     );
 }

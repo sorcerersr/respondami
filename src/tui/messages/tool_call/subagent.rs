@@ -411,13 +411,13 @@ impl SubagentToolCall {
         }
     }
 
-    /// The status bar color: red on error, orange on cancel, purple otherwise.
+    /// The status bar color: error on error, warning on cancel, subagent otherwise.
     #[must_use]
     pub fn header_color(&self, theme: &Theme) -> ratatui::style::Color {
         match self.status {
-            SubagentStatus::Error => theme.red,
-            SubagentStatus::Cancelled => theme.orange,
-            _ => theme.purple,
+            SubagentStatus::Error => theme.error,
+            SubagentStatus::Cancelled => theme.warning,
+            _ => theme.status_subagent,
         }
     }
 

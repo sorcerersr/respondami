@@ -396,7 +396,12 @@ async fn read_non_integral_offset_errors() {
     .await;
 
     assert!(result.is_err());
-    assert!(result.unwrap_err().to_string().contains("non-negative integer"));
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("non-negative integer")
+    );
 }
 
 #[tokio::test]

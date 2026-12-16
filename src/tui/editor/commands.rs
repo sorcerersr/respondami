@@ -77,6 +77,11 @@ pub fn get_palette_commands() -> Vec<PaletteCommand> {
             description: "Show current model and context window",
         },
         PaletteCommand {
+            id: "themes",
+            name: "themes",
+            description: "Choose a color theme",
+        },
+        PaletteCommand {
             id: "clear",
             name: "clear",
             description: "Clear chat display",

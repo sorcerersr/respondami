@@ -500,7 +500,7 @@ fn subagent_bottom_border_restored() {
     );
     assert_eq!(
         buf[(0, 16)].fg,
-        theme.purple,
+        theme.status_subagent,
         "corner carries the border color"
     );
 }
@@ -524,24 +524,36 @@ fn subagent_nested_name_colors() {
         .filter(|l| l.spans.len() >= 2 && l.spans[0].content == "▸ ")
         .collect();
     assert_eq!(names.len(), 6, "expected 6 tool rows, got {}", names.len());
-    assert_eq!(names[0].spans[1].style.fg, Some(theme.cyan), "read → cyan");
+    assert_eq!(
+        names[0].spans[1].style.fg,
+        Some(theme.tool_read),
+        "read → tool_read"
+    );
     assert_eq!(
         names[1].spans[1].style.fg,
-        Some(theme.green),
-        "write → green"
+        Some(theme.tool_write),
+        "write → tool_write"
     );
     assert_eq!(
         names[2].spans[1].style.fg,
-        Some(theme.orange),
-        "edit → orange"
+        Some(theme.tool_edit),
+        "edit → tool_edit"
     );
     assert_eq!(
         names[3].spans[1].style.fg,
-        Some(theme.blue_bright),
-        "bash → blue_bright"
+        Some(theme.tool_bash),
+        "bash → tool_bash"
     );
-    assert_eq!(names[4].spans[1].style.fg, Some(theme.red), "unknown → red");
-    assert_eq!(names[5].spans[1].style.fg, Some(theme.red), "errored → red");
+    assert_eq!(
+        names[4].spans[1].style.fg,
+        Some(theme.tool_error),
+        "unknown → tool_error"
+    );
+    assert_eq!(
+        names[5].spans[1].style.fg,
+        Some(theme.tool_error),
+        "errored → tool_error"
+    );
 }
 
 /// The marker sits in a fixed column, and the target follows it, regardless of

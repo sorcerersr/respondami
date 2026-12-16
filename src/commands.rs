@@ -95,9 +95,7 @@ where
                     // Review L-30: surface the error instead of silently
                     // replacing it with an empty list.
                     tracing::warn!("Failed to fetch models from provider: {e}");
-                    app.add_system_message(&format!(
-                        "Failed to fetch models from provider: {e}"
-                    ));
+                    app.add_system_message(&format!("Failed to fetch models from provider: {e}"));
                     // Skip the "No models available" message — the fetch error
                     // is already surfaced above.
                     app.chat.auto_scroll = true;
@@ -105,12 +103,9 @@ where
                 }
             };
 
-            let is_llamacpp = matches!(
-                app.config.config.provider.settings,
-                crate::provider::ProviderSettings::LlamaCpp(_)
-            );
+            let autodetects = app.config.config.provider.settings.autodetects_models();
 
-            let models: Vec<String> = if is_llamacpp {
+            let models: Vec<String> = if autodetects {
                 // Store the discovered list and re-resolve the current model's
                 // attributes (keep the active model; the picker shows exactly
                 // what the server reports).
@@ -166,6 +161,24 @@ where
                 app.modal.model_select_scroll_offset = 0;
                 app.modal.state = AppState::ModelSelect;
             }
+        }
+        "themes" => {
+            // Rescan theme entries from disk (built-ins first, then user
+            // themes sorted by filename) so dropping a file in and reopening
+            // shows it. Pre-select the active theme.
+            let entries = crate::themes::load_all_themes(&crate::config::Config::config_dir());
+            app.modal.theme_entries = entries;
+            // Pre-select the stored theme, but only if it is selectable; a
+            // stored name whose file later failed validation would otherwise
+            // open the dialog on an unselectable ✗ row where Enter no-ops.
+            let stored = app.config.config.ui.theme.as_deref().unwrap_or("");
+            app.modal.theme_index = app
+                .modal
+                .theme_entries
+                .iter()
+                .position(|e| e.name == stored && e.is_selectable())
+                .unwrap_or(0);
+            app.modal.state = AppState::ThemeDialog;
         }
         "clear" => {
             app.clear_chat();

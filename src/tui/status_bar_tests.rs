@@ -239,7 +239,7 @@ async fn get_activity_subagent() {
     let theme = Theme::gh_dark();
     let (label, color, animated) = get_activity(&super::mode::AppState::Subagent, &theme);
     assert_eq!(label, "◐ Subagent ◐");
-    assert_eq!(color, theme.purple);
+    assert_eq!(color, theme.status_subagent);
     assert!(animated);
 }
 
@@ -249,11 +249,11 @@ async fn get_activity_other_states_unchanged() {
     let theme = Theme::gh_dark();
     let (label, color, animated) = get_activity(&super::mode::AppState::Streaming, &theme);
     assert_eq!(label, "◐ Streaming ◐");
-    assert_eq!(color, theme.blue);
+    assert_eq!(color, theme.status_streaming);
     assert!(animated);
     let (label, color, animated) = get_activity(&super::mode::AppState::ToolExec, &theme);
     assert_eq!(label, "◆ Tool Exec ◆");
-    assert_eq!(color, theme.orange);
+    assert_eq!(color, theme.status_tool_exec);
     assert!(animated);
     let (label, _color, animated) = get_activity(&super::mode::AppState::Idle, &theme);
     assert_eq!(label, "● Ready ●");
@@ -268,8 +268,7 @@ async fn status_bar_mode_segment() {
     let sdd_spans = build_mode_spans(super::mode::WorkMode::Sdd, &theme, false);
     let normal_spans = build_mode_spans(super::mode::WorkMode::Normal, &theme, false);
     assert_eq!(
-        sdd_spans[0].content,
-        " ",
+        sdd_spans[0].content, " ",
         "normal mode starts with a leading space"
     );
     assert_eq!(sdd_spans[1].content, "sdd");
@@ -425,9 +424,8 @@ async fn compact_budgets_floor_at_ellipsis() {
 #[tokio::test]
 async fn compact_spans_exact_sequence() {
     let app = sdd_refine_app().await;
-    let theme = Theme::gh_dark();
     let v = fixed_values("cwd", Some(GitBranch::Ok("branch".to_string())));
-    let spans = build_status_spans(&app, &v, &theme, true);
+    let spans = build_status_spans(&app, &v, true);
     let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(
         text,
@@ -444,16 +442,15 @@ async fn compact_spans_exact_sequence() {
 #[tokio::test]
 async fn compact_spans_branch_variants() {
     let app = sdd_refine_app().await;
-    let theme = Theme::gh_dark();
     let v = fixed_values("cwd", None);
-    let text: String = build_status_spans(&app, &v, &theme, true)
+    let text: String = build_status_spans(&app, &v, true)
         .iter()
         .map(|s| s.content.as_ref())
         .collect();
     assert!(!text.contains('⎇'));
 
     let v = fixed_values("cwd", Some(GitBranch::Error));
-    let text: String = build_status_spans(&app, &v, &theme, true)
+    let text: String = build_status_spans(&app, &v, true)
         .iter()
         .map(|s| s.content.as_ref())
         .collect();
@@ -465,16 +462,15 @@ async fn compact_spans_branch_variants() {
 #[tokio::test]
 async fn compact_spans_model_no_loaded_icon() {
     let app = sdd_refine_app().await; // default openai provider
-    let theme = Theme::gh_dark();
     let v = fixed_values("cwd", None);
-    let spans = build_status_spans(&app, &v, &theme, true);
+    let spans = build_status_spans(&app, &v, true);
     let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
     assert!(text.contains("│model│"));
     assert!(!text.contains("●"));
 
     // llamacpp with loaded model: icon present, no spaces.
     let app = llamacpp_app(Some(true), false).await;
-    let text: String = build_status_spans(&app, &v, &theme, true)
+    let text: String = build_status_spans(&app, &v, true)
         .iter()
         .map(|s| s.content.as_ref())
         .collect();
@@ -483,7 +479,7 @@ async fn compact_spans_model_no_loaded_icon() {
     // Vision on: ◉ attached without a space.
     let mut app = sdd_refine_app().await;
     app.config.vision = true;
-    let text: String = build_status_spans(&app, &v, &theme, true)
+    let text: String = build_status_spans(&app, &v, true)
         .iter()
         .map(|s| s.content.as_ref())
         .collect();
@@ -494,9 +490,8 @@ async fn compact_spans_model_no_loaded_icon() {
 #[tokio::test]
 async fn choose_status_line_fit_boundary() {
     let app = sdd_refine_app().await;
-    let theme = Theme::gh_dark();
     let v = fixed_values("cwd", Some(GitBranch::Ok("branch".to_string())));
-    let normal = Line::from(build_status_spans(&app, &v, &theme, false));
+    let normal = Line::from(build_status_spans(&app, &v, false));
     let normal_text = line_text(&normal);
     assert!(
         normal_text.contains(" │ "),
@@ -504,11 +499,11 @@ async fn choose_status_line_fit_boundary() {
     );
 
     // Exactly fits → normal line.
-    let line = choose_status_line(&app, &v, &theme, normal.width());
+    let line = choose_status_line(&app, &v, normal.width());
     assert_eq!(line_text(&line), normal_text);
 
     // One column short → compact line, no truncation needed.
-    let line = choose_status_line(&app, &v, &theme, normal.width() - 1);
+    let line = choose_status_line(&app, &v, normal.width() - 1);
     let compact_text = line_text(&line);
     assert_eq!(
         compact_text,
@@ -521,17 +516,16 @@ async fn choose_status_line_fit_boundary() {
 #[tokio::test]
 async fn choose_status_line_shrinks_longer_first() {
     let app = sdd_refine_app().await;
-    let theme = Theme::gh_dark();
     let long_cwd = "c".repeat(30);
     let long_branch = "b".repeat(15);
     let v = fixed_values(&long_cwd, Some(GitBranch::Ok(long_branch.clone())));
-    let normal = Line::from(build_status_spans(&app, &v, &theme, false));
+    let normal = Line::from(build_status_spans(&app, &v, false));
     // The compact line trims 19 inter-segment spaces; the normal line now
     // also carries the mode segment's leading space (+1 column), so a
     // 26-column deficit forces the same 6-column truncation as before, taken
     // from the longer name (cwd).
     let width = normal.width() - 26;
-    let line = choose_status_line(&app, &v, &theme, width);
+    let line = choose_status_line(&app, &v, width);
     let text = line_text(&line);
     assert!(line.width() <= width, "compact line must fit");
     assert!(text.contains("…"), "truncation must kick in");
@@ -559,12 +553,11 @@ async fn choose_status_line_shrinks_longer_first() {
 #[tokio::test]
 async fn choose_status_line_cwd_floor() {
     let app = sdd_refine_app().await;
-    let theme = Theme::gh_dark();
     let long_cwd = "c".repeat(30);
     let v = fixed_values(&long_cwd, None);
-    let normal = Line::from(build_status_spans(&app, &v, &theme, false));
+    let normal = Line::from(build_status_spans(&app, &v, false));
     // Narrower than the compact line at the floor → render at the floor.
-    let line = choose_status_line(&app, &v, &theme, 5);
+    let line = choose_status_line(&app, &v, 5);
     let text = line_text(&line);
     assert!(
         text.contains("⌂…"),
@@ -577,9 +570,8 @@ async fn choose_status_line_cwd_floor() {
 #[tokio::test]
 async fn normal_spans_regression_format() {
     let app = sdd_refine_app().await;
-    let theme = Theme::gh_dark();
     let v = fixed_values("cwd", Some(GitBranch::Ok("branch".to_string())));
-    let spans = build_status_spans(&app, &v, &theme, false);
+    let spans = build_status_spans(&app, &v, false);
     let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(
         text,
@@ -588,7 +580,7 @@ async fn normal_spans_regression_format() {
 
     // Error branch variant.
     let v = fixed_values("cwd", Some(GitBranch::Error));
-    let text: String = build_status_spans(&app, &v, &theme, false)
+    let text: String = build_status_spans(&app, &v, false)
         .iter()
         .map(|s| s.content.as_ref())
         .collect();
@@ -596,7 +588,7 @@ async fn normal_spans_regression_format() {
 
     // No branch variant.
     let v = fixed_values("cwd", None);
-    let text: String = build_status_spans(&app, &v, &theme, false)
+    let text: String = build_status_spans(&app, &v, false)
         .iter()
         .map(|s| s.content.as_ref())
         .collect();
@@ -607,15 +599,14 @@ async fn normal_spans_regression_format() {
 #[tokio::test]
 async fn compact_line_never_exceeds_area_above_floor() {
     let app = sdd_refine_app().await;
-    let theme = Theme::gh_dark();
     let long_cwd = "d".repeat(40);
     let long_branch = "e".repeat(20);
     let v = fixed_values(&long_cwd, Some(GitBranch::Ok(long_branch)));
     // Sweep widths down to the floor; the line must fit at every width ≥
     // the floor width.
-    let floor_line = choose_status_line(&app, &v, &theme, 5);
+    let floor_line = choose_status_line(&app, &v, 5);
     for width in 5..=120 {
-        let line = choose_status_line(&app, &v, &theme, width);
+        let line = choose_status_line(&app, &v, width);
         if width >= floor_line.width() {
             assert!(
                 line.width() <= width,

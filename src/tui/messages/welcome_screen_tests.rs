@@ -20,10 +20,9 @@ async fn render_welcome(width: u16, height: u16) {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("test terminal");
     let app = App::new(Config::default(), std::path::PathBuf::from(".")).await;
-    let theme = Theme::gh_dark();
     terminal
         .draw(|frame| {
-            WelcomeScreen::render(frame, Rect::new(0, 0, width, height), &app, &theme);
+            WelcomeScreen::render(frame, Rect::new(0, 0, width, height), &app);
         })
         .expect("render welcome screen");
 }
@@ -172,9 +171,9 @@ async fn skills_content_colors_by_source() {
     let lines = WelcomeScreen::build_skills_content(&skills, &theme);
     assert_eq!(lines.len(), 3);
 
-    // Embedded → purple
+    // Embedded → skill_embedded
     assert_eq!(lines[0].spans[0].content.as_ref(), "embedded-skill");
-    assert_eq!(lines[0].spans[0].style.fg, Some(theme.purple));
+    assert_eq!(lines[0].spans[0].style.fg, Some(theme.skill_embedded));
 
     // Global → text_muted
     assert_eq!(lines[1].spans[0].content.as_ref(), "global-skill");

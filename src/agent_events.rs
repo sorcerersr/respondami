@@ -17,7 +17,7 @@ use crate::agent::build_provider;
 use crate::session::{CompactionEngine, CompactionPlan, SessionEntry};
 use crate::tui::messages::tool_call::{SubagentStatus, SubagentToolCall};
 use crate::tui::messages::{ChatMessage, ToolCallMessage, ToolCallVariant};
-use crate::tui::{AbortReason, AgentEvent, App, AppState, CompactionReason, Theme};
+use crate::tui::{AbortReason, AgentEvent, App, AppState, CompactionReason};
 
 /// Pending auto-compaction task and associated metadata.
 ///
@@ -70,7 +70,6 @@ where
     // completion — the final join must not poll a completed handle again
     // (tokio panics "JoinHandle polled after completion").
     let mut handle_joined = false;
-    let theme = Theme::gh_dark();
     // Pending auto-compaction task (spawn-and-poll pattern).
     // When Some, the event loop polls this task instead of blocking on .await.
     let mut pending_compaction: Option<PendingCompaction> = None;
@@ -84,12 +83,12 @@ where
     let mut stop_block_count: u32 = 0;
     while !done {
         // Draw the frame
-        if crate::event_loop::draw_frame(app, terminal, &theme).is_err() {
+        if crate::event_loop::draw_frame(app, terminal).is_err() {
             break;
         }
 
         // Tick activity indicator animation (time-based, ~10 ticks/s)
-        crate::event_loop::tick_activity_indicator(app, &theme);
+        crate::event_loop::tick_activity_indicator(app);
 
         // Poll in-flight auto-compaction task.
         // When a compaction task is running, the event loop continues to draw,
@@ -613,8 +612,7 @@ where
                         // the next `Usage` event's full prompt counts as new
                         // input (the cumulative never decreases — segments only
                         // sum).
-                        app.subagent.current_request =
-                            crate::session::RequestTokenUsage::default();
+                        app.subagent.current_request = crate::session::RequestTokenUsage::default();
                         handle_subagent_compaction_applied(
                             app,
                             &id,
@@ -1359,15 +1357,16 @@ pub(crate) fn decide_loop_recovery(
             report.window_start,
         ),
         // The thinking detector matched fuzzily, so the anchor is fuzzy too:
-        // the first assistant message whose thinking is ≥ 0.75 Jaccard-similar
-        // to the repeated thought (an exact-match anchor would miss the run's
-        // first textual variant). The scan is bounded by the detector's window
-        // (evidence horizon) so a legitimate older occurrence cannot anchor
-        // the cut (review M-2).
+        // the first assistant message whose thinking is ≥ the configured
+        // similarity to the repeated thought (an exact-match anchor would
+        // miss the run's first textual variant). The scan is bounded by the
+        // detector's window (evidence horizon) so a legitimate older
+        // occurrence cannot anchor the cut (review M-2).
         crate::agent::LoopKind::Thinking => crate::session::find_thinking_loop_cut_index(
             &entries,
             &report.canonical_args,
             app.config.config.loop_detection.thinking_window,
+            app.config.config.loop_detection.thinking_similarity,
         ),
     };
     let mut removed = 0u32;

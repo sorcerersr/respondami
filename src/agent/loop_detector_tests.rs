@@ -3,10 +3,10 @@
 use serde_json::json;
 
 use crate::agent::loop_detector::{
-    DEFAULT_THINKING_THRESHOLD, DEFAULT_THINKING_WINDOW, LoopDetector, LoopKind, LoopReport,
-    TextLoopDetector, ThinkingLoopDetector, canonical_args, jaccard_similarity,
-    loop_recovery_prompt, normalize_text, preview_args, text_loop_recovery_prompt,
-    thinking_loop_recovery_prompt, tokenize_thinking,
+    DEFAULT_THINKING_SIMILARITY, DEFAULT_THINKING_THRESHOLD, DEFAULT_THINKING_WINDOW, LoopDetector,
+    LoopKind, LoopReport, TextLoopDetector, ThinkingLoopDetector, canonical_args,
+    jaccard_similarity, loop_recovery_prompt, normalize_text, preview_args,
+    text_loop_recovery_prompt, thinking_loop_recovery_prompt, tokenize_thinking,
 };
 
 /// Build a detector with the default window/threshold.
@@ -800,9 +800,13 @@ fn jaccard_partial_overlap() {
 // ThinkingLoopDetector
 // ---------------------------------------------------------------------------
 
-/// Build a thinking detector with the default window/threshold.
+/// Build a thinking detector with the default window/threshold/similarity.
 fn thinking_detector() -> ThinkingLoopDetector {
-    ThinkingLoopDetector::new(DEFAULT_THINKING_WINDOW, DEFAULT_THINKING_THRESHOLD)
+    ThinkingLoopDetector::new(
+        DEFAULT_THINKING_WINDOW,
+        DEFAULT_THINKING_THRESHOLD,
+        DEFAULT_THINKING_SIMILARITY,
+    )
 }
 
 /// The canonical repeated thought from the sample session's spiral.
@@ -828,8 +832,11 @@ fn thinking_detector_variant_repeats_trip() {
     // variants — an exact-key detector would miss this case.
     let mut det = thinking_detector();
     let _ = det.record(SPIRAL_THOUGHT);
-    let _ = det.record("I need to verify a few more details — before I can finalize the implementation!");
-    let report = det.record("I need to verify a few more details, before I can finalize `the implementation`...");
+    let _ = det
+        .record("I need to verify a few more details — before I can finalize the implementation!");
+    let report = det.record(
+        "I need to verify a few more details, before I can finalize `the implementation`...",
+    );
     let report = report.expect("fuzzy variants must trip");
     assert_eq!(report.kind, LoopKind::Thinking);
     assert_eq!(report.count, 3);
@@ -870,18 +877,27 @@ fn thinking_detector_empty_thinking_not_recorded() {
 fn thinking_detector_window_eviction_drops_old_repeats() {
     // Window 3, threshold 3: three identical blocks, then enough distinct
     // blocks to evict all of them — no trip.
-    let mut det = ThinkingLoopDetector::new(3, 3);
+    let mut det = ThinkingLoopDetector::new(3, 3, DEFAULT_THINKING_SIMILARITY);
     let _ = det.record(SPIRAL_THOUGHT);
     let _ = det.record(SPIRAL_THOUGHT);
     let _ = det.record(SPIRAL_THOUGHT);
     // The third record trips (window full of repeats).
     // Now evict: record distinct thoughts until the repeats are gone.
-    let mut det2 = ThinkingLoopDetector::new(3, 3);
+    let mut det2 = ThinkingLoopDetector::new(3, 3, DEFAULT_THINKING_SIMILARITY);
     let _ = det2.record(SPIRAL_THOUGHT);
     let _ = det2.record(SPIRAL_THOUGHT);
-    assert_eq!(det2.record("completely different reasoning about the layout module"), None);
-    assert_eq!(det2.record("another distinct thought about session persistence"), None);
-    assert_eq!(det2.record("yet another unrelated thought about token tracking"), None);
+    assert_eq!(
+        det2.record("completely different reasoning about the layout module"),
+        None
+    );
+    assert_eq!(
+        det2.record("another distinct thought about session persistence"),
+        None
+    );
+    assert_eq!(
+        det2.record("yet another unrelated thought about token tracking"),
+        None
+    );
     let _ = det; // silence unused after the trip above
 }
 
@@ -898,7 +914,7 @@ fn thinking_detector_reset_clears_window() {
 #[test]
 fn thinking_detector_threshold_boundary() {
     // Exactly threshold similar blocks trip; threshold - 1 does not.
-    let mut det = ThinkingLoopDetector::new(10, 3);
+    let mut det = ThinkingLoopDetector::new(10, 3, DEFAULT_THINKING_SIMILARITY);
     assert_eq!(det.record(SPIRAL_THOUGHT), None);
     assert_eq!(det.record(SPIRAL_THOUGHT), None);
     assert!(det.record(SPIRAL_THOUGHT).is_some());
@@ -906,8 +922,47 @@ fn thinking_detector_threshold_boundary() {
 
 #[test]
 fn thinking_detector_zero_window_and_threshold_clamped() {
-    let mut det = ThinkingLoopDetector::new(0, 0);
+    let mut det = ThinkingLoopDetector::new(0, 0, DEFAULT_THINKING_SIMILARITY);
     assert!(det.record(SPIRAL_THOUGHT).is_some());
+}
+
+#[test]
+fn thinking_detector_honors_configured_similarity() {
+    // A pair at exactly 0.8 Jaccard (4 shared / 5 union tokens): trips a
+    // detector built with 0.75, but not one built with 0.95 — the configured
+    // similarity is the trip condition.
+    let a = "alpha beta gamma delta";
+    let b = "alpha beta gamma delta epsilon";
+    let sim = jaccard_similarity(&tokenize_thinking(a), &tokenize_thinking(b));
+    assert!(
+        (sim - 0.8).abs() < f64::EPSILON,
+        "pair must be ~0.8, got {sim}"
+    );
+
+    // Loose detector (0.75): three ~0.8-similar blocks trip.
+    let mut loose = ThinkingLoopDetector::new(10, 3, 0.75);
+    assert_eq!(loose.record(a), None);
+    assert_eq!(loose.record(b), None);
+    assert!(
+        loose.record(a).is_some(),
+        "0.75 detector must trip on ~0.8-similar blocks"
+    );
+
+    // Strict detector (0.95): the same sequence never trips.
+    let mut strict = ThinkingLoopDetector::new(10, 3, 0.95);
+    assert_eq!(strict.record(a), None);
+    assert_eq!(strict.record(b), None);
+    assert_eq!(
+        strict.record(a),
+        None,
+        "0.95 detector must not trip on ~0.8-similar blocks"
+    );
+
+    // Identical blocks (Jaccard 1.0) trip both.
+    let mut strict2 = ThinkingLoopDetector::new(10, 3, 0.95);
+    assert_eq!(strict2.record(a), None);
+    assert_eq!(strict2.record(a), None);
+    assert!(strict2.record(a).is_some());
 }
 
 #[test]

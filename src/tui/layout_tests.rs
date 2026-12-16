@@ -106,12 +106,7 @@ fn render_grid(app: &mut App) -> Vec<String> {
     let mut terminal = Terminal::new(backend).expect("test terminal");
     terminal
         .draw(|frame| {
-            LayoutRenderer::render_model_select_popup(
-                frame,
-                Rect::new(0, 0, width, height),
-                app,
-                &Theme::gh_dark(),
-            );
+            LayoutRenderer::render_model_select_popup(frame, Rect::new(0, 0, width, height), app);
         })
         .expect("render");
     let buf = terminal.backend().buffer();
@@ -335,11 +330,11 @@ async fn model_select_truncate_front_helper() {
 
 #[tokio::test]
 async fn total_height_includes_separators() {
+    let theme = Theme::gh_dark();
     use crate::tui::hook_display::HookDisplay;
     use crate::tui::messages::{ChatMessage, ChatRenderer, UserMessage};
     use crate::tui::thinking_display::ThinkingDisplay;
 
-    let theme = Theme::gh_dark();
     let messages = vec![
         ChatMessage::User(UserMessage {
             content: "one".into(),
@@ -378,11 +373,11 @@ async fn total_height_includes_separators() {
 
 #[tokio::test]
 async fn render_empty_assistant_row_is_theme_bg() {
+    let theme = Theme::gh_dark();
     // Direct regression test for the black bar: an empty assistant message
     // must render its row as theme.bg, never the terminal default background.
     use crate::tui::messages::{AssistantMessage, ChatMessage, ChatRenderer};
 
-    let theme = Theme::gh_dark();
     let width = 40u16;
     let height = 10u16;
     let mut app = App::new(Config::default(), std::path::PathBuf::from(".")).await;
@@ -396,7 +391,7 @@ async fn render_empty_assistant_row_is_theme_bg() {
     let mut terminal = Terminal::new(backend).expect("test terminal");
     terminal
         .draw(|frame| {
-            ChatRenderer::render(frame, Rect::new(0, 0, width, height), &mut app, &theme);
+            ChatRenderer::render(frame, Rect::new(0, 0, width, height), &mut app);
         })
         .expect("render");
 
@@ -412,11 +407,11 @@ async fn render_empty_assistant_row_is_theme_bg() {
 
 #[tokio::test]
 async fn render_separator_rows_are_theme_bg() {
+    let theme = Theme::gh_dark();
     // With two messages, the row between them (the separator) must carry
     // theme.bg in the frame buffer.
     use crate::tui::messages::{ChatMessage, ChatRenderer, UserMessage};
 
-    let theme = Theme::gh_dark();
     let width = 40u16;
     let height = 10u16;
     let mut app = App::new(Config::default(), std::path::PathBuf::from(".")).await;
@@ -431,7 +426,7 @@ async fn render_separator_rows_are_theme_bg() {
     let mut terminal = Terminal::new(backend).expect("test terminal");
     terminal
         .draw(|frame| {
-            ChatRenderer::render(frame, Rect::new(0, 0, width, height), &mut app, &theme);
+            ChatRenderer::render(frame, Rect::new(0, 0, width, height), &mut app);
         })
         .expect("render");
 
@@ -454,4 +449,107 @@ async fn render_separator_rows_are_theme_bg() {
             "separator row {sep_y} cell {x} carries theme.bg"
         );
     }
+}
+
+// ─── Theme dialog render tests ───
+
+/// Build an app with the given theme entries loaded into the dialog state.
+async fn theme_dialog_app(entries: Vec<crate::themes::ThemeEntry>, index: usize) -> App {
+    let mut app = App::new(Config::default(), std::path::PathBuf::from(".")).await;
+    app.modal.theme_entries = entries;
+    app.modal.theme_index = index;
+    app
+}
+
+/// Render the theme dialog into a `TestBackend` and return the grid of row strings.
+fn render_theme_grid(app: &mut App) -> Vec<String> {
+    let width = 100u16;
+    let height = 20u16;
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    terminal
+        .draw(|frame| {
+            LayoutRenderer::render_theme_dialog_popup(frame, Rect::new(0, 0, width, height), app);
+        })
+        .expect("render");
+    let buf = terminal.backend().buffer();
+    (0..height)
+        .map(|y| {
+            (0..width)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect::<String>()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn theme_dialog_header_and_names_present() {
+    let mut app = theme_dialog_app(
+        vec![
+            crate::themes::load_builtin_themes()[0].clone(),
+            crate::themes::load_builtin_themes()[1].clone(),
+        ],
+        0,
+    )
+    .await;
+    let grid = render_theme_grid(&mut app);
+    let header = grid
+        .iter()
+        .find(|row| row.contains("Name"))
+        .expect("header row with 'Name' present");
+    let _ = header;
+    // The title sits on the panel's top border row.
+    let title_row = grid
+        .iter()
+        .find(|row| row.contains("Themes"))
+        .expect("title row with 'Themes' present");
+    let _ = title_row;
+    let names = grid.join("\n");
+    assert!(names.contains("default"), "built-in 'default' listed");
+    assert!(names.contains("dark"), "built-in 'dark' listed");
+}
+
+#[tokio::test]
+async fn theme_dialog_active_icon_on_selected() {
+    let mut app = theme_dialog_app(crate::themes::load_builtin_themes(), 1).await;
+    // Mark `dark` as the persisted active theme.
+    app.config.config.ui.theme = Some("dark".to_string());
+    let grid = render_theme_grid(&mut app);
+    let joined = grid.join("\n");
+    // The active theme row carries the ● icon.
+    let dark_row = grid
+        .iter()
+        .find(|row| row.contains("dark"))
+        .expect("dark row present");
+    assert!(dark_row.contains('●'), "active theme shows ●: {dark_row}");
+    let default_row = grid
+        .iter()
+        .find(|row| row.contains("default"))
+        .expect("default row present");
+    assert!(
+        default_row.contains('○'),
+        "idle theme shows ○: {default_row}"
+    );
+    let _ = joined;
+}
+
+#[tokio::test]
+async fn theme_dialog_errored_entry_shows_error_icon() {
+    let mut app = theme_dialog_app(
+        vec![crate::themes::ThemeEntry {
+            name: "broken".to_string(),
+            source: crate::themes::ThemeSource::User,
+            theme: None,
+            error: Some("missing field `accent`".to_string()),
+        }],
+        0,
+    )
+    .await;
+    let grid = render_theme_grid(&mut app);
+    let joined = grid.join("\n");
+    assert!(joined.contains('✗'), "errored entry shows ✗: {joined}");
+    assert!(
+        joined.contains("missing field"),
+        "parse error shown: {joined}"
+    );
 }

@@ -21,6 +21,7 @@ mod init_popup;
 pub mod layers;
 mod model_select;
 mod session_select;
+mod theme_dialog;
 mod token_stats;
 
 #[cfg(test)]
@@ -34,6 +35,9 @@ mod mod_tests;
 
 #[cfg(test)]
 mod model_select_tests;
+
+#[cfg(test)]
+mod theme_dialog_tests;
 
 use async_trait::async_trait;
 use crossterm::event::KeyEvent;
@@ -108,6 +112,7 @@ pub enum StateHandler {
     TokenStats,
     CompactKeepPrompt,
     ModelSelect,
+    ThemeDialog,
 }
 
 impl StateHandler {
@@ -157,6 +162,11 @@ impl StateHandler {
             }
             StateHandler::ModelSelect => {
                 model_select::ModelSelectHandler
+                    .handle(app, key, terminal)
+                    .await
+            }
+            StateHandler::ThemeDialog => {
+                theme_dialog::ThemeDialogHandler
                     .handle(app, key, terminal)
                     .await
             }

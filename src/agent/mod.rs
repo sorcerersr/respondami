@@ -44,7 +44,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// emitter and the adapter must stay in sync (L-1).
 pub const STEP_LIMIT_MARKER: &str = "[Step limit reached";
 
-use crate::agent::token_estimation::TokenEstimator;
 use crate::config::Config;
 use crate::history_guard::{HistoryGuard, MessageDigest, message_digest};
 use crate::hooks::HookRegistry;
@@ -319,6 +318,7 @@ async fn run_agent_loop(
         ThinkingLoopDetector::new(
             config.loop_detection.thinking_window,
             config.loop_detection.thinking_threshold,
+            config.loop_detection.thinking_similarity,
         )
     });
 
@@ -332,6 +332,15 @@ async fn run_agent_loop(
         0
     };
     let base_delay_ms = config.retry.base_delay_ms;
+    // Mid-stream thinking cutoff budget (R-1/R-4): the token budget passed to
+    // the streaming loop, or 0 when gated off (`max_thinking_tokens == 0` or
+    // retries disabled — a valid long-thinking response must never become a
+    // hard failure when retries are off).
+    let thinking_token_budget = if config.retry.max_thinking_tokens > 0 && max_stream_retries > 0 {
+        config.retry.max_thinking_tokens
+    } else {
+        0
+    };
 
     let mut steps = 0u32;
     loop {
@@ -450,6 +459,7 @@ async fn run_agent_loop(
                 &tx,
                 &tool_registry,
                 cancel_rx.clone(),
+                thinking_token_budget,
             )
             .await
             {
@@ -487,60 +497,6 @@ async fn run_agent_loop(
                             context_digests.pop();
                         }
                         continue;
-                    }
-                    // Runaway thinking guard: a thinking-only response (no text,
-                    // no tool calls) whose thinking exceeds the budget is a
-                    // degenerate stall — drop it and retry like an empty response.
-                    // `max_thinking_tokens: 0` disables the guard; with retry
-                    // disabled (`max_stream_retries == 0`) the guard is inert so
-                    // a valid reasoning-only response is never turned into a
-                    // hard failure.
-                    if resp.has_thinking()
-                        && !has_tool_calls
-                        && resp.text().trim().is_empty()
-                        && config.retry.max_thinking_tokens > 0
-                        && max_stream_retries > 0
-                    {
-                        let thinking_text = resp.thinking();
-                        let est = TokenEstimator::from_messages(&current_context);
-                        // Char-based estimate: `estimate_tokens` divides byte
-                        // length, which over-counts multi-byte scripts (CJK) ~3x
-                        // and would spuriously drop legitimate thinking. Use the
-                        // calibrated ratio directly — no text copy needed.
-                        let thinking_tokens = (thinking_text.chars().count() as f64
-                            / est.chars_per_token())
-                        .ceil() as u32;
-                        if thinking_tokens > config.retry.max_thinking_tokens {
-                            tracing::warn!(
-                                thinking_tokens = thinking_tokens,
-                                budget = config.retry.max_thinking_tokens,
-                                "Thinking block exceeds budget; dropping and retrying"
-                            );
-                            if !retry_or_exhausted(
-                                &tx,
-                                &cancel_rx,
-                                &mut stream_retry_count,
-                                max_stream_retries,
-                                base_delay_ms,
-                                &format!(
-                                    "Thinking block exceeds budget ({} tokens > {})",
-                                    thinking_tokens, config.retry.max_thinking_tokens
-                                ),
-                                &current_context,
-                            )
-                            .await
-                            {
-                                break AgentResponse {
-                                    content: Vec::new(),
-                                    usage: None,
-                                };
-                            }
-                            // No context pop needed: the streamed response is
-                            // never pushed into `current_context` (pushes happen
-                            // only after tool execution, as assistant+tool pairs),
-                            // so there is nothing to remove before the retry.
-                            continue;
-                        }
                     }
                     // Success after retries
                     if stream_retry_count > 0 {
@@ -739,6 +695,7 @@ async fn run_agent_loop(
                     detector,
                     report: &report,
                     thinking_window: config.loop_detection.thinking_window,
+                    thinking_similarity: config.loop_detection.thinking_similarity,
                     recovery: loop_recoveries,
                     max_recoveries,
                 });
@@ -1943,14 +1900,15 @@ struct ThinkingRecoveryArgs<'a> {
     detector: &'a mut ThinkingLoopDetector,
     report: &'a LoopReport,
     thinking_window: usize,
+    thinking_similarity: f64,
     recovery: u32,
     max_recoveries: u32,
 }
 
 /// Subagent in-place recovery for a *thinking* loop: cut the in-memory
-/// context at the first assistant message whose thinking block is ≥ 0.75
-/// Jaccard-similar to the repeated thought, reset the guard + detector, and
-/// append the re-orienting prompt.
+/// context at the first assistant message whose thinking block is ≥ the
+/// configured similarity to the repeated thought, reset the guard +
+/// detector, and append the re-orienting prompt.
 ///
 /// Mirrors [`apply_self_loop_recovery`] (the tool-call variant); the only
 /// differences are the cut anchor (fuzzy thinking match instead of exact
@@ -1960,6 +1918,7 @@ fn apply_self_thinking_loop_recovery(args: ThinkingRecoveryArgs<'_>) -> u32 {
         args.context,
         &args.report.canonical_args,
         args.thinking_window,
+        args.thinking_similarity,
     );
 
     // M-3: the fuzzy anchor can land mid-pair — if the message just before
@@ -2021,18 +1980,19 @@ fn apply_self_thinking_loop_recovery(args: ThinkingRecoveryArgs<'_>) -> u32 {
 /// loop recovery.
 ///
 /// Scans for the first assistant message (floor: index 2 — system=0,
-/// user=1) carrying a thinking block ≥ [`DEFAULT_THINKING_SIMILARITY`]
-/// Jaccard-similar to the repeated thought. The scan is bounded by an
-/// *evidence horizon* — the `window_size`-th newest thinking-bearing
-/// assistant message — so a legitimate older occurrence cannot anchor the
-/// cut and delete intervening work (review M-2, mirroring the session
-/// locator's bound). Returns `None` when no matching block exists inside
-/// the horizon (loop predates the detector window).
+/// user=1) carrying a thinking block ≥ `similarity` Jaccard-similar to the
+/// repeated thought. The scan is bounded by an *evidence horizon* — the
+/// `window_size`-th newest thinking-bearing assistant message — so a
+/// legitimate older occurrence cannot anchor the cut and delete intervening
+/// work (review M-2, mirroring the session locator's bound). Returns `None`
+/// when no matching block exists inside the horizon (loop predates the
+/// detector window).
 #[must_use]
 pub(crate) fn find_context_thinking_cut_index(
     context: &[AgentMessage],
     repeated_thought: &str,
     window_size: usize,
+    similarity: f64,
 ) -> Option<usize> {
     // Evidence horizon: the index of the (`window_size` - 1)-th newest
     // thinking-bearing assistant message. The detector records the tripping
@@ -2061,7 +2021,7 @@ pub(crate) fn find_context_thinking_cut_index(
             && content.iter().any(|block| {
                 if let ContentBlock::Thinking { thinking } = block {
                     let tokens = tokenize_thinking(thinking);
-                    jaccard_similarity(&tokens, &target) >= DEFAULT_THINKING_SIMILARITY
+                    jaccard_similarity(&tokens, &target) >= similarity
                 } else {
                     false
                 }

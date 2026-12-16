@@ -60,11 +60,13 @@ pub const DEFAULT_THINKING_THRESHOLD: usize = 3;
 /// Token-set Jaccard similarity at/above which two thinking blocks count as
 /// "the same thought".
 ///
-/// A code constant, not config: it is part of the algorithm's validated core
-/// (replayed against the failing sample session — trips at entry 78, zero
-/// false positives on a clean session), while window/threshold are the
-/// tunable safety valves.
-pub const DEFAULT_THINKING_SIMILARITY: f64 = 0.75;
+/// The default for the configurable `loop_detection.thinking_similarity`
+/// knob. Validated empirically: replaying the failing sample session trips
+/// at 0.95 (the loop's blocks are ≥ 0.957 similar), with zero false
+/// positives on a clean session. The original 0.75 default false-positived
+/// on legitimate iterative reasoning, which is why the threshold is now
+/// user-tunable.
+pub const DEFAULT_THINKING_SIMILARITY: f64 = 0.95;
 
 /// Which degenerate pattern a [`LoopReport`] describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +75,8 @@ pub enum LoopKind {
     ToolCall,
     /// Repeated identical text-only response (no tool calls in the turn).
     TextEcho,
-    /// Repeated near-identical thinking block (token-set Jaccard ≥ 0.75).
+    /// Repeated near-identical thinking block (token-set Jaccard ≥ the
+    /// configured similarity).
     Thinking,
 }
 
@@ -463,20 +466,26 @@ pub struct ThinkingLoopDetector {
     window_size: usize,
     /// Similar blocks in the window at/above which a loop is reported.
     threshold: usize,
+    /// Token-set Jaccard similarity at/above which two blocks count as "the
+    /// same thought" (from `loop_detection.thinking_similarity`).
+    similarity: f64,
 }
 
 impl ThinkingLoopDetector {
-    /// Create a detector with the given window size and threshold.
+    /// Create a detector with the given window size, threshold, and
+    /// similarity.
     ///
     /// A `window_size` of 0 is treated as 1; a `threshold` of 0 is treated
-    /// as 1 (every block is a loop).
+    /// as 1 (every block is a loop). `similarity` is expected in `(0.0, 1.0]`
+    /// (validated at config load); it is used as-is.
     #[must_use]
-    pub fn new(window_size: usize, threshold: usize) -> Self {
+    pub fn new(window_size: usize, threshold: usize, similarity: f64) -> Self {
         Self {
             window: Vec::new(),
             window_texts: Vec::new(),
             window_size: window_size.max(1),
             threshold: threshold.max(1),
+            similarity,
         }
     }
 
@@ -507,7 +516,7 @@ impl ThinkingLoopDetector {
     }
 
     /// Scan the window and report a loop if ≥ `threshold` blocks are at least
-    /// [`DEFAULT_THINKING_SIMILARITY`] similar to the newest block.
+    /// `similarity` similar to the newest block.
     ///
     /// The newest block is the reference: the model is in the loop *now*, so
     /// the report describes the repetition around its latest thought.
@@ -517,7 +526,7 @@ impl ThinkingLoopDetector {
         let count = self
             .window
             .iter()
-            .filter(|tokens| jaccard_similarity(tokens, newest) >= DEFAULT_THINKING_SIMILARITY)
+            .filter(|tokens| jaccard_similarity(tokens, newest) >= self.similarity)
             .count();
         if count < self.threshold {
             return None;

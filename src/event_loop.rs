@@ -11,7 +11,7 @@ use ratatui::Terminal;
 use ratatui::backend::Backend;
 
 use crate::session::CompactionPlan;
-use crate::tui::{App, AppState, Theme};
+use crate::tui::{App, AppState};
 
 /// Result of polling a compaction task.
 ///
@@ -50,18 +50,14 @@ impl fmt::Display for CompactionResult {
 /// # Errors
 ///
 /// Returns an error if the terminal draw operation fails.
-pub fn draw_frame<B: Backend>(
-    app: &mut App,
-    terminal: &mut Terminal<B>,
-    theme: &Theme,
-) -> anyhow::Result<()>
+pub fn draw_frame<B: Backend>(app: &mut App, terminal: &mut Terminal<B>) -> anyhow::Result<()>
 where
     B::Error: std::error::Error + Send + Sync + 'static,
 {
     terminal.draw(|frame| {
         let height = frame.area().height as usize;
         app.ui.terminal_height = height;
-        crate::tui::LayoutRenderer::render(frame, app, theme);
+        crate::tui::LayoutRenderer::render(frame, app);
     })?;
     Ok(())
 }
@@ -70,9 +66,9 @@ where
 ///
 /// Uses time-based ticking (~100ms interval) so the animation rate is
 /// consistent regardless of which loop drives it.
-pub fn tick_activity_indicator(app: &mut App, theme: &Theme) {
+pub fn tick_activity_indicator(app: &mut App) {
     if app.is_working() {
-        let (label, _, _) = crate::tui::status_bar::get_activity(&app.modal.state, theme);
+        let (label, _, _) = crate::tui::status_bar::get_activity(&app.modal.state, &app.theme);
         app.ui.activity_indicator.tick(label);
     } else if app.modal.state == AppState::TokenStatsDialog && app.token_stats_task.is_some() {
         app.ui.activity_indicator.tick("Gathering metrics");

@@ -486,6 +486,32 @@ fn is_retryable_incomplete_stream() {
 }
 
 #[test]
+fn is_retryable_thinking_overflow() {
+    let err = ProviderError::ThinkingOverflow {
+        estimated_tokens: 52_169,
+        budget: 30_000,
+    };
+    assert!(err.is_retryable());
+}
+
+#[test]
+fn thinking_overflow_display_shows_tokens_and_budget() {
+    let err = ProviderError::ThinkingOverflow {
+        estimated_tokens: 52_169,
+        budget: 30_000,
+    };
+    let msg = err.to_string();
+    assert!(
+        msg.contains("52169") && msg.contains("30000"),
+        "Display must carry both counts: {msg}"
+    );
+    assert!(
+        msg.contains("Thinking block exceeds budget"),
+        "Display must match the old guard's log line: {msg}"
+    );
+}
+
+#[test]
 fn is_retryable_http_429() {
     let err = ProviderError::Http {
         status: 429,
@@ -797,4 +823,36 @@ fn parse_tool_call_arguments_key_without_value() {
     assert!(result.is_some(), "should handle key without value");
     let value = result.unwrap();
     assert!(value["key"].is_null());
+}
+
+// ---------------------------------------------------------------------------
+// ProviderSettings::autodetects_models()
+// ---------------------------------------------------------------------------
+
+#[test]
+fn autodetects_models_openai_is_false() {
+    let settings = ProviderSettings::OpenAI(super::OpenAISettings {
+        url: "http://localhost:8080".to_string(),
+        api_key: String::new(),
+    });
+    assert!(!settings.autodetects_models());
+}
+
+#[test]
+fn autodetects_models_llamacpp_is_true() {
+    let settings = ProviderSettings::LlamaCpp(super::LlamaCppSettings {
+        url: "http://localhost:8080".to_string(),
+        api_key: String::new(),
+    });
+    assert!(settings.autodetects_models());
+}
+
+#[test]
+fn autodetects_models_rustingstrata_is_true() {
+    let settings = ProviderSettings::RustingStrata(super::RustingStrataSettings {
+        url: "http://localhost:8080".to_string(),
+        api_key: String::new(),
+        vision: false,
+    });
+    assert!(settings.autodetects_models());
 }

@@ -109,6 +109,14 @@ impl OpenAIProvider {
         }
     }
 
+    /// The underlying HTTP client, for sibling providers that need custom
+    /// authenticated GETs outside the `OpenAI` wire path (e.g. `RustingStrata`'s
+    /// `/api/models`).
+    #[must_use]
+    pub(crate) fn http_client(&self) -> &reqwest::Client {
+        &self.http_client
+    }
+
     // -----------------------------------------------------------------------
     // Streaming chat
     // -----------------------------------------------------------------------

@@ -318,9 +318,11 @@ fn hook_registry_blocks_pre_tool_use() {
 
     assert!(registry.has_hooks(crate::hooks::HookEvent::PreToolUse));
     assert_eq!(registry.hooks(crate::hooks::HookEvent::PreToolUse).len(), 1);
-    assert!(registry.hooks(crate::hooks::HookEvent::PreToolUse)[0]
-        .matcher
-        .matches("bash"));
+    assert!(
+        registry.hooks(crate::hooks::HookEvent::PreToolUse)[0]
+            .matcher
+            .matches("bash")
+    );
 }
 
 /// Regression test: agent loop must reject empty responses (content="" with no tool calls)
@@ -333,12 +335,15 @@ async fn agent_loop_rejects_empty_response() {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<AgentEvent>(256);
     let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let history_guard = Arc::new(Mutex::new(crate::history_guard::HistoryGuard::new()));
-    let rtk_state = crate::tools::rtk::RtkState { path: None, version_ok: false };
+    let rtk_state = crate::tools::rtk::RtkState {
+        path: None,
+        version_ok: false,
+    };
 
     // Stub provider: returns a single empty content chunk, then closes.
-    let provider = scripted_provider(vec![vec![
-        crate::provider::ChatChunk::Content(String::new()),
-    ]]);
+    let provider = scripted_provider(vec![vec![crate::provider::ChatChunk::Content(
+        String::new(),
+    )]]);
 
     super::run_agent_with_snapshot_with_provider(
         provider,
@@ -385,7 +390,8 @@ async fn scroll_to_bottom_on_all_exit_paths_logic() {
     // Review M-5: call the real `App::maybe_auto_scroll` and verify the
     // pinned_scroll guard behaves correctly.
     let dir = tempfile::TempDir::new().unwrap();
-    let mut app = crate::tui::App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
+    let mut app =
+        crate::tui::App::new(crate::config::Config::default(), dir.path().to_path_buf()).await;
 
     // Not pinned: auto_scroll must be set.
     app.chat.pinned_scroll = false;
@@ -1404,7 +1410,7 @@ async fn subagent_small_context_threshold_does_not_fail() {
 }
 
 // ---------------------------------------------------------------------------
-// R-3: runaway thinking guard
+// Mid-stream thinking cutoff (R-1..R-4)
 // ---------------------------------------------------------------------------
 
 /// A thinking-only response: `ThinkingStart`, reasoning deltas, `ThinkingEnd`.
@@ -1484,8 +1490,8 @@ fn fast_retry_config() -> crate::config::Config {
 
 #[tokio::test]
 async fn thinking_over_budget_is_dropped_and_retried() {
-    // resp1: thinking-only, ~130k chars ≈ 32.5k tokens > 30k budget → dropped.
-    // resp2: normal text answer → turn completes.
+    // resp1: thinking-only, ~130k chars ≈ 32.5k tokens > 30k budget → cut off
+    // mid-stream, retried. resp2: normal text answer → turn completes.
     let provider = scripted_provider(vec![
         thinking_chunks(&"x".repeat(130_000)),
         vec![crate::provider::ChatChunk::Content("Finally.".to_string())],
@@ -1525,6 +1531,42 @@ async fn thinking_over_budget_is_dropped_and_retried() {
 }
 
 #[tokio::test]
+async fn thinking_overflow_retries_then_fails_cleanly() {
+    // AC-3: a provider that always overflows retries up to `max_retries`
+    // (RetryStart/RetryEnd events visible) and then ends the turn in Done(Err).
+    let mut config = fast_retry_config();
+    config.retry.max_retries = 2;
+    let provider = scripted_provider(vec![thinking_chunks(&"x".repeat(130_000))]);
+    let events = run_turn_collecting(provider, config).await;
+
+    let retries: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::RetryStart { .. }))
+        .collect();
+    assert_eq!(
+        retries.len(),
+        2,
+        "must retry exactly max_retries times before giving up"
+    );
+    if let Some(AgentEvent::RetryStart { error, .. }) = retries.first() {
+        assert!(
+            error.contains("Thinking block exceeds budget"),
+            "retry message must name the cutoff: {error}"
+        );
+    }
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::RetryEnd { success: false, .. })),
+        "exhaustion must emit RetryEnd {{ success: false }}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Done(Err(_)))),
+        "the turn must end in Done(Err) after exhaustion"
+    );
+}
+
+#[tokio::test]
 async fn thinking_under_budget_is_valid() {
     // A thinking-only response under budget is accepted — no retry.
     let provider = scripted_provider(vec![vec![
@@ -1548,8 +1590,45 @@ async fn thinking_under_budget_is_valid() {
 }
 
 #[tokio::test]
-async fn thinking_with_tool_calls_ignores_budget() {
-    // Over-budget thinking + a tool call → the guard must not trip.
+async fn large_tool_call_payload_does_not_count_toward_budget() {
+    // R-2: a large tool-call payload with small thinking never trips the
+    // cutoff — only Reasoning deltas count toward the budget.
+    let big_args = "y".repeat(200_000);
+    let provider = scripted_provider(vec![
+        vec![
+            crate::provider::ChatChunk::Thinking(true),
+            crate::provider::ChatChunk::Reasoning("hmm".to_string()),
+            crate::provider::ChatChunk::Thinking(false),
+            crate::provider::ChatChunk::ToolCall(crate::provider::ToolCallDelta {
+                index: 0,
+                id: Some("tc-1".to_string()),
+                name: Some("bash".to_string()),
+                arguments: Some(format!("{{\"command\":\"echo {big_args}\"}}")),
+            }),
+        ],
+        vec![crate::provider::ChatChunk::Content("Done.".to_string())],
+    ]);
+    let events = run_turn_collecting(provider, fast_retry_config()).await;
+
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::RetryStart { .. })),
+        "large tool-call payloads must never trip the cutoff"
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Done(Ok(())))),
+        "the turn must complete"
+    );
+}
+
+#[tokio::test]
+async fn thinking_over_budget_with_tool_calls_is_cut_off() {
+    // M-1 (review): the cutoff semantics are deliberately broader than the
+    // removed post-hoc guard, which only tripped on thinking-only responses.
+    // The mid-stream cutoff fires on ANY response whose reasoning exceeds the
+    // budget — including one that also carries a tool call (spec R-1/R-2:
+    // "applies to all responses"). This test pins that behavior.
     let provider = scripted_provider(vec![
         vec![
             crate::provider::ChatChunk::Thinking(true),
@@ -1561,11 +1640,47 @@ async fn thinking_with_tool_calls_ignores_budget() {
     ]);
     let events = run_turn_collecting(provider, fast_retry_config()).await;
 
+    let retries: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::RetryStart { .. }))
+        .collect();
+    assert_eq!(
+        retries.len(),
+        1,
+        "over-budget thinking must be cut off even when the response carries a tool call"
+    );
+    if let Some(AgentEvent::RetryStart { error, .. }) = retries.first() {
+        assert!(
+            error.contains("Thinking block exceeds budget"),
+            "retry message must name the cutoff: {error}"
+        );
+    }
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Done(Ok(())))),
+        "the turn must complete after the retry"
+    );
+}
+
+#[tokio::test]
+async fn thinking_cutoff_disabled_when_retries_off() {
+    // R-4: with retries disabled (`retry.enabled = false` →
+    // `max_stream_retries == 0`) the cutoff is inert — a valid long-thinking
+    // response is never turned into a hard failure.
+    let mut config = fast_retry_config();
+    config.retry.enabled = false;
+    let provider = scripted_provider(vec![vec![
+        crate::provider::ChatChunk::Thinking(true),
+        crate::provider::ChatChunk::Reasoning("x".repeat(130_000)),
+        crate::provider::ChatChunk::Thinking(false),
+        crate::provider::ChatChunk::Content("Accepted.".to_string()),
+    ]]);
+    let events = run_turn_collecting(provider, config).await;
+
     assert!(
         !events
             .iter()
             .any(|e| matches!(e, AgentEvent::RetryStart { .. })),
-        "thinking with tool calls must never trip the guard"
+        "retries disabled must disable the cutoff"
     );
     assert!(
         events.iter().any(|e| matches!(e, AgentEvent::Done(Ok(())))),
@@ -1834,20 +1949,23 @@ async fn handle_retry_sleep_is_abortable() {
 /// only the fuzzy detector can catch the spiral — the exact-match tool-call
 /// detector cannot (the commands differ).
 fn sc_spiral_response(id: &str, n: usize, thought: &str) -> Vec<crate::provider::ChatChunk> {
+    // Variants must stay ≥ DEFAULT_THINKING_SIMILARITY (0.95) similar to the
+    // base thought: appending a single token to the 13-token base gives
+    // 13/14 ≈ 0.929 — below the threshold. Appending two tokens gives
+    // 13/15 ≈ 0.867 — worse. The only way to stay ≥ 0.95 is to keep the
+    // token set nearly identical: append one token that is ALREADY in the
+    // base set (no new tokens → Jaccard 1.0), or use a longer base. Here we
+    // append a repeated token ("the") which is already present.
     let variant = match n {
         0 => thought.to_string(),
-        1 => format!("{thought} — really"),
-        _ => format!("{thought}! (again)"),
+        1 => format!("{thought} the"),
+        _ => format!("{thought} the the"),
     };
     vec![
         crate::provider::ChatChunk::Thinking(true),
         crate::provider::ChatChunk::Reasoning(variant),
         crate::provider::ChatChunk::Thinking(false),
-        sc_tool_call(
-            id,
-            "bash",
-            &format!(r#"{{"command":"echo check {n}"}}"#),
-        ),
+        sc_tool_call(id, "bash", &format!(r#"{{"command":"echo check {n}"}}"#)),
     ]
 }
 
@@ -1936,7 +2054,9 @@ async fn thinking_spiral_parent_trip_emits_loop_detected() {
     let mut tool_results_after_trip = 0u32;
     // The parent trip path returns without sending Done; the channel closes
     // when the agent task ends. Drain until close.
-    while let Ok(Some(ev)) = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv()).await {
+    while let Ok(Some(ev)) =
+        tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv()).await
+    {
         match &ev {
             AgentEvent::LoopDetected { report } => {
                 assert_eq!(report.kind, LoopKind::Thinking, "must be a thinking loop");
@@ -2037,7 +2157,10 @@ async fn thinking_spiral_subagent_self_recovers_and_continues() {
         saw_removed.is_some_and(|r| r > 0),
         "self-recovery must report removed > 0, got {saw_removed:?}"
     );
-    assert!(saw_done_ok, "subagent must continue to Done(Ok) after recovery");
+    assert!(
+        saw_done_ok,
+        "subagent must continue to Done(Ok) after recovery"
+    );
 }
 
 /// `apply_self_thinking_loop_recovery` cuts at the first fuzzy-matching
@@ -2079,11 +2202,17 @@ fn apply_self_thinking_loop_recovery_cuts_and_appends_prompt() {
         .collect();
     let guard = Arc::new(Mutex::new(HistoryGuard::new()));
     guard.lock().unwrap().check_and_update(&digests);
-    let mut detector = crate::agent::loop_detector::ThinkingLoopDetector::new(4, 3);
+    let mut detector = crate::agent::loop_detector::ThinkingLoopDetector::new(
+        4,
+        3,
+        crate::agent::DEFAULT_THINKING_SIMILARITY,
+    );
     let report = LoopReport {
         kind: LoopKind::Thinking,
         tool_name: "thinking".to_string(),
-        canonical_args: "I need to verify a few more details before I can finalize the implementation".to_string(),
+        canonical_args:
+            "I need to verify a few more details before I can finalize the implementation"
+                .to_string(),
         args_preview: "I need to verify a few more details".to_string(),
         count: 3,
         removed: None,
@@ -2097,6 +2226,7 @@ fn apply_self_thinking_loop_recovery_cuts_and_appends_prompt() {
         detector: &mut detector,
         report: &report,
         thinking_window: 4,
+        thinking_similarity: crate::agent::DEFAULT_THINKING_SIMILARITY,
         recovery: 1,
         max_recoveries: 3,
     });
@@ -2138,10 +2268,16 @@ fn find_context_thinking_cut_index_anchors_and_misses() {
         &context,
         "I need to verify a few more details before I can finalize the implementation",
         4,
+        crate::agent::DEFAULT_THINKING_SIMILARITY,
     );
     assert_eq!(idx, Some(3));
 
-    let miss = super::find_context_thinking_cut_index(&context, "completely different subject matter entirely", 4);
+    let miss = super::find_context_thinking_cut_index(
+        &context,
+        "completely different subject matter entirely",
+        4,
+        crate::agent::DEFAULT_THINKING_SIMILARITY,
+    );
     assert_eq!(miss, None);
 }
 
@@ -2194,11 +2330,17 @@ fn apply_self_thinking_loop_recovery_extends_cut_over_tool_call() {
         .collect();
     let guard = Arc::new(Mutex::new(HistoryGuard::new()));
     guard.lock().unwrap().check_and_update(&digests);
-    let mut detector = crate::agent::loop_detector::ThinkingLoopDetector::new(4, 3);
+    let mut detector = crate::agent::loop_detector::ThinkingLoopDetector::new(
+        4,
+        3,
+        crate::agent::DEFAULT_THINKING_SIMILARITY,
+    );
     let report = LoopReport {
         kind: LoopKind::Thinking,
         tool_name: "thinking".to_string(),
-        canonical_args: "I need to verify a few more details before I can finalize the implementation".to_string(),
+        canonical_args:
+            "I need to verify a few more details before I can finalize the implementation"
+                .to_string(),
         args_preview: "I need to verify a few more details".to_string(),
         count: 2,
         removed: None,
@@ -2215,6 +2357,7 @@ fn apply_self_thinking_loop_recovery_extends_cut_over_tool_call() {
         detector: &mut detector,
         report: &report,
         thinking_window: 4,
+        thinking_similarity: crate::agent::DEFAULT_THINKING_SIMILARITY,
         recovery: 1,
         max_recoveries: 3,
     });

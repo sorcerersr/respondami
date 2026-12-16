@@ -582,12 +582,7 @@ fn cumulative_usage_matches_live_accumulation_semantics() {
         manager
             .append_message(
                 None,
-                AgentMessage::assistant(
-                    "main".to_string(),
-                    String::new(),
-                    Vec::new(),
-                    Some(u),
-                ),
+                AgentMessage::assistant("main".to_string(), String::new(), Vec::new(), Some(u)),
             )
             .unwrap();
     }
@@ -602,12 +597,7 @@ fn cumulative_usage_matches_live_accumulation_semantics() {
             .append_subagent_message(
                 "call-1",
                 None,
-                AgentMessage::assistant(
-                    "sub".to_string(),
-                    String::new(),
-                    Vec::new(),
-                    Some(u),
-                ),
+                AgentMessage::assistant("sub".to_string(), String::new(), Vec::new(), Some(u)),
             )
             .unwrap();
     }
@@ -2122,12 +2112,20 @@ fn find_thinking_cut_index_anchors_at_first_fuzzy_match() {
         SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
         SessionEntry::new_message(None, AgentMessage::user("task".into())),
         // Pre-loop work: distinct thinking (must be preserved).
-        SessionEntry::new_message(None, thinking_assistant("Reading the config file to understand the current settings")),
+        SessionEntry::new_message(
+            None,
+            thinking_assistant("Reading the config file to understand the current settings"),
+        ),
         // The loop's first occurrence: a textual variant of the repeated thought.
-        SessionEntry::new_message(None, thinking_assistant("I need to verify a few more details — before I can finalize the implementation!")),
+        SessionEntry::new_message(
+            None,
+            thinking_assistant(
+                "I need to verify a few more details — before I can finalize the implementation!",
+            ),
+        ),
         SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
     ];
-    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10);
+    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10, 0.75);
     assert_eq!(
         cut, 3,
         "cut must land on the first fuzzy variant, not the exact repeat"
@@ -2143,9 +2141,12 @@ fn find_thinking_cut_index_floors_at_last_user_message() {
         SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
         SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
         SessionEntry::new_message(None, AgentMessage::user("new task".into())),
-        SessionEntry::new_message(None, thinking_assistant("Something completely unrelated to the loop")),
+        SessionEntry::new_message(
+            None,
+            thinking_assistant("Something completely unrelated to the loop"),
+        ),
     ];
-    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10);
+    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10, 0.75);
     assert_eq!(cut, 2, "no match after the floor → cut at the floor");
 }
 
@@ -2155,7 +2156,7 @@ fn find_thinking_cut_index_no_user_message_cuts_after_header() {
         SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
         SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
     ];
-    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10);
+    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10, 0.75);
     assert_eq!(cut, 1, "no user message → cut just after the header");
 }
 
@@ -2171,9 +2172,12 @@ fn find_thinking_cut_index_ignores_subagent_messages() {
             None,
             thinking_assistant(CUT_SPIRAL_THOUGHT),
         ),
-        SessionEntry::new_message(None, thinking_assistant("Distinct subagent-adjacent thought here")),
+        SessionEntry::new_message(
+            None,
+            thinking_assistant("Distinct subagent-adjacent thought here"),
+        ),
     ];
-    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10);
+    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10, 0.75);
     assert_eq!(
         cut, 1,
         "subagent match ignored → floor at the last user message"
@@ -2187,32 +2191,59 @@ fn find_thinking_cut_index_ignores_text_and_tool_blocks() {
     let entries = vec![
         SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
         SessionEntry::new_message(None, AgentMessage::user("task".into())),
-        SessionEntry::new_message(None, AgentMessage::assistant(CUT_SPIRAL_THOUGHT.to_string(), String::new(), vec![], None)),
+        SessionEntry::new_message(
+            None,
+            AgentMessage::assistant(CUT_SPIRAL_THOUGHT.to_string(), String::new(), vec![], None),
+        ),
         SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
     ];
-    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10);
-    assert_eq!(cut, 3, "text block must not anchor; only the thinking block does");
+    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10, 0.75);
+    assert_eq!(
+        cut, 3,
+        "text block must not anchor; only the thinking block does"
+    );
 }
 
 #[test]
 fn find_thinking_cut_index_horizon_excludes_older_matches() {
-    // M-2: a legitimate *older* message that happens to be ≥0.75 similar to
-    // the looped thought must not anchor the cut once it falls outside the
-    // detector's window — the scan starts at the window_size-th newest
-    // thinking-bearing assistant message.
+    // M-2: a legitimate *older* message that happens to be ≥ the configured
+    // similarity to the looped thought must not anchor the cut once it falls
+    // outside the detector's window — the scan starts at the window_size-th
+    // newest thinking-bearing assistant message.
     let entries = vec![
         SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
         SessionEntry::new_message(None, AgentMessage::user("task".into())),
         // Legitimate early occurrence — high similarity, but old.
         SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
         // Legitimate intervening work (distinct thoughts).
-        SessionEntry::new_message(None, thinking_assistant("Reading the config file to understand the current settings")),
-        SessionEntry::new_message(None, thinking_assistant("Editing the parser module to handle the new syntax")),
-        SessionEntry::new_message(None, thinking_assistant("Running the test suite to check for regressions")),
-        SessionEntry::new_message(None, thinking_assistant("Updating the documentation for the new flag")),
-        SessionEntry::new_message(None, thinking_assistant("Reviewing the diff before committing")),
-        SessionEntry::new_message(None, thinking_assistant("Checking the status bar rendering")),
-        SessionEntry::new_message(None, thinking_assistant("Verifying the scroll model behavior")),
+        SessionEntry::new_message(
+            None,
+            thinking_assistant("Reading the config file to understand the current settings"),
+        ),
+        SessionEntry::new_message(
+            None,
+            thinking_assistant("Editing the parser module to handle the new syntax"),
+        ),
+        SessionEntry::new_message(
+            None,
+            thinking_assistant("Running the test suite to check for regressions"),
+        ),
+        SessionEntry::new_message(
+            None,
+            thinking_assistant("Updating the documentation for the new flag"),
+        ),
+        SessionEntry::new_message(
+            None,
+            thinking_assistant("Reviewing the diff before committing"),
+        ),
+        SessionEntry::new_message(
+            None,
+            thinking_assistant("Checking the status bar rendering"),
+        ),
+        SessionEntry::new_message(
+            None,
+            thinking_assistant("Verifying the scroll model behavior"),
+        ),
         // The actual loop (inside the window).
         SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
         SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
@@ -2220,9 +2251,38 @@ fn find_thinking_cut_index_horizon_excludes_older_matches() {
     // Window of 3: the horizon is the 3rd-newest thinking message (the
     // "Checking the status bar" entry) — the early occurrence at index 2 is
     // outside it and must not anchor.
-    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 3);
+    let cut = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 3, 0.75);
     assert_eq!(
         cut, 10,
         "the early high-similarity message must not anchor; the cut lands inside the window"
+    );
+}
+
+#[test]
+fn find_thinking_cut_index_honors_configured_similarity() {
+    // The "...implementation now" block shares 13 of 14 tokens with the
+    // repeated thought (Jaccard 0.929 — between the two thresholds): it
+    // anchors at 0.75 but is skipped at 0.95, where the exact repeat one
+    // entry later anchors.
+    let entries = vec![
+        SessionEntry::new_session("s".into(), "t".into(), "/".into(), "m".into(), 32768),
+        SessionEntry::new_message(None, AgentMessage::user("task".into())),
+        SessionEntry::new_message(
+            None,
+            thinking_assistant(
+                "I need to verify a few more details before I can finalize the implementation now",
+            ),
+        ),
+        SessionEntry::new_message(None, thinking_assistant(CUT_SPIRAL_THOUGHT)),
+    ];
+    let loose = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10, 0.75);
+    assert_eq!(
+        loose, 2,
+        "0.75 threshold must anchor on the 0.929-similar block"
+    );
+    let strict = find_thinking_loop_cut_index(&entries, CUT_SPIRAL_THOUGHT, 10, 0.95);
+    assert_eq!(
+        strict, 3,
+        "0.95 threshold must skip the 0.929-similar block and anchor on the exact repeat"
     );
 }

@@ -117,13 +117,13 @@ pub(crate) fn phase_cached(
     result
 }
 
-/// Green stop: 0% usage — taken from theme.green.
+/// Green stop: 0% usage — hardcoded gradient stop, intentionally theme-independent.
 pub(crate) const GRADIENT_GREEN: (u8, u8, u8) = (0x57, 0xab, 0x5a);
 
 /// Yellow mid-stop: 50% usage — computed, not in Theme.
 pub(crate) const GRADIENT_YELLOW: (u8, u8, u8) = (0xe6, 0xc6, 0x2b);
 
-/// Red stop: 100% usage — taken from theme.red.
+/// Red stop: 100% usage — hardcoded gradient stop, intentionally theme-independent.
 pub(crate) const GRADIENT_RED: (u8, u8, u8) = (0xe5, 0x53, 0x4b);
 
 /// Linearly interpolate between two RGB colors.
@@ -187,11 +187,11 @@ pub(crate) fn format_k(value: u32) -> String {
 #[must_use]
 pub fn get_activity(state: &AppState, theme: &Theme) -> (&'static str, Color, bool) {
     match state {
-        AppState::Streaming => ("◐ Streaming ◐", theme.blue, true),
-        AppState::ToolExec => ("◆ Tool Exec ◆", theme.orange, true),
-        AppState::Subagent => ("◐ Subagent ◐", theme.purple, true),
-        AppState::Compacting => ("◎ Compacting ◎", theme.purple, true),
-        _ => ("● Ready ●", theme.green, false),
+        AppState::Streaming => ("◐ Streaming ◐", theme.status_streaming, true),
+        AppState::ToolExec => ("◆ Tool Exec ◆", theme.status_tool_exec, true),
+        AppState::Subagent => ("◐ Subagent ◐", theme.status_subagent, true),
+        AppState::Compacting => ("◎ Compacting ◎", theme.status_compacting, true),
+        _ => ("● Ready ●", theme.status_ready, false),
     }
 }
 /// Build the model segment spans for the status bar.
@@ -204,18 +204,15 @@ pub fn get_activity(state: &AppState, theme: &Theme) -> (&'static str, Color, bo
 /// `compact` removes all inter-segment whitespace (see `build_status_spans`).
 #[must_use]
 pub fn build_model_spans(app: &App, theme: &Theme, compact: bool) -> Vec<Span<'static>> {
-    let is_llamacpp = matches!(
-        app.config.config.provider.settings,
-        crate::provider::ProviderSettings::LlamaCpp(_)
-    );
+    let autodetects = app.config.config.provider.settings.autodetects_models();
     let mut spans: Vec<Span<'static>> = Vec::new();
     if !compact {
         spans.push(Span::raw(" "));
     }
-    if is_llamacpp {
+    if autodetects {
         let (icon, color) = match app.config.loaded {
-            Some(true) => ("●", theme.green),
-            Some(false) => ("○", theme.orange),
+            Some(true) => ("●", theme.success),
+            Some(false) => ("○", theme.warning),
             None => ("?", theme.text_muted),
         };
         spans.push(Span::styled(icon, Style::default().fg(color)));
@@ -250,7 +247,7 @@ pub fn build_model_spans(app: &App, theme: &Theme, compact: bool) -> Vec<Span<'s
 #[must_use]
 pub fn build_mode_spans(mode: WorkMode, theme: &Theme, compact: bool) -> Vec<Span<'static>> {
     let color = match mode {
-        WorkMode::Sdd => theme.purple,
+        WorkMode::Sdd => theme.mode_sdd,
         WorkMode::Normal => theme.text_muted,
     };
     let mut spans = Vec::new();
@@ -314,7 +311,9 @@ pub fn build_phase_spans<S: BuildHasher>(
     }
     spans.push(Span::styled(
         text,
-        Style::default().fg(theme.cyan).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(theme.phase_label)
+            .add_modifier(Modifier::BOLD),
     ));
     spans.push(Span::styled(
         if compact { "│" } else { " │" },
@@ -434,9 +433,9 @@ pub(crate) struct StatusBarValues {
 pub(crate) fn build_status_spans(
     app: &App,
     v: &StatusBarValues,
-    theme: &Theme,
     compact: bool,
 ) -> Vec<Span<'static>> {
+    let theme = &app.theme;
     let mut spans: Vec<Span<'_>> = Vec::new();
     spans.extend(build_mode_spans(app.mode, theme, compact));
     spans.extend(build_phase_spans(
@@ -523,10 +522,9 @@ pub(crate) fn build_status_spans(
 pub(crate) fn choose_status_line(
     app: &App,
     v: &StatusBarValues,
-    theme: &Theme,
     area_width: usize,
 ) -> Line<'static> {
-    let normal_line = Line::from(build_status_spans(app, v, theme, false));
+    let normal_line = Line::from(build_status_spans(app, v, false));
     if normal_line.width() <= area_width {
         return normal_line;
     }
@@ -537,7 +535,7 @@ pub(crate) fn choose_status_line(
         Some(GitBranch::Ok(_)) => Some(GitBranch::Ok(String::new())),
         other => other,
     };
-    let base_width = Line::from(build_status_spans(app, &base_values, theme, true)).width();
+    let base_width = Line::from(build_status_spans(app, &base_values, true)).width();
     let branch_name = match &v.branch {
         Some(GitBranch::Ok(b)) => Some(b.as_str()),
         _ => None,
@@ -548,10 +546,11 @@ pub(crate) fn choose_status_line(
     if let Some(GitBranch::Ok(b)) = &mut compact_values.branch {
         *b = truncate_middle(b, branch_budget);
     }
-    Line::from(build_status_spans(app, &compact_values, theme, true))
+    Line::from(build_status_spans(app, &compact_values, true))
 }
 
-pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &mut App) {
+    let theme = &app.theme;
     frame.render_widget(Clear, area);
     // Check for transient status bar message
     if let Some((msg, started_at)) = app.ui.status_bar_message.take() {
@@ -696,7 +695,7 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &mut App, theme: &T
 
     // Fit check: the normal line renders when it fits; otherwise the compact
     // line does, with cwd/branch truncation as a safety net (R-1, R-3).
-    let status_line = choose_status_line(app, &values, theme, usize::from(area.width));
+    let status_line = choose_status_line(app, &values, usize::from(area.width));
 
     let paragraph = Paragraph::new(status_line).style(Style::default().bg(theme.bg));
     frame.render_widget(paragraph, area);

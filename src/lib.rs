@@ -24,6 +24,7 @@ pub mod session;
 pub mod skills;
 pub mod sse_debug;
 pub mod terminal_guard;
+pub mod themes;
 pub mod tools;
 pub mod tui;
 pub mod turn;
@@ -55,6 +56,8 @@ mod sse_debug_tests;
 #[cfg(test)]
 mod terminal_guard_tests;
 #[cfg(test)]
+mod themes_tests;
+#[cfg(test)]
 mod turn_tests;
 
 use std::path::PathBuf;
@@ -72,7 +75,7 @@ use ratatui::crossterm::terminal::EnterAlternateScreen;
 use tokio::time::sleep;
 
 use crate::config::Config;
-use crate::tui::{App, AppState, Theme};
+use crate::tui::{App, AppState};
 
 /// Run the application.
 ///
@@ -104,18 +107,17 @@ pub async fn run() -> anyhow::Result<()> {
     tracing::info!("Config loaded");
 
     // Check endpoint (non-blocking, result shown as system message via oneshot).
-    // `llamacpp` skips the ping: it can't run without a resolved model name, and
-    // the startup model fetch is itself the reachability check (its failure is
-    // surfaced as a system message by the main loop).
-    let is_llamacpp = matches!(
-        config.provider.settings,
-        crate::provider::ProviderSettings::LlamaCpp(_)
-    );
+    // Autodetecting providers (`llamacpp`, `rustingstrata`) skip the ping: they
+    // can't run without a resolved model name, and the startup model fetch is
+    // itself the reachability check (its failure is surfaced as a system
+    // message by the main loop).
+    let autodetects = config.provider.settings.autodetects_models();
     let (endpoint_tx, endpoint_rx) = tokio::sync::oneshot::channel();
     let mut endpoint_check: Option<tokio::task::JoinHandle<()>> = None;
-    if is_llamacpp {
-        // No ping for llamacpp; drop the sender so the receiver is `Closed`
-        // (the main loop treats a closed endpoint channel as "no check").
+    if autodetects {
+        // No ping for autodetecting providers; drop the sender so the receiver
+        // is `Closed` (the main loop treats a closed endpoint channel as "no
+        // check").
         drop(endpoint_tx);
     } else {
         let provider = crate::provider::Provider::from_settings(&config.provider.settings);
@@ -169,7 +171,6 @@ pub async fn run() -> anyhow::Result<()> {
 
     // Create app
     let mut app = App::new(config, cwd).await;
-    let theme = Theme::gh_dark();
 
     // Discover files for @-autocomplete
     app.discover_files();
@@ -191,10 +192,10 @@ pub async fn run() -> anyhow::Result<()> {
     // Main event loop
     loop {
         // Draw
-        event_loop::draw_frame(&mut app, &mut terminal, &theme)?;
+        event_loop::draw_frame(&mut app, &mut terminal)?;
 
         // Tick activity indicator animation (time-based, ~10 ticks/s)
-        event_loop::tick_activity_indicator(&mut app, &theme);
+        event_loop::tick_activity_indicator(&mut app);
 
         // Poll in-flight compaction task (manual or pre-prompt deferral).
         // Applies the result and launches any deferred turn.

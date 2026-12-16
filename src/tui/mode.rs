@@ -59,6 +59,7 @@ pub enum PopupType {
     TokenStats,
     CompactKeepPrompt,
     ModelSelect,
+    ThemeDialog,
 }
 
 /// Application states.
@@ -85,6 +86,8 @@ pub enum AppState {
     CompactKeepPrompt,
     /// Model selection popup (from the command palette or `/model` command).
     ModelSelect,
+    /// Theme selection dialog (from the command palette).
+    ThemeDialog,
 }
 
 use super::editor::FileMatch;
