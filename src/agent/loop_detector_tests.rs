@@ -3,7 +3,7 @@
 use serde_json::json;
 
 use crate::agent::loop_detector::{
-    DEFAULT_THINKING_SIMILARITY, DEFAULT_THINKING_THRESHOLD, DEFAULT_THINKING_WINDOW, LoopDetector,
+    ARGS_PREVIEW_MAX, DEFAULT_THINKING_SIMILARITY, DEFAULT_THINKING_THRESHOLD, DEFAULT_THINKING_WINDOW, LoopDetector,
     LoopKind, LoopReport, TextLoopDetector, ThinkingLoopDetector, canonical_args,
     jaccard_similarity, loop_recovery_prompt, normalize_text, preview_args,
     text_loop_recovery_prompt, thinking_loop_recovery_prompt, tokenize_thinking,
@@ -75,6 +75,126 @@ fn preview_args_collapses_newlines() {
     let multiline = r#"{"command":"echo a\necho b"}"#;
     let preview = preview_args(multiline);
     assert!(!preview.contains('\n'), "preview must be single-line");
+    assert_eq!(preview, r#"{"command":"echo a echo b"}"#);
+    assert_eq!(
+        preview_args(r#"{"command":"a\rb\tc"}"#),
+        r#"{"command":"a b c"}"#
+    );
+}
+
+#[test]
+fn preview_args_strips_json_escaped_csi() {
+    assert_eq!(
+        preview_args(r#"{"command":"echo \u001b[31mhi\u001b[0m"}"#),
+        r#"{"command":"echo hi"}"#
+    );
+    // Stray control characters decoded from JSON escapes are dropped too.
+    assert_eq!(
+        preview_args(r#"{"command":"\u0007\u0001ping"}"#),
+        r#"{"command":"ping"}"#
+    );
+}
+
+#[test]
+fn preview_args_strips_raw_ansi_and_osc() {
+    // Raw ESC bytes (text/thinking previews carry real control bytes).
+    assert_eq!(
+        preview_args("{\"command\":\"\u{1b}[31mhi\u{1b}[0m\"}"),
+        r#"{"command":"hi"}"#
+    );
+    // OSC terminated by BEL and by ESC\ (ST).
+    assert_eq!(
+        preview_args("\u{1b}]8;;http://example.com\u{7}link"),
+        "link"
+    );
+    assert_eq!(preview_args("\u{1b}]0;title\u{1b}\\done"), "done");
+}
+
+#[test]
+fn preview_args_strips_c1_introducers() {
+    // 8-bit CSI/OSC/ST via JSON-escaped C1 code points.
+    assert_eq!(
+        preview_args(r#"{"command":"\u009b31mhi\u009d0;title\u0007ok"}"#),
+        r#"{"command":"hiok"}"#
+    );
+    // Raw C1 introducers.
+    assert_eq!(
+        preview_args("\u{9b}31mhi\u{9d}0;title\u{9c}ok"),
+        "hiok"
+    );
+}
+
+#[test]
+fn preview_args_preserves_escaped_backslash_and_printable_escapes() {
+    // `\\u001b` is a literal backslash + `u001b`, not an ESC escape.
+    // Printable escapes (`\u0041`, `\"`) stay byte-for-byte intact.
+    let input = r#"{"command":"\\u001b \u0041 \"q\""}"#;
+    assert_eq!(preview_args(input), r#"{"command":"\u001b \u0041 \"q\""}"#);
+    // Malformed \u escapes pass through unchanged (offending char included).
+    assert_eq!(
+        preview_args(r#"{"command":"\u00zz"}"#),
+        r#"{"command":"\u00zz"}"#
+    );
+    assert_eq!(
+        preview_args(r#"{"command":"\u01"}"#),
+        r#"{"command":"\u01"}"#
+    );
+}
+
+#[test]
+fn preview_args_truncates_after_sanitizing() {
+    // Many ANSI sequences before a long visible command: truncation must
+    // count only visible characters and never cut a sequence in half.
+    let mut input = String::from(r#"{"command":"#);
+    for _ in 0..30 {
+        input.push_str(r"\u001b[31m");
+    }
+    input.push_str(&"x".repeat(200));
+    input.push_str(r#"\u001b[0m"}"#);
+    let preview = preview_args(&input);
+    assert_eq!(
+        preview.chars().count(),
+        ARGS_PREVIEW_MAX + 1,
+        "80 visible chars plus ellipsis"
+    );
+    assert!(preview.ends_with('…'));
+    assert!(!preview.contains('['), "no dangling sequence fragment");
+    assert!(
+        preview.chars().all(|c| !c.is_control()),
+        "no control characters survive"
+    );
+}
+
+#[test]
+fn detect_ansi_bash_call_keeps_canonical_key_but_clean_preview() {
+    let mut det = LoopDetector::new(20, 3);
+    let args = json!({"command": "echo \u{1b}[31mhi\u{1b}[0m"});
+    for _ in 0..3 {
+        det.record("bash", &args);
+    }
+    let report = det.detect().expect("3 == threshold must trip");
+    // Detection/cut key is untouched: still the JSON-escaped canonical form.
+    assert!(report.canonical_args.contains(r"\u001b"));
+    assert_eq!(report.args_preview, r#"{"command":"echo hi"}"#);
+    assert_eq!(
+        report.summary(),
+        format!("bash \"{}\"", report.args_preview)
+    );
+    assert!(!report.summary().contains('\u{1b}'));
+    assert!(!report.summary().contains("[31m"));
+}
+
+#[test]
+fn text_detect_raw_esc_bytes_yield_clean_preview() {
+    let mut det = text_detector();
+    let text = "thinking \u{1b}[32mnow\u{1b}[0m";
+    let _ = det.record(text, 0);
+    let _ = det.record(text, 0);
+    let report = det.record(text, 0).expect("3 == threshold must trip");
+    assert_eq!(report.args_preview, "thinking now");
+    assert_eq!(report.summary(), "repeated response \"thinking now\"");
+    assert!(!report.summary().contains('\u{1b}'));
+    assert!(!report.summary().contains("[32m"));
 }
 
 // ---------------------------------------------------------------------------
