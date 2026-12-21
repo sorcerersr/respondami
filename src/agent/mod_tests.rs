@@ -290,6 +290,51 @@ fn build_system_prompt_agents_md_error_includes_skills() {
 }
 
 #[test]
+fn build_system_prompt_includes_answer_style_rules() {
+    let dir = TempDir::new().unwrap();
+    let (prompt, err) = super::build_system_prompt_with_agents_md(dir.path(), &[]);
+    assert!(err.is_none());
+    for expected in [
+        "Lead with the direct answer",
+        "Keep essential steps, caveats, material uncertainties, and specifics",
+        "Use plain prose by default",
+        "mandates a format",
+        "lead with the outcome",
+        "Check available resources (files, docs, tools) before asking a question",
+        "Ask only when the ambiguity would change the outcome",
+        "state the assumption",
+        "Flag uncertainty only when it affects correctness or a decision",
+    ] {
+        assert!(prompt.contains(expected), "prompt missing: {expected}");
+    }
+}
+
+#[test]
+fn build_system_prompt_drops_replaced_style_lines() {
+    let dir = TempDir::new().unwrap();
+    let (prompt, err) = super::build_system_prompt_with_agents_md(dir.path(), &[]);
+    assert!(err.is_none());
+    for replaced in [
+        "Be concise and direct",
+        "explain what you're doing briefly",
+        "summarize what you did",
+    ] {
+        assert!(!prompt.contains(replaced), "prompt still contains replaced line: {replaced}");
+    }
+    // Non-style guidelines are preserved verbatim.
+    for preserved in [
+        "Use read to examine files instead of bash",
+        "Use edit for targeted changes",
+        "Show file paths clearly",
+        "precise oldText/newText pairs",
+        "If a tool call fails, analyze the error",
+        "not in thinking/reasoning blocks",
+    ] {
+        assert!(prompt.contains(preserved), "prompt missing preserved guideline: {preserved}");
+    }
+}
+
+#[test]
 fn hook_registry_empty_no_hooks() {
     let registry = crate::hooks::HookRegistry::new();
     assert_eq!(registry.hooks(crate::hooks::HookEvent::PreToolUse).len(), 0);
