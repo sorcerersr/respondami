@@ -609,6 +609,10 @@ pub fn embedded_skills() -> Vec<Skill> {
         ),
         ("review", include_str!("embedded_skills/review/SKILL.md")),
         ("commit", include_str!("embedded_skills/commit/SKILL.md")),
+        (
+            "agents-md",
+            include_str!("embedded_skills/agents-md/SKILL.md"),
+        ),
     ];
     RAW.iter()
         .map(|(name, content)| {

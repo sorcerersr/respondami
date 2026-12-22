@@ -31,12 +31,9 @@ impl KeyHandler for InitPopupHandler {
         let mut transitions = StateTransitionLayer::new()
             .with_enter(Box::new(|app| {
                 if app.modal.popup_selection == 0 {
-                    // Yes — generate AGENTS.md
+                    // Yes — start the guided AGENTS.md interview
                     app.modal.state = AppState::Idle;
-                    app.add_user_message(crate::agents_md::GENERATE_CHAT_MESSAGE);
-                    TransitionAction::RunTurnWithInput(
-                        crate::agents_md::GENERATE_PROMPT.to_string(),
-                    )
+                    TransitionAction::StartAgentsMdInterview
                 } else {
                     // No — dismiss
                     app.modal.state = AppState::Idle;
@@ -49,7 +46,7 @@ impl KeyHandler for InitPopupHandler {
 
         if let Some(action) = transitions.handle(app, key) {
             match action {
-                TransitionAction::RunTurnWithInput(prompt) => {
+                TransitionAction::StartAgentsMdInterview => {
                     // A launch failure (e.g. provider config error) must not kill
                     // the app (review finding M-20): surface it as a system
                     // message. The popup has already closed (state = Idle) by
@@ -57,15 +54,7 @@ impl KeyHandler for InitPopupHandler {
                     // M-1 (review pass 8): propagate the quit signal — Ctrl+D
                     // during an init-popup turn must exit the app, not just
                     // abort the agent.
-                    match crate::turn::run_turn_with_input(
-                        app,
-                        prompt,
-                        None,
-                        app.active_skills.clone(),
-                        terminal,
-                    )
-                    .await
-                    {
+                    match crate::turn::start_agents_md_interview(app, terminal).await {
                         Ok(quit) => return Ok(quit),
                         Err(e) => {
                             app.add_system_message(&format!("⚠ Failed to start turn: {e}"));
@@ -75,6 +64,9 @@ impl KeyHandler for InitPopupHandler {
                     return Ok(false);
                 }
                 TransitionAction::Send => unreachable!("InitPopup never sends"),
+                TransitionAction::RunTurnWithInput(_) => {
+                    unreachable!("InitPopup never runs turn with input")
+                }
                 TransitionAction::None => return Ok(false),
             }
         }

@@ -14,8 +14,8 @@ use crate::session::{CompactionPlan, SessionStore};
 use crate::skills::{Skill, SkillHook, SkillSource};
 use crate::tui::{App, AppState, ChatMessage, HookDisplay, WorkMode};
 use crate::turn::{
-    PendingTurn, restart_agent, rollback_pending_turn, run_turn_with_input, start_turn,
-    undo_turn_setup,
+    PendingTurn, restart_agent, rollback_pending_turn, run_turn_with_input,
+    start_agents_md_interview, start_turn, undo_turn_setup,
 };
 use tempfile::TempDir;
 
@@ -950,5 +950,148 @@ async fn pending_turn_derives_debug() {
             debug.contains(field),
             "Debug output missing `{field}`: {debug}"
         );
+    }
+}
+
+// ---- start_agents_md_interview (guided AGENTS.md interview entry) ----
+
+/// App rooted at a temp project dir (session store also temp), so
+/// `agents_md_target` sees exactly what the test plants.
+async fn app_in_dir(dir: &TempDir, config: Config) -> App {
+    let mut app = App::new(config, dir.path().to_path_buf()).await;
+    app.session.session_store = SessionStore::new(dir.path());
+    app
+}
+
+#[tokio::test]
+async fn agents_md_interview_guarded_during_compaction() {
+    let dir = TempDir::new().unwrap();
+    let mut app = app_in_dir(&dir, Config::default()).await;
+    app.compaction_task = Some(never_finishes_task());
+    let mut terminal = make_terminal();
+
+    let quit = start_agents_md_interview(&mut app, &mut terminal)
+        .await
+        .expect("entry");
+    assert!(!quit);
+    assert!(
+        app.active_skills.is_empty(),
+        "no activation during compaction"
+    );
+    assert!(app.pending_turn.is_none());
+    app.compaction_task.take().expect("task").abort();
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn agents_md_interview_fails_closed_on_unreadable_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("AGENTS.md");
+    std::fs::write(&path, "secret").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root bypasses file permissions; skip rather than fail spuriously.
+    if std::fs::read(&path).is_ok() {
+        return;
+    }
+
+    let mut app = app_in_dir(&dir, Config::default()).await;
+    let mut terminal = make_terminal();
+    let quit = start_agents_md_interview(&mut app, &mut terminal)
+        .await
+        .expect("entry");
+    assert!(!quit);
+    assert!(app.active_skills.is_empty(), "no activation on load error");
+    assert!(app.pending_turn.is_none());
+    assert!(
+        app.chat
+            .chat_messages
+            .iter()
+            .any(|m| matches!(m, ChatMessage::System(msg) if msg.content.contains("Could not load AGENTS.md"))),
+        "expected load-error system message"
+    );
+}
+
+#[tokio::test]
+async fn agents_md_interview_aborts_when_skill_missing() {
+    let dir = TempDir::new().unwrap();
+    let mut app = app_in_dir(&dir, Config::default()).await;
+    app.config.skills.retain(|s| s.name != "agents-md");
+    let mut terminal = make_terminal();
+
+    let quit = start_agents_md_interview(&mut app, &mut terminal)
+        .await
+        .expect("entry");
+    assert!(!quit);
+    assert!(app.active_skills.is_empty());
+    assert!(app.pending_turn.is_none());
+}
+
+#[tokio::test]
+async fn agents_md_interview_create_defers_with_skill_prepended() {
+    let dir = TempDir::new().unwrap();
+    let mut app = app_in_dir(&dir, deferral_config()).await;
+    let mut terminal = make_terminal();
+
+    let quit = start_agents_md_interview(&mut app, &mut terminal)
+        .await
+        .expect("entry");
+    assert!(!quit);
+
+    // Activation happened before the turn (pre-turn snapshot is empty).
+    assert!(app.active_skills.contains("agents-md"));
+    let pending = app.pending_turn.take().expect("pending turn captured");
+    assert!(pending.pre_turn_skills.is_empty());
+    assert!(pending.input.contains("Skill: agents-md"));
+    assert!(pending.input.contains("Create AGENTS.md for this project"));
+    assert!(
+        pending
+            .input
+            .contains(&dir.path().join("AGENTS.md").display().to_string())
+    );
+    assert_eq!(
+        pending.restore_input,
+        "🤖 Create AGENTS.md for this project (guided interview)"
+    );
+    assert!(
+        app.chat
+            .chat_messages
+            .iter()
+            .any(|m| matches!(m, ChatMessage::User(u) if u.content == pending.restore_input))
+    );
+
+    if let Some(task) = app.compaction_task.take() {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn agents_md_interview_update_targets_loaded_path() {
+    let dir = TempDir::new().unwrap();
+    let hidden = dir.path().join(".respondami");
+    std::fs::create_dir_all(&hidden).unwrap();
+    std::fs::write(hidden.join("AGENTS.md"), "# Hidden rules").unwrap();
+
+    let mut app = app_in_dir(&dir, deferral_config()).await;
+    let mut terminal = make_terminal();
+    start_agents_md_interview(&mut app, &mut terminal)
+        .await
+        .expect("entry");
+
+    let pending = app.pending_turn.take().expect("pending turn captured");
+    assert!(
+        pending
+            .input
+            .contains("Audit and update the existing AGENTS.md")
+    );
+    assert!(
+        pending
+            .input
+            .contains(&hidden.join("AGENTS.md").display().to_string())
+    );
+    assert!(pending.restore_input.contains(".respondami/AGENTS.md"));
+
+    if let Some(task) = app.compaction_task.take() {
+        task.abort();
     }
 }

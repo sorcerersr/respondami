@@ -143,6 +143,118 @@ where
     run_turn_with_input(app, input, None, pre_turn_skills, terminal).await
 }
 
+/// Start the guided `AGENTS.md` interview (create or update).
+///
+/// Unified entry behind the startup `InitPopup`, the `/init` slash
+/// command, and the command-palette `init` action. Decides the mode
+/// via [`crate::agents_md::agents_md_target`]: no file means create at
+/// `cwd/AGENTS.md`, an existing file means audit/update that path.
+/// Prepends the embedded `agents-md` skill body to the first turn
+/// (the same mechanism SDD uses for `refine`) and activates it, so
+/// it persists across turns until `/new` or session end. Not a work
+/// mode: `WorkMode` and the Ctrl+M cycle are untouched.
+///
+/// # Errors
+///
+/// - Agent streaming errors (network, serialization, context overflow).
+/// - Session persistence errors (file I/O).
+///
+/// # Examples
+///
+/// ```no_run
+/// # use respondami::tui::App;
+/// # async fn example(app: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>) -> anyhow::Result<bool> {
+/// respondami::turn::start_agents_md_interview(app, terminal).await
+/// # }
+/// ```
+pub async fn start_agents_md_interview<B: Backend>(
+    app: &mut App,
+    terminal: &mut Terminal<B>,
+) -> anyhow::Result<bool>
+where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    // In-progress guard: a compaction task is already running. Starting
+    // a turn now would spawn a second compaction task.
+    if app.compaction_task.is_some() {
+        app.notify_compaction_in_progress();
+        return Ok(false);
+    }
+
+    let cwd = app.config.cwd.clone();
+    let target = match crate::agents_md::agents_md_target(&cwd) {
+        Ok(target) => target,
+        Err(e) => {
+            // Fail closed: an unreadable file must not be treated as
+            // absent and overwritten by a create interview.
+            app.add_system_message(&format!("\u{26a0} Could not load AGENTS.md: {e}"));
+            app.chat.auto_scroll = true;
+            return Ok(false);
+        }
+    };
+
+    let is_create = target.is_none();
+    let target_path = match target {
+        None => cwd.join("AGENTS.md"),
+        Some(path) => path,
+    };
+    let (task, display_text) = if is_create {
+        (
+            "Create AGENTS.md for this project following the skill's create mode.",
+            "\u{1f916} Create AGENTS.md for this project (guided interview)".to_string(),
+        )
+    } else {
+        (
+            "Audit and update the existing AGENTS.md following the skill's update mode.",
+            format!(
+                "\u{1f916} Audit and update AGENTS.md (guided interview): {}",
+                target_path.display()
+            ),
+        )
+    };
+
+    let Some(content) = app
+        .config
+        .skills
+        .iter()
+        .find(|s| s.name == "agents-md")
+        .and_then(crate::skills::Skill::body)
+    else {
+        app.add_system_message("\u{26a0} agents-md skill is not available");
+        app.chat.auto_scroll = true;
+        return Ok(false);
+    };
+
+    let user_input = format!(
+        "The agents-md skill is now active. You MUST follow the agents-md skill instructions below before doing anything else.\n\nSkill: agents-md\n\n{}\n\nTask: {task}\n\nTarget file: {}\n\nFollow the skill: interview first, show the complete draft, and write only after explicit approval.",
+        content.trim(),
+        target_path.display(),
+    );
+    let pre_turn_skills = app.active_skills.clone();
+    // Activate before the turn so the session header (the source of
+    // truth for compaction re-injection) carries agents-md, and so a
+    // cancelled deferred turn restores the pre-turn set.
+    app.activate_skill("agents-md");
+    if let Err(e) = app.session.session_store.add_activated_skill("agents-md") {
+        if app.session.session_store.has_active_session() {
+            tracing::warn!(error = %e, "Failed to persist agents-md skill activation");
+            app.add_system_message(
+                "Warning: could not persist the agents-md skill activation to the session.",
+            );
+        } else {
+            tracing::debug!(error = %e, "agents-md skill activation deferred (no session header yet)");
+        }
+    }
+    run_turn_with_input(
+        app,
+        user_input,
+        Some(display_text.clone()),
+        pre_turn_skills,
+        terminal,
+    )
+    .await
+}
+
 /// True if this would be the first user prompt of the session: no active
 /// session yet, or an active session with no message entries (a resumed
 /// session that landed on the welcome screen). Used by the SDD first-prompt

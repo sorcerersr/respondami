@@ -309,8 +309,8 @@ fn load_skills_no_collision() {
     .unwrap();
 
     let (skills, diagnostics) = load_skills(config_dir.path(), cwd.path());
-    // 2 created + 4 embedded workflow skills (refine, implement, review, commit).
-    assert_eq!(skills.len(), 6);
+    // 2 created + 5 embedded skills (refine, implement, review, commit, agents-md).
+    assert_eq!(skills.len(), 7);
     let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
     assert!(names.contains(&"global-only"));
     assert!(names.contains(&"project-only"));

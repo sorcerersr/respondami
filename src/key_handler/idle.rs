@@ -89,6 +89,9 @@ impl KeyHandler for IdleHandler {
                 TransitionAction::RunTurnWithInput(_) => {
                     unreachable!("Idle never runs turn with input")
                 }
+                TransitionAction::StartAgentsMdInterview => {
+                    unreachable!("Idle never starts the AGENTS.md interview")
+                }
                 TransitionAction::None => return Ok(false),
             }
         }
