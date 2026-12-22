@@ -60,6 +60,7 @@ The `llamacpp` type autodetects the model, context window, and vision support fr
 | Key | Action |
 |-----|--------|
 | `Ctrl+O` / `Ctrl+/` | Toggle reasoning/thinking visibility |
+| `Ctrl+R` | Cycle reasoning effort (none → minimal → low → medium → high → xhigh → max) |
 | `Ctrl+T` | Toggle tool output expand/collapse |
 | `Ctrl+D` | Quit application |
 | `PgUp` / `PgDn` | Scroll chat up/down (full page) |

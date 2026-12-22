@@ -28,6 +28,7 @@ The file is created automatically with default values on first launch. Existing 
     ],
     "strip_images_after_view": false
   },
+  "thinking_level": "high",
   "compaction": {
     "enabled": true,
     "mode": "vcc",
@@ -85,6 +86,8 @@ Legacy configs using `"llamacpp"` or `"rustingstrata"` with a model block (or no
 | `active_model` | string | first model | `openai` only. The active model name; updated by the `/model` picker and persisted. `llamacpp`/`rustingstrata` omit this (resolved at startup). |
 | `models` | array | one default model | `openai` only. Per-model config, keyed by `name`. Each entry: `name` (string), `context_window` (integer, > 0), `vision` (boolean, default `true`). `llamacpp`/`rustingstrata` omit this (autodetected). |
 | `strip_images_after_view` | boolean | `false` | Workaround for some server/provider environments where images in the conversation interfere with prompt caching. When enabled, an image is removed from the context after the model has seen it (a text note is left in its place, and the file can be re-read). |
+
+`thinking_level` (top level) sets the reasoning effort sent as `reasoning_effort` on streaming requests: `none`, `minimal`, `low`, `medium`, `high` (default), `xhigh`, or `max`. Cycle it with `Ctrl+R`; the current level shows in the status bar as `think: <level>`. The level is clamped down to what the loaded model supports (discovered via llama.cpp `/props` or RustingStrata `/v1/models`; generic `openai` endpoints send the configured level and step down on rejection). If every supported level is above the configured one, the lowest supported level is sent instead. Compaction requests always use the server default.
 
 For `llamacpp` and `rustingstrata`, the status bar and `/model` picker show each model's loaded state (`●` loaded / `○` not loaded) and vision support (`◉`), both read from the server. The `read` tool's vision gate follows the autodetected `vision` flag for the active model.
 

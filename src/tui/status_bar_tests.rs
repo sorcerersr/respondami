@@ -429,7 +429,7 @@ async fn compact_spans_exact_sequence() {
     let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(
         text,
-        "sdd│design│◐ Streaming ◐│⌂cwd│⎇branch│model│12%/131.1k│↑108.1k↓22.3k"
+        "sdd│design│◐ Streaming ◐│⌂cwd│⎇branch│model│think:high│12%/131.1k│↑108.1k↓22.3k"
     );
     // No span may contain a separator-adjacent space.
     for s in &spans {
@@ -507,7 +507,7 @@ async fn choose_status_line_fit_boundary() {
     let compact_text = line_text(&line);
     assert_eq!(
         compact_text,
-        "sdd│design│◐ Streaming ◐│⌂cwd│⎇branch│model│12%/131.1k│↑108.1k↓22.3k"
+        "sdd│design│◐ Streaming ◐│⌂cwd│⎇branch│model│think:high│12%/131.1k│↑108.1k↓22.3k"
     );
     assert!(line.width() < normal.width());
 }
@@ -520,11 +520,11 @@ async fn choose_status_line_shrinks_longer_first() {
     let long_branch = "b".repeat(15);
     let v = fixed_values(&long_cwd, Some(GitBranch::Ok(long_branch.clone())));
     let normal = Line::from(build_status_spans(&app, &v, false));
-    // The compact line trims 19 inter-segment spaces; the normal line now
-    // also carries the mode segment's leading space (+1 column), so a
-    // 26-column deficit forces the same 6-column truncation as before, taken
-    // from the longer name (cwd).
-    let width = normal.width() - 26;
+    // The compact line trims the inter-segment spaces (including the think
+    // segment's two); the normal line now also carries the mode segment's
+    // leading space (+1 column), so a 30-column deficit forces truncation
+    // taken from the longer name (cwd).
+    let width = normal.width() - 30;
     let line = choose_status_line(&app, &v, width);
     let text = line_text(&line);
     assert!(line.width() <= width, "compact line must fit");
@@ -575,7 +575,7 @@ async fn normal_spans_regression_format() {
     let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(
         text,
-        " sdd │ design │ ◐ Streaming ◐ │ ⌂ cwd │ ⎇ branch │ model │ 12% / 131.1k │ ↑108.1k ↓22.3k"
+        " sdd │ design │ ◐ Streaming ◐ │ ⌂ cwd │ ⎇ branch │ model │ think: high │ 12% / 131.1k │ ↑108.1k ↓22.3k"
     );
 
     // Error branch variant.
@@ -615,4 +615,59 @@ async fn compact_line_never_exceeds_area_above_floor() {
             );
         }
     }
+}
+
+use super::status_bar::build_thinking_spans;
+use crate::provider::ThinkingLevel;
+
+#[test]
+fn thinking_spans_normal_and_compact() {
+    let spans = build_thinking_spans(ThinkingLevel::XHigh, &Theme::gh_dark(), false);
+    assert_eq!(spans.len(), 2);
+    assert_eq!(span_text(&spans[0]), " think: xhigh");
+    let compact = build_thinking_spans(ThinkingLevel::None, &Theme::gh_dark(), true);
+    assert_eq!(compact.len(), 1);
+    assert_eq!(span_text(&compact[0]), "think:none│");
+}
+
+async fn rustingstrata_app() -> super::app::App {
+    let mut config = crate::config::Config::default();
+    config.provider.settings =
+        crate::provider::ProviderSettings::RustingStrata(crate::provider::RustingStrataSettings {
+            url: "http://192.168.178.68:8080".to_string(),
+            api_key: "1234".to_string(),
+            vision: false,
+        });
+    let mut app = super::app::App::new(config, std::path::PathBuf::from(".")).await;
+    app.config.model_name = "qwen4".to_string();
+    app
+}
+
+fn joined_status_text(app: &super::app::App, compact: bool) -> String {
+    let v = fixed_values(".", None);
+    build_status_spans(app, &v, compact)
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect::<String>()
+}
+
+#[tokio::test]
+async fn status_bar_shows_think_segment_for_all_providers() {
+    // openai (default config)
+    let app = super::app::App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    assert!(joined_status_text(&app, false).contains(" think: high"));
+
+    // llamacpp
+    let app = llamacpp_app(Some(true), false).await;
+    assert!(joined_status_text(&app, false).contains(" think: high"));
+
+    // rustingstrata, with a non-default level
+    let mut app = rustingstrata_app().await;
+    app.config.config.thinking_level = ThinkingLevel::Max;
+    assert!(joined_status_text(&app, false).contains(" think: max"));
+    assert!(joined_status_text(&app, true).contains("think:max│"));
 }

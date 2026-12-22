@@ -20,6 +20,7 @@ use super::app::App;
 use super::mode::{AppState, WorkMode};
 use super::theme::Theme;
 use crate::agent::token_estimation::estimate_tokens_from_streamed_text;
+use crate::provider::ThinkingLevel;
 
 /// Git branch detection result.
 #[derive(Debug, Clone)]
@@ -235,6 +236,33 @@ pub fn build_model_spans(app: &App, theme: &Theme, compact: bool) -> Vec<Span<'s
         Style::default().fg(theme.accent),
     ));
     spans
+}
+
+/// Build the thinking-level segment spans for the status bar.
+///
+/// Shown after the model segment for every provider (the wire field is the
+/// same; only effort discovery differs). `think: <level>` in normal mode,
+/// `think:<level>│` in compact mode.
+#[must_use]
+pub fn build_thinking_spans(
+    level: ThinkingLevel,
+    theme: &Theme,
+    compact: bool,
+) -> Vec<Span<'static>> {
+    if compact {
+        vec![Span::styled(
+            format!("think:{}│", level.label()),
+            Style::default().fg(theme.accent),
+        )]
+    } else {
+        vec![
+            Span::styled(
+                format!(" think: {}", level.label()),
+                Style::default().fg(theme.accent),
+            ),
+            Span::styled(" │", Style::default().fg(theme.accent)),
+        ]
+    }
 }
 
 /// Build the mode segment spans for the status bar.
@@ -483,6 +511,11 @@ pub(crate) fn build_status_spans(
         None => {}
     }
     spans.extend(build_model_spans(app, theme, compact));
+    spans.extend(build_thinking_spans(
+        app.config.config.thinking_level,
+        theme,
+        compact,
+    ));
     spans.push(Span::styled(
         if compact {
             format!("{}/{}", v.pct_str, v.context_window_str)

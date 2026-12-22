@@ -597,3 +597,212 @@ mod parse_model_entries_tests {
         assert!(parse_model_entries(r#"{"data":"x"}"#).is_none());
     }
 }
+
+// ---------------------------------------------------------------------------
+// reasoning_effort resolution, discovery parsers, downgrade guard
+// ---------------------------------------------------------------------------
+
+use super::ThinkingLevel;
+use super::openai::{
+    inject_reasoning_content, next_supported_below, parse_llamacpp_efforts,
+    parse_rustingstrata_efforts, percent_encode, resolve_effort, server_root, should_downgrade,
+};
+
+fn effort_list(levels: &[&str]) -> Vec<String> {
+    levels.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn resolve_effort_clamps_down_to_highest_supported_at_or_below() {
+    let supported = effort_list(&["low", "medium", "high"]);
+    assert_eq!(
+        resolve_effort(ThinkingLevel::XHigh, Some(&supported)).as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        resolve_effort(ThinkingLevel::High, Some(&supported)).as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        resolve_effort(ThinkingLevel::Medium, Some(&supported)).as_deref(),
+        Some("medium")
+    );
+}
+
+#[test]
+fn resolve_effort_floors_at_lowest_supported() {
+    let supported = effort_list(&["low", "high", "max"]);
+    assert_eq!(
+        resolve_effort(ThinkingLevel::None, Some(&supported)).as_deref(),
+        Some("low")
+    );
+    assert_eq!(
+        resolve_effort(ThinkingLevel::Minimal, Some(&supported)).as_deref(),
+        Some("low")
+    );
+}
+
+#[test]
+fn resolve_effort_sends_server_raw_string_for_off_alias() {
+    // Qwen4 reports "off"; it must be sent back verbatim, not normalised.
+    let supported = effort_list(&["off", "low", "high"]);
+    assert_eq!(
+        resolve_effort(ThinkingLevel::None, Some(&supported)).as_deref(),
+        Some("off")
+    );
+    assert_eq!(
+        resolve_effort(ThinkingLevel::Minimal, Some(&supported)).as_deref(),
+        Some("off")
+    );
+}
+
+#[test]
+fn resolve_effort_blind_sends_when_discovery_unavailable_or_empty() {
+    assert_eq!(
+        resolve_effort(ThinkingLevel::High, None).as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        resolve_effort(ThinkingLevel::Max, Some(&[])).as_deref(),
+        Some("max")
+    );
+    let unknown = effort_list(&["turbo", "ultra"]);
+    assert_eq!(
+        resolve_effort(ThinkingLevel::Low, Some(&unknown)).as_deref(),
+        Some("low")
+    );
+}
+
+#[test]
+fn should_downgrade_only_on_400_naming_reasoning_effort() {
+    assert!(should_downgrade(
+        400,
+        true,
+        "reasoning_effort 'xhigh' is not supported"
+    ));
+    assert!(should_downgrade(400, true, "Reasoning_Effort rejected"));
+    // Template rejections use the space form.
+    assert!(should_downgrade(
+        400,
+        true,
+        "Unexpected reasoning effort 'xhigh'"
+    ));
+    // Unrelated 400s must not trigger a re-uploaded retry.
+    assert!(!should_downgrade(400, true, "model 'x' not found"));
+    assert!(!should_downgrade(400, false, "reasoning_effort rejected"));
+    assert!(!should_downgrade(500, true, "reasoning_effort rejected"));
+    assert!(!should_downgrade(200, true, "reasoning_effort rejected"));
+}
+
+#[test]
+fn parse_llamacpp_efforts_reads_chat_template_caps() {
+    let body = r#"{"chat_template_caps":{"supports_reasoning_effort":true,"reasoning_effort_levels":["none","low","medium","high"],"reasoning_effort_rejected":["xhigh","max"]}}"#;
+    assert_eq!(
+        parse_llamacpp_efforts(body),
+        Some(effort_list(&["none", "low", "medium", "high"]))
+    );
+}
+
+#[test]
+fn parse_llamacpp_efforts_absent_or_malformed_is_none() {
+    assert!(parse_llamacpp_efforts(r#"{"model_alias":"x"}"#).is_none());
+    assert!(
+        parse_llamacpp_efforts(r#"{"chat_template_caps":{"supports_reasoning_effort":true}}"#)
+            .is_none()
+    );
+    assert!(parse_llamacpp_efforts("not json").is_none());
+    assert!(
+        parse_llamacpp_efforts(r#"{"chat_template_caps":{"reasoning_effort_levels":[]}}"#)
+            .is_none()
+    );
+}
+
+#[test]
+fn parse_rustingstrata_efforts_prefers_top_level_array() {
+    let body = r#"{"data":[
+        {"id":"other","reasoning_efforts":["none","high"]},
+        {"id":"qwen4","reasoning_efforts":["off","low","high","max"],"meta":{"reasoning_effort":"high"}}
+    ]}"#;
+    assert_eq!(
+        parse_rustingstrata_efforts(body, "qwen4"),
+        Some(effort_list(&["off", "low", "high", "max"]))
+    );
+}
+
+#[test]
+fn parse_rustingstrata_efforts_falls_back_to_meta_single_value() {
+    let body = r#"{"data":[{"id":"inkling-2","meta":{"reasoning_effort":"none"}}]}"#;
+    assert_eq!(
+        parse_rustingstrata_efforts(body, "inkling-2"),
+        Some(effort_list(&["none"]))
+    );
+}
+
+#[test]
+fn parse_rustingstrata_efforts_neither_field_or_unknown_model_is_none() {
+    let body = r#"{"data":[{"id":"plain","meta":{"n_ctx":4096}}]}"#;
+    assert!(parse_rustingstrata_efforts(body, "plain").is_none());
+    assert!(parse_rustingstrata_efforts(body, "missing").is_none());
+    assert!(parse_rustingstrata_efforts("not json", "plain").is_none());
+}
+
+#[test]
+fn percent_encode_passes_unreserved_and_encodes_rest() {
+    assert_eq!(percent_encode("qwen3-8b"), "qwen3-8b");
+    assert_eq!(percent_encode("my model.gguf"), "my%20model.gguf");
+}
+
+#[test]
+fn inject_reasoning_content_leaves_no_reasoning_effort_when_absent() {
+    // The wire field is injected by stream_chat_inner only when a level is
+    // resolved; inject_reasoning_content itself must never add it (the
+    // thinking_level: None path stays byte-identical).
+    let json = serde_json::json!({"messages": [], "model": "m"});
+    let out = inject_reasoning_content(json, &[]);
+    assert!(out.get("reasoning_effort").is_none());
+}
+
+#[test]
+fn next_supported_below_steps_through_discovered_set() {
+    let supported = effort_list(&["off", "low", "high"]);
+    assert_eq!(
+        next_supported_below(Some(&supported), ThinkingLevel::High),
+        Some((ThinkingLevel::Low, "low".to_string()))
+    );
+    // Raw server spelling preserved.
+    assert_eq!(
+        next_supported_below(Some(&supported), ThinkingLevel::Low),
+        Some((ThinkingLevel::None, "off".to_string()))
+    );
+    // Nothing below, or no discovery -> None (caller falls back to step_down).
+    assert_eq!(
+        next_supported_below(Some(&supported), ThinkingLevel::None),
+        None
+    );
+    assert_eq!(next_supported_below(None, ThinkingLevel::High), None);
+    assert_eq!(next_supported_below(Some(&[]), ThinkingLevel::High), None);
+}
+
+#[test]
+fn server_root_strips_any_version_segment() {
+    assert_eq!(
+        server_root("http://localhost:8080/v1"),
+        "http://localhost:8080"
+    );
+    assert_eq!(
+        server_root("http://localhost:8080/v4"),
+        "http://localhost:8080"
+    );
+    assert_eq!(
+        server_root("http://localhost:8080/v1/"),
+        "http://localhost:8080"
+    );
+    assert_eq!(
+        server_root("http://localhost:8080"),
+        "http://localhost:8080"
+    );
+    assert_eq!(
+        server_root("https://open.bigmodel.cn/api/paas/v4"),
+        "https://open.bigmodel.cn/api/paas"
+    );
+}

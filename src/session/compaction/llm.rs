@@ -613,6 +613,8 @@ impl LlmCompaction {
             tools: Vec::new(),
             stream: false,
             max_tokens: Some(max_tokens),
+            // Compaction keeps the server default (streaming-only scope).
+            thinking_level: None,
         };
 
         let response = provider.complete(&request).await?;

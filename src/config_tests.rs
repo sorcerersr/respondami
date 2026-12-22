@@ -901,3 +901,57 @@ fn retry_config_deserializes_max_thinking_tokens_zero() {
     let config: crate::config::RetryConfig = serde_json::from_str(json).unwrap();
     assert_eq!(config.max_thinking_tokens, 0);
 }
+
+// ---------------------------------------------------------------------------
+// thinking_level
+// ---------------------------------------------------------------------------
+
+#[test]
+fn config_thinking_level_defaults_to_high_when_absent() {
+    let json = r#"{
+    "provider": {
+        "type": "llamacpp",
+        "url": "http://localhost:8080",
+        "model": "llama3.2",
+        "context_window": 32768
+    },
+    "compaction": { "enabled": true, "reserve_tokens": 16384, "keep_recent_tokens": 16384 }
+}"#;
+    let config: Config = serde_json::from_str(json).unwrap();
+    assert_eq!(config.thinking_level, crate::provider::ThinkingLevel::High);
+    assert_eq!(
+        Config::default().thinking_level,
+        crate::provider::ThinkingLevel::High
+    );
+}
+
+#[test]
+fn config_thinking_level_round_trips() {
+    let config = Config {
+        thinking_level: crate::provider::ThinkingLevel::XHigh,
+        ..Default::default()
+    };
+    let json = serde_json::to_string(&config).unwrap();
+    assert!(json.contains(r#""thinking_level":"xhigh""#));
+    let decoded: Config = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        decoded.thinking_level,
+        crate::provider::ThinkingLevel::XHigh
+    );
+}
+
+#[test]
+fn config_thinking_level_invalid_value_is_load_error() {
+    let json = r#"{
+    "thinking_level": "turbo",
+    "provider": {
+        "type": "llamacpp",
+        "url": "http://localhost:8080",
+        "model": "llama3.2",
+        "context_window": 32768
+    },
+    "compaction": { "enabled": true, "reserve_tokens": 16384, "keep_recent_tokens": 16384 }
+}"#;
+    let result: Result<Config, _> = serde_json::from_str(json);
+    result.unwrap_err();
+}

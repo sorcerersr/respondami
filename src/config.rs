@@ -594,6 +594,11 @@ pub struct Config {
     /// Defaults to `sdd` when absent; an invalid value is a config error.
     #[serde(default = "default_work_mode")]
     pub mode: WorkMode,
+    /// Reasoning effort for streaming requests: `none`, `minimal`, `low`,
+    /// `medium`, `high`, `xhigh`, or `max`. Defaults to `high` when absent;
+    /// an invalid value is a config error. Cycled with `Ctrl+R`.
+    #[serde(default = "default_thinking_level")]
+    pub thinking_level: crate::provider::ThinkingLevel,
     pub provider: ProviderConfig,
     pub compaction: CompactionConfig,
     #[serde(default)]
@@ -624,6 +629,10 @@ fn default_work_mode() -> WorkMode {
     WorkMode::Sdd
 }
 
+fn default_thinking_level() -> crate::provider::ThinkingLevel {
+    crate::provider::ThinkingLevel::High
+}
+
 fn default_compaction_mode() -> CompactionMode {
     CompactionMode::Vcc
 }
@@ -648,6 +657,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             mode: default_work_mode(),
+            thinking_level: default_thinking_level(),
             provider: ProviderConfig {
                 settings: ProviderSettings::OpenAI(OpenAISettings {
                     url: "http://localhost:8080".to_string(),
@@ -727,6 +737,7 @@ impl Config {
             || raw.get("rtk").is_none()
             || raw.get("loop_detection").is_none()
             || raw.get("mode").is_none()
+            || raw.get("thinking_level").is_none()
             // Review L-31: scope the models check to providers that persist
             // a model list. Autodetecting providers (`llamacpp`,
             // `rustingstrata`) intentionally omit `models`; requiring it would
