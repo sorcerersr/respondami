@@ -59,6 +59,9 @@ enum Behavior {
     Respond(String),
     /// Accept the request and never respond (until the process is killed).
     Hang,
+    /// Require `Authorization: Bearer <key>` on every request; answer
+    /// 401 with the llama.cpp-shaped body otherwise.
+    RequireKey(String),
 }
 
 struct FakeServer {
@@ -100,6 +103,7 @@ fn handle_connection(mut stream: TcpStream, behavior: Arc<Behavior>) {
     }
     let mut content_length = 0usize;
     let mut expect_continue = false;
+    let mut authorization = String::new();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).is_err() {
@@ -108,6 +112,12 @@ fn handle_connection(mut stream: TcpStream, behavior: Arc<Behavior>) {
         let trimmed = line.trim_end();
         if trimmed.is_empty() {
             break;
+        }
+        if let Some(value) = trimmed
+            .strip_prefix("authorization:")
+            .or_else(|| trimmed.strip_prefix("Authorization:"))
+        {
+            authorization = value.trim().to_string();
         }
         if let Some(value) = trimmed
             .get(.."content-length:".len())
@@ -141,6 +151,19 @@ fn handle_connection(mut stream: TcpStream, behavior: Arc<Behavior>) {
         _ => return,
     };
 
+    if let Behavior::RequireKey(key) = behavior.as_ref()
+        && authorization != format!("Bearer {key}")
+    {
+        let body = "{\"error\":{\"message\":\"Invalid API Key\",\"type\":\"authentication_error\",\"code\":401}}";
+        let response = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+        return;
+    }
+
     if method == "GET" && path == "/v1/models" {
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
@@ -155,6 +178,14 @@ fn handle_connection(mut stream: TcpStream, behavior: Arc<Behavior>) {
         match behavior.as_ref() {
             Behavior::Respond(content) => {
                 let body = sse_body(content);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                     Cache-Control: no-cache\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+            Behavior::RequireKey(_) => {
+                let body = sse_body("ok");
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
                      Cache-Control: no-cache\r\nConnection: close\r\n\r\n{body}"
@@ -190,13 +221,21 @@ fn write_config(dir: &Path, provider_type: &str, url: &str, model: Option<&str>)
 }
 
 fn run_headless(cwd: &Path, args: &[&str]) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_respondami"))
-        .arg("run")
-        .args(args)
-        .current_dir(cwd)
-        .env_remove("RESPONDAMI_API_KEY")
-        .output()
-        .expect("spawn respondami run")
+    run_headless_with_key(cwd, args, None)
+}
+
+fn run_headless_with_key(cwd: &Path, args: &[&str], key: Option<&str>) -> std::process::Output {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_respondami"));
+    command.arg("run").args(args).current_dir(cwd);
+    match key {
+        Some(key) => {
+            command.env("RESPONDAMI_API_KEY", key);
+        }
+        None => {
+            command.env_remove("RESPONDAMI_API_KEY");
+        }
+    }
+    command.output().expect("spawn respondami run")
 }
 
 fn stdout_lines(output: &std::process::Output) -> Vec<serde_json::Value> {
@@ -347,6 +386,64 @@ fn autodiscovery_resolves_loaded_model() {
         done_event(&output)["model"],
         "loaded-model",
         "autodiscovery picks the loaded model"
+    );
+}
+
+#[test]
+fn autodiscovery_with_api_key_succeeds() {
+    let server = FakeServer::start(Behavior::RequireKey("1234".to_string()));
+    let dir = TempDir::new().unwrap();
+    let config = write_config(dir.path(), "llamacpp", &server.url, None);
+
+    let output = run_headless_with_key(
+        dir.path(),
+        &[
+            "--task",
+            "say ok",
+            "--config",
+            config.to_str().unwrap(),
+            "--mode",
+            "normal",
+            "--no-global",
+            "--json",
+        ],
+        Some("1234"),
+    );
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        diagnostics(dir.path(), &output)
+    );
+    assert_eq!(done_event(&output)["model"], "loaded-model");
+}
+
+#[test]
+fn autodiscovery_without_key_reports_missing_key_hint() {
+    let server = FakeServer::start(Behavior::RequireKey("1234".to_string()));
+    let dir = TempDir::new().unwrap();
+    let config = write_config(dir.path(), "llamacpp", &server.url, None);
+
+    let output = run_headless(
+        dir.path(),
+        &[
+            "--task",
+            "say ok",
+            "--config",
+            config.to_str().unwrap(),
+            "--mode",
+            "normal",
+            "--no-global",
+            "--json",
+        ],
+    );
+
+    assert_ne!(output.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("no RESPONDAMI_API_KEY was captured"),
+        "{}",
+        diagnostics(dir.path(), &output)
     );
 }
 
