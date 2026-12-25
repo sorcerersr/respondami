@@ -1,13 +1,33 @@
 use crate::config::Config;
 use crate::headless::{
     FALLBACK_CONTEXT_WINDOW, FollowUp, ParseOutcome, RunOutcome, SessionAction, UsageTracker,
-    apply_discovered_model, capture_api_key_env, classify_final_text, parse_run_args,
-    select_discovered_model, session_action, test_captured_api_key, test_set_captured_api_key,
+    apply_discovered_model, capture_api_key_env, classify_final_text, discovery_error_message,
+    parse_run_args, select_discovered_model, session_action, test_captured_api_key,
+    test_set_captured_api_key,
 };
-use crate::provider::DiscoveredModel;
+use crate::provider::{DiscoveredModel, ProviderError};
 use crate::session::Usage;
 use crate::tui::WorkMode;
 use std::path::Path;
+
+#[test]
+fn discovery_error_hints_at_missing_key_on_401() {
+    let error = ProviderError::Http {
+        status: 401,
+        body: "{\"error\":{\"message\":\"Invalid API Key\"}}".to_string(),
+        retry_after: None,
+    };
+    let hinted = discovery_error_message(&error, false);
+    assert!(hinted.contains("RESPONDAMI_API_KEY"), "{hinted}");
+    // With a key captured, a 401 is a wrong key, not a missing one.
+    assert!(!discovery_error_message(&error, true).contains("no RESPONDAMI_API_KEY"));
+    let other = ProviderError::Http {
+        status: 500,
+        body: "boom".to_string(),
+        retry_after: None,
+    };
+    assert!(!discovery_error_message(&other, false).contains("RESPONDAMI_API_KEY"));
+}
 
 fn argv(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| (*s).to_string()).collect()

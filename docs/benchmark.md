@@ -65,6 +65,21 @@ scripts/polyglot.sh --mode sdd --seed 42 --run-dir /tmp/polyglot-sdd
 scripts/polyglot.sh --mode normal --seed 42 --run-dir /tmp/polyglot-normal
 ```
 
+If the server requires an API key, export `RESPONDAMI_API_KEY` first
+(the script forwards it into the container by name only):
+
+```sh
+RESPONDAMI_API_KEY=1234 scripts/polyglot.sh --base-url http://localhost:8080
+```
+
+fish does not support the `VAR=value command` prefix form — use
+`set -x` or `env` instead:
+
+```fish
+set -x RESPONDAMI_API_KEY 1234
+scripts/polyglot.sh --base-url http://localhost:8080
+```
+
 ## Script options
 
 `scripts/polyglot.sh --help` is the source of truth; the table below

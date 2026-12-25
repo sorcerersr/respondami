@@ -35,7 +35,7 @@ use crate::agent::{
 use crate::config::{Config, ModelConfig};
 use crate::history_guard::HistoryGuard;
 use crate::hooks::{HookRegistry, HookSource, load_all_hooks, load_directory_hooks};
-use crate::provider::{DiscoveredModel, ProviderSettings};
+use crate::provider::{DiscoveredModel, ProviderError, ProviderSettings};
 use crate::session::{
     AgentMessage, CompactionEngine, SessionStore, Usage, find_loop_cut_index,
     find_text_loop_cut_index, find_thinking_loop_cut_index,
@@ -487,6 +487,19 @@ fn apply_api_key(config: &mut Config, key: &str) {
         ProviderSettings::LlamaCpp(settings) => settings.api_key = key.to_string(),
         ProviderSettings::RustingStrata(settings) => settings.api_key = key.to_string(),
     }
+}
+
+/// Render a model-discovery failure, hinting at the API key when
+/// the server rejected the request and no key was captured.
+#[must_use]
+pub(crate) fn discovery_error_message(error: &ProviderError, has_key: bool) -> String {
+    let mut message = format!("model discovery failed: {error}");
+    if !has_key && matches!(error, ProviderError::Http { status: 401, .. }) {
+        message.push_str(
+            " (no RESPONDAMI_API_KEY was captured; if the server requires one, set it and re-run)",
+        );
+    }
+    message
 }
 
 /// Record a discovered model as the active model with a `ModelConfig`.
@@ -1481,7 +1494,12 @@ async fn run_headless_inner(args: &RunArgs) -> anyhow::Result<i32> {
         // the run indefinitely.
         let discovered = match tokio::time::timeout_at(deadline, provider.list_models()).await {
             Ok(Ok(discovered)) => discovered,
-            Ok(Err(e)) => return Err(anyhow::anyhow!("model discovery failed: {e}")),
+            Ok(Err(e)) => {
+                return Err(anyhow::anyhow!(
+                    "{}",
+                    discovery_error_message(&e, captured_key.is_some())
+                ));
+            }
             Err(_elapsed) => {
                 if args.json {
                     println!(
