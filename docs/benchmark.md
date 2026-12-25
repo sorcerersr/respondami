@@ -80,6 +80,13 @@ set -x RESPONDAMI_API_KEY 1234
 scripts/polyglot.sh --base-url http://localhost:8080
 ```
 
+If discovery still fails with a 401, the two sides report where the
+key was lost: the script prints `forwarding RESPONDAMI_API_KEY` when
+it sees the variable, and the container warns when it does not. No
+script line means the export is not in the same shell session; a
+script line plus a container warning means the key did not cross the
+podman boundary.
+
 ## Script options
 
 `scripts/polyglot.sh --help` is the source of truth; the table below

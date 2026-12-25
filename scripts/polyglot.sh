@@ -368,6 +368,7 @@ main() {
     )
     # Forward the API key by name only, and only when it is set.
     if [[ "${RESPONDAMI_API_KEY+x}" == "x" ]]; then
+        echo "polyglot.sh: forwarding RESPONDAMI_API_KEY into the container" >&2
         podman_args+=(-e RESPONDAMI_API_KEY)
     fi
     podman_args+=(

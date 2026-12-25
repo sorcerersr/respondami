@@ -46,6 +46,12 @@ use crate::report::write_report;
 use crate::results::{ExperimentIdentity, has_matching_result};
 use crate::runner::{RunConfig, default_executor, persist_result, respondami_bin, run_exercise};
 
+/// Whether `RESPONDAMI_API_KEY` is absent or empty in this process.
+#[must_use]
+fn api_key_missing() -> bool {
+    std::env::var_os("RESPONDAMI_API_KEY").is_none_or(|value| value.is_empty())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match parse_args(&args) {
@@ -83,6 +89,16 @@ fn main() {
 /// loop; only harness-level breakage before the loop (discovery,
 /// run-directory setup, bad flags) returns `Err`.
 fn run(args: RunArgs) -> anyhow::Result<i32> {
+    if api_key_missing() {
+        // The agent applies the key in memory from this environment;
+        // a missing key here means it never crossed the podman
+        // boundary (or the server needs none at all).
+        eprintln!(
+            "polyglot-bench: RESPONDAMI_API_KEY is not set in this process; \
+             if the model server requires an API key, export it before \
+             running scripts/polyglot.sh"
+        );
+    }
     // Agent spawns run with cwd = work_dir, so every path handed to the
     // child must be absolute; canonicalize before deriving exercise dirs.
     let bench = std::fs::canonicalize(&args.bench)
@@ -288,4 +304,35 @@ fn print_usage() {
         defaults.wall_min,
         defaults.seed,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::api_key_missing;
+    use serial_test::serial;
+
+    #[test]
+    #[serial]
+    fn api_key_missing_tracks_env_presence() {
+        let previous = std::env::var_os("RESPONDAMI_API_KEY");
+        // SAFETY: #[serial] test; no other test mutates this variable.
+        unsafe { std::env::remove_var("RESPONDAMI_API_KEY") };
+        assert!(api_key_missing(), "unset");
+        // SAFETY: #[serial] test.
+        unsafe { std::env::set_var("RESPONDAMI_API_KEY", "") };
+        assert!(api_key_missing(), "empty");
+        // SAFETY: #[serial] test.
+        unsafe { std::env::set_var("RESPONDAMI_API_KEY", "1234") };
+        assert!(!api_key_missing(), "set");
+        match previous {
+            Some(value) => {
+                // SAFETY: #[serial] test.
+                unsafe { std::env::set_var("RESPONDAMI_API_KEY", value) }
+            }
+            None => {
+                // SAFETY: #[serial] test.
+                unsafe { std::env::remove_var("RESPONDAMI_API_KEY") }
+            }
+        }
+    }
 }
