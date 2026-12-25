@@ -1,7 +1,7 @@
 # Polyglot benchmark
 
 The polyglot benchmark measures how well Respondami solves the
-[polyglot-benchmark](https://github.com/exercism/polyglot-benchmark)
+[polyglot-benchmark](https://github.com/Aider-AI/polyglot-benchmark)
 exercises — 225 practice exercises across C++, Go, Java, JavaScript,
 Python, and Rust — using each language's native test suite. It follows
 Aider's scoring semantics: one prompt per exercise, up to two tries, and a
@@ -25,7 +25,7 @@ with all six toolchains installed.
   exactly `7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f`:
 
   ```sh
-  git clone https://github.com/exercism/polyglot-benchmark ~/polyglot-benchmark
+  git clone https://github.com/Aider-AI/polyglot-benchmark ~/polyglot-benchmark
   git -C ~/polyglot-benchmark checkout 7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f
   ```
 
