@@ -24,7 +24,7 @@ with all six toolchains installed.
   `http://host.containers.internal:8080`; point `--base-url` at your server
   (a `localhost`/`127.0.0.1` host is rewritten to `host.containers.internal`
   for you). Set `RESPONDAMI_API_KEY` if the server requires one; the key is
-  forwarded into the container by name only and never written to disk.
+  forwarded into the container and never written to disk.
 - **The pinned bench checkout.** Clone polyglot-benchmark and check out
   exactly `7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f`:
 
@@ -66,7 +66,7 @@ scripts/polyglot.sh --mode normal --seed 42 --run-dir /tmp/polyglot-normal
 ```
 
 If the server requires an API key, export `RESPONDAMI_API_KEY` first
-(the script forwards it into the container by name only):
+(the script forwards it into the container):
 
 ```sh
 RESPONDAMI_API_KEY=1234 scripts/polyglot.sh --base-url http://localhost:8080
@@ -84,8 +84,8 @@ If discovery still fails with a 401, the two sides report where the
 key was lost: the script prints `forwarding RESPONDAMI_API_KEY` when
 it sees the variable, and the container warns when it does not. No
 script line means the export is not in the same shell session; a
-script line plus a container warning means the key did not cross the
-podman boundary.
+container warning after a script line means the variable was empty
+or `polyglot-bench` was run directly without the script.
 
 ## Script options
 

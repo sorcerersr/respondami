@@ -366,10 +366,13 @@ main() {
         -v "$bench_dir:/bench:ro"
         -v "$run_dir:/run"
     )
-    # Forward the API key by name only, and only when it is set.
+    # Forward the API key, only when it is set. Pass the value
+    # explicitly: name-only `-e` forwarding did not deliver the
+    # variable in this rootless setup (the podman service can
+    # predate the export and resolve from its own environment).
     if [[ "${RESPONDAMI_API_KEY+x}" == "x" ]]; then
         echo "polyglot.sh: forwarding RESPONDAMI_API_KEY into the container" >&2
-        podman_args+=(-e RESPONDAMI_API_KEY)
+        podman_args+=(-e "RESPONDAMI_API_KEY=$RESPONDAMI_API_KEY")
     fi
     podman_args+=(
         -e "RESPONDAMI_COMMIT=$respondami_commit"

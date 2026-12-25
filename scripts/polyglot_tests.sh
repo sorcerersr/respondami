@@ -99,6 +99,22 @@ else
     fail "dry-run prints builder-stage build and report build"
 fi
 
+# The API key is forwarded with its value explicitly (name-only
+# `-e` forwarding did not deliver it under rootless podman), and
+# omitted entirely when unset.
+key_out="$(RESPONDAMI_API_KEY=testkey "$POLYGLOT" --dry-run 2>&1)"
+if [[ "$key_out" == *"-e RESPONDAMI_API_KEY=testkey"* ]]; then
+    pass "dry-run forwards RESPONDAMI_API_KEY value"
+else
+    fail "dry-run forwards RESPONDAMI_API_KEY value"
+fi
+nokey_out="$("$POLYGLOT" --dry-run 2>&1)"
+if [[ "$nokey_out" != *"-e RESPONDAMI_API_KEY"* ]]; then
+    pass "dry-run omits RESPONDAMI_API_KEY when unset"
+else
+    fail "dry-run omits RESPONDAMI_API_KEY when unset"
+fi
+
 # Wrong-pin refusal: a git repo at any other commit exits non-zero
 # before any build, naming the pinned commit.
 wrong_pin_dir="$(mktemp -d)"
