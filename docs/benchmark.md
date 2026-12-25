@@ -13,7 +13,11 @@ with all six toolchains installed.
 ## Prerequisites
 
 - **Podman** — runs the benchmark container.
-- **cargo** — builds the `respondami` and `polyglot-bench` release binaries.
+- **cargo** and **rustup** — build the `respondami` and `polyglot-bench`
+  release binaries as static musl binaries (the container runs glibc
+  2.35, so host glibc binaries would fail to start inside it).
+- **A musl C compiler** — C dependencies (`aws-lc-sys`) need one:
+  `musl-tools` (Fedora/Debian/Ubuntu) or `musl` (Arch).
 - **git** — used to verify the bench checkout.
 - **A local model server** reachable from the host, e.g. llama.cpp or
   rustingstrata serving an OpenAI-compatible API. The default base URL is

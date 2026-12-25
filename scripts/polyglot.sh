@@ -377,13 +377,24 @@ main() {
     )
     podman_args+=("${harness_args[@]}")
 
+    # The container is buildpack-deps:jammy (glibc 2.35), so host
+    # glibc binaries built here fail to start inside it. Build
+    # statically against musl instead; the binaries then run on any
+    # Linux regardless of the host's glibc version.
+    local target
+    case "$(uname -m)" in
+        x86_64) target=x86_64-unknown-linux-musl ;;
+        aarch64|arm64) target=aarch64-unknown-linux-musl ;;
+        *) echo "polyglot.sh: unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+    esac
+
     if [[ "$dry_run" -eq 1 ]]; then
         # Print the build exactly as executed, including the cd wrapper.
         print_command mkdir -p "$run_dir"
-        printf '+ (cd %s && cargo build --release --target-dir %s/target -p respondami -p polyglot-bench)\n' \
-            "$REPO_ROOT" "$REPO_ROOT"
+        printf '+ (cd %s && cargo build --release --target %s --target-dir %s/target -p respondami -p polyglot-bench)\n' \
+            "$REPO_ROOT" "$target" "$REPO_ROOT"
         print_command mkdir -p "$REPO_ROOT/docker/polyglot/bin"
-        print_command cp "$REPO_ROOT/target/release/respondami" "$REPO_ROOT/target/release/polyglot-bench" "$REPO_ROOT/docker/polyglot/bin/"
+        print_command cp "$REPO_ROOT/target/$target/release/respondami" "$REPO_ROOT/target/$target/release/polyglot-bench" "$REPO_ROOT/docker/polyglot/bin/"
         # The printed cargo build/cp steps are NOT executed in
         # dry-run; a real `podman build` needs bin/ populated first.
         echo "# (dry-run: the cargo build/cp above were only printed; run them before a real podman build)"
@@ -396,12 +407,49 @@ main() {
     check_pin "$bench_dir"
     require_tool podman
     require_tool cargo
+    require_tool rustup
+    rustup target add "$target"
+
+    # C dependencies (aws-lc-sys) need a musl C compiler; fail early
+    # with an install hint instead of a cryptic build-script error.
+    local cc_bin=""
+    local cc_candidate
+    local arch="${target%%-*}"
+    local musl_triple="${arch}-linux-musl"
+    for cc_candidate in "${target}-gcc" "${musl_triple}-gcc" musl-gcc; do
+        if command -v "$cc_candidate" >/dev/null 2>&1; then
+            cc_bin="$cc_candidate"
+            break
+        fi
+    done
+    if [[ -z "$cc_bin" ]]; then
+        local distro_id=""
+        [[ -r /etc/os-release ]] && distro_id="$(. /etc/os-release && printf '%s' "${ID:-}")"
+        case "$distro_id" in
+            fedora|rhel|centos|rocky|almalinux)
+                echo "polyglot.sh: no musl C compiler found; install one with: sudo dnf install -y musl-tools" >&2 ;;
+            debian|ubuntu|pop|mint)
+                echo "polyglot.sh: no musl C compiler found; install one with: sudo apt-get install -y musl-tools" >&2 ;;
+            arch|manjaro)
+                echo "polyglot.sh: no musl C compiler found; install one with: sudo pacman -S musl" >&2 ;;
+            *)
+                echo "polyglot.sh: no musl C compiler found; install ${target}-gcc or musl-gcc for your distro" >&2 ;;
+        esac
+        exit 1
+    fi
+    local target_env="${target//-/_}"
+    export "CC_${target_env}=$cc_bin"
+    if command -v "${musl_triple}-ar" >/dev/null 2>&1; then
+        export "AR_${target_env}=${musl_triple}-ar"
+    elif command -v musl-ar >/dev/null 2>&1; then
+        export "AR_${target_env}=musl-ar"
+    fi
 
     mkdir -p "$run_dir"
 
-    (cd "$REPO_ROOT" && cargo build --release --target-dir "$REPO_ROOT/target" -p respondami -p polyglot-bench)
+    (cd "$REPO_ROOT" && cargo build --release --target "$target" --target-dir "$REPO_ROOT/target" -p respondami -p polyglot-bench)
     mkdir -p "$REPO_ROOT/docker/polyglot/bin"
-    cp "$REPO_ROOT/target/release/respondami" "$REPO_ROOT/target/release/polyglot-bench" \
+    cp "$REPO_ROOT/target/$target/release/respondami" "$REPO_ROOT/target/$target/release/polyglot-bench" \
         "$REPO_ROOT/docker/polyglot/bin/"
 
     podman build -t "$IMAGE" -f "$REPO_ROOT/docker/polyglot/Dockerfile" "$REPO_ROOT/docker/polyglot"
@@ -416,7 +464,7 @@ main() {
     # either the container run or the report step fails the script,
     # so a run that produced no valid results cannot look green.
     set +e
-    "$REPO_ROOT/target/release/polyglot-bench" report --run-dir "$run_dir"
+    "$REPO_ROOT/target/$target/release/polyglot-bench" report --run-dir "$run_dir"
     local report_status
     report_status=$?
     set -e
