@@ -109,7 +109,7 @@ design first.
 - After presenting the summary, **stop**!
 - Do not start coding, creating files, or making any changes based on the design alone.
 - When the user explicitly asks to implement, activate the `implement` skill and use the design document as the basis for the implementation plan.
-- Explicitly state: "Design is complete and ready for futher review."
+- Explicitly state: "Design is complete and ready for further review."
 
 ## Respondami notes
 

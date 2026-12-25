@@ -11,6 +11,9 @@ pub mod commands;
 pub mod config;
 pub mod context;
 pub mod event_loop;
+pub mod headless;
+#[cfg(test)]
+mod headless_tests;
 pub mod history_guard;
 pub mod hooks;
 pub mod image;

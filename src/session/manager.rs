@@ -502,7 +502,47 @@ impl SessionStore {
         let id = uuid::Uuid::new_v4().to_string();
         let filename = format!("{id}.jsonl");
         let path = self.sessions_dir.join(&filename);
+        self.create_session_at(&path, model, context_window, cwd)
+    }
 
+    /// Create a new session at an explicit path and return its ID.
+    ///
+    /// Like [`Self::create_session`] but writes the header to `path` instead
+    /// of a UUID-named file under the sessions directory, creating parent
+    /// directories as needed. Used by headless runs with `--session` so the
+    /// harness controls where the session file lives.
+    ///
+    /// # Errors
+    ///
+    /// - File I/O errors when writing the session header to disk.
+    pub fn create_session_at(
+        &mut self,
+        path: &Path,
+        model: String,
+        context_window: u32,
+        cwd: String,
+    ) -> anyhow::Result<String> {
+        // Refuse to create a second header over an existing session file:
+        // `write_header_new` uses exclusive create, so writing to an
+        // existing path would fail anyway; bail early with a clear
+        // error. Callers that may resume an existing file must load
+        // it instead.
+        // `symlink_metadata` (not `exists`) so a dangling symlink
+        // at `path` also refuses: `write_header_new` would
+        // otherwise follow the link and write into its target.
+        if std::fs::symlink_metadata(path).is_ok() {
+            anyhow::bail!("Session file already exists: {}", path.display());
+        }
+        // Session ids are UUIDs. A caller naming the file
+        // `<uuid>.jsonl` (the `create_session` contract) keeps the
+        // stem as its id; any other name gets a fresh UUID, since
+        // the harness names every session file `session.jsonl`
+        // and a stem-derived id would collide across exercises.
+        let id = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| uuid::Uuid::parse_str(stem).is_ok())
+            .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_string);
         let header = SessionEntry::new_session(
             id.clone(),
             chrono::Utc::now().to_rfc3339(),
@@ -511,17 +551,23 @@ impl SessionStore {
             context_window,
         );
 
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create session dir {}", parent.display()))?;
+        }
+
         // Write the header to disk FIRST, then mutate in-memory state: on I/O
         // failure the store must not hold a header-only phantom session
-        // (review L-25).
-        self.append_entry_to_disk(&header, &path)
+        // (review L-25). Exclusive create closes the check-then-write race
+        // against a concurrent invocation targeting the same path.
+        self.write_header_new(&header, path)
             .with_context(|| format!("Failed to write session header to {}", path.display()))?;
 
         self.entries.clear();
-        self.entries.push(header.clone());
+        self.entries.push(header);
         self.recompute_context_cache();
 
-        self.current_session_path = Some(path);
+        self.current_session_path = Some(path.to_path_buf());
         self.current_session_id = Some(id.clone());
         Ok(id)
     }
@@ -890,6 +936,45 @@ impl SessionStore {
             .find(|id| !id.is_empty())
     }
 
+    /// Drop a trailing unanswered user message, if the session ends
+    /// with one (a turn killed before the agent replied, e.g. by the
+    /// headless wall-clock deadline). Returns whether an entry was
+    /// dropped. Only a main-conversation [`AgentMessage::User`]
+    /// message counts; subagent transcripts and answered turns are
+    /// left untouched.
+    ///
+    /// # Errors
+    ///
+    /// - I/O errors when rewriting the session file to disk.
+    pub fn drop_trailing_user_message(&mut self) -> anyhow::Result<bool> {
+        let is_trailing_user = matches!(
+            self.entries.last(),
+            Some(SessionEntry::Message {
+                message: super::entry::AgentMessage::User { .. },
+                subagent_id: None,
+                ..
+            })
+        );
+        if !is_trailing_user {
+            return Ok(false);
+        }
+        let dropped = self.entries.pop();
+        self.recompute_context_cache();
+        if let Some(ref path) = self.current_session_path
+            && let Err(e) = self.rewrite_session_file(path)
+        {
+            // Roll the pop back so memory and disk stay consistent:
+            // a diverged store would append the next user message
+            // after the one still on disk.
+            if let Some(entry) = dropped {
+                self.entries.push(entry);
+                self.recompute_context_cache();
+            }
+            return Err(e);
+        }
+        Ok(true)
+    }
+
     /// Get the model name from the session header.
     #[must_use]
     pub fn model_name(&self) -> Option<String> {
@@ -1129,6 +1214,19 @@ impl SessionStore {
     fn append_entry_to_disk(&self, entry: &SessionEntry, path: &Path) -> io::Result<()> {
         let json = serde_json::to_string(entry)?;
         let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+        file.write_all(json.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    /// Write a new session header with exclusive create.
+    ///
+    /// Returns an error instead of truncating when `path` appeared
+    /// between the existence check and this write.
+    fn write_header_new(&self, entry: &SessionEntry, path: &Path) -> io::Result<()> {
+        let json = serde_json::to_string(entry)?;
+        let mut file = OpenOptions::new().create_new(true).write(true).open(path)?;
         file.write_all(json.as_bytes())?;
         file.write_all(b"\n")?;
         file.sync_all()?;

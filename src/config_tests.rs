@@ -1,13 +1,71 @@
+use std::os::unix::fs::symlink;
+
 use crate::config::{
     CompactionConfig, CompactionMode, Config, LoopDetectionConfig, ProviderConfig, RtkConfig,
-    UiConfig, VccConfig,
+    UiConfig, VccConfig, canonicalize_via_ancestor, normalize_lexically,
 };
 use crate::provider::{OpenAISettings, ProviderSettings};
 use crate::tui::ThinkingDisplay;
+use tempfile::TempDir;
 
 // ---------------------------------------------------------------------------
 // ProviderConfig deserialization
 // ---------------------------------------------------------------------------
+
+#[test]
+fn canonicalize_via_ancestor_resolves_symlinked_prefix() {
+    let dir = TempDir::new().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    symlink(&real, &link).unwrap();
+    // Missing tail under the symlinked prefix resolves to the real dir.
+    let resolved = canonicalize_via_ancestor(&link.join("sub").join("config.json")).unwrap();
+    assert_eq!(
+        resolved,
+        std::fs::canonicalize(&real)
+            .unwrap()
+            .join("sub")
+            .join("config.json")
+    );
+    // An existing path resolves to itself canonicalized.
+    assert_eq!(
+        canonicalize_via_ancestor(&link).unwrap(),
+        std::fs::canonicalize(&real).unwrap()
+    );
+}
+
+#[test]
+fn canonicalize_via_ancestor_resolves_dotdot_components() {
+    // A `..`-spelled path must normalize before ancestor resolution:
+    // `file_name()` is `None` for `..`, so unnormalized input bails
+    // out entirely instead of resolving through the real directory.
+    let dir = TempDir::new().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(real.join("sub")).unwrap();
+    let spelled = real.join("sub").join("..").join("config.json");
+    let resolved = canonicalize_via_ancestor(&spelled).unwrap();
+    assert_eq!(
+        resolved,
+        std::fs::canonicalize(&real).unwrap().join("config.json")
+    );
+    // `..` above an existing prefix resolves lexically, then through
+    // the ancestor.
+    let spelled = dir
+        .path()
+        .join("real")
+        .join("..")
+        .join("other")
+        .join("config.json");
+    let resolved = canonicalize_via_ancestor(&spelled).unwrap();
+    assert_eq!(
+        resolved,
+        std::fs::canonicalize(dir.path())
+            .unwrap()
+            .join("other")
+            .join("config.json")
+    );
+}
 
 #[test]
 fn provider_config_full() {
@@ -954,4 +1012,99 @@ fn config_thinking_level_invalid_value_is_load_error() {
 }"#;
     let result: Result<Config, _> = serde_json::from_str(json);
     result.unwrap_err();
+}
+
+// ---------------------------------------------------------------------------
+// Config::load_from
+// ---------------------------------------------------------------------------
+
+#[serial_test::serial]
+#[test]
+fn load_creates_default_config_through_symlinked_config_parent() {
+    let dir = TempDir::new().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    symlink(&real, &link).unwrap();
+    let previous = std::env::var_os("XDG_CONFIG_HOME");
+    // SAFETY: serialized via #[serial]; restored before the test ends.
+    unsafe { std::env::set_var("XDG_CONFIG_HOME", &link) };
+    let loaded = Config::load();
+    match previous {
+        Some(value) => {
+            // SAFETY: serialized via #[serial]; restored before the test ends.
+            unsafe { std::env::set_var("XDG_CONFIG_HOME", value) }
+        }
+        None => {
+            // SAFETY: serialized via #[serial]; restored before the test ends.
+            unsafe { std::env::remove_var("XDG_CONFIG_HOME") }
+        }
+    }
+    let loaded = loaded.expect("missing default config through a symlinked parent is created");
+    assert_eq!(loaded.mode, crate::tui::WorkMode::Sdd);
+    assert!(real.join("respondami/config.json").is_file());
+}
+
+#[test]
+fn load_from_round_trips_written_config() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.json");
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&Config::default()).unwrap(),
+    )
+    .unwrap();
+
+    let loaded = Config::load_from(&path).unwrap();
+    assert_eq!(loaded.mode, crate::tui::WorkMode::Sdd);
+    assert_eq!(loaded.provider.active_model, "llama3.2");
+}
+
+#[test]
+fn load_from_missing_non_default_path_is_error() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("does-not-exist.json");
+    Config::load_from(&path).unwrap_err();
+}
+
+#[test]
+fn load_from_malformed_json_is_error() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.json");
+    std::fs::write(&path, "{ not json").unwrap();
+    Config::load_from(&path).unwrap_err();
+}
+
+#[test]
+fn load_from_migrates_in_memory_without_rewriting_file() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.json");
+    // Drop sections whose absence triggers migrate-on-load.
+    let mut raw: serde_json::Value = serde_json::to_value(Config::default()).unwrap();
+    raw.as_object_mut().unwrap().remove("ui");
+    raw.as_object_mut().unwrap().remove("rtk");
+    let content = serde_json::to_string_pretty(&raw).unwrap();
+    std::fs::write(&path, &content).unwrap();
+
+    let loaded = Config::load_from(&path).unwrap();
+    assert_eq!(loaded.mode, crate::tui::WorkMode::Sdd);
+    // The file is untouched: migrations apply in memory only.
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+}
+
+#[test]
+fn normalize_lexically_preserves_leading_dot_dot_runs() {
+    // `PathBuf::pop` removes a trailing `..`, so naive popping
+    // collapses `../../x` to `../x`; leading runs must survive.
+    let normalize = |raw: &str| {
+        normalize_lexically(std::path::Path::new(raw))
+            .to_string_lossy()
+            .into_owned()
+    };
+    assert_eq!(normalize("../../x"), "../../x");
+    assert_eq!(normalize("../../../x"), "../../../x");
+    assert_eq!(normalize("a/../../b"), "../b");
+    assert_eq!(normalize("./a/../b"), "b");
+    assert_eq!(normalize("/a/../../b"), "/b");
+    assert_eq!(normalize("../a/./b"), "../a/b");
 }

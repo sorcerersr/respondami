@@ -1,4 +1,4 @@
-//! Height calculation for ContentBlock variants.
+//! Height calculation for `ContentBlock` variants.
 
 use ratatui::text::Text;
 use unicode_width::UnicodeWidthStr;
@@ -8,6 +8,7 @@ use crate::types::{ContentBlock, ListItem};
 
 /// Compute wrapped height of a `Text` at a given width.
 /// Uses word-boundary wrapping to match ratatui Paragraph with Wrap.
+#[must_use]
 pub fn wrapped_height(text: &Text<'_>, width: usize) -> usize {
     if width == 0 {
         return text.lines.len();
@@ -22,6 +23,7 @@ pub fn wrapped_height(text: &Text<'_>, width: usize) -> usize {
 
 /// Count lines produced by word-boundary wrapping.
 /// Matches ratatui Paragraph with Wrap { trim: true }.
+#[must_use]
 pub fn wrapped_line_count(text: &str, width: usize) -> usize {
     if width == 0 {
         return 1;
@@ -60,6 +62,7 @@ fn list_item_height(item: &ListItem, width: usize) -> usize {
 }
 
 /// Compute column widths for a table given available width.
+#[must_use]
 pub fn compute_col_widths(
     headers: &[String],
     rows: &[Vec<String>],
@@ -134,7 +137,7 @@ pub fn compute_col_widths(
     widths
 }
 
-/// Public entry point for ContentBlock::height.
+/// Public entry point for `ContentBlock::height`.
 pub fn content_block_height(block: &ContentBlock, width: usize, _theme: &dyn MdTheme) -> usize {
     match block {
         ContentBlock::Paragraph { text } => wrapped_height(text, width) + 1,
@@ -181,7 +184,7 @@ pub fn content_block_height(block: &ContentBlock, width: usize, _theme: &dyn MdT
             }
             let num_cols = headers
                 .len()
-                .max(rows.iter().map(|r| r.len()).max().unwrap_or(0));
+                .max(rows.iter().map(std::vec::Vec::len).max().unwrap_or(0));
             if num_cols == 0 {
                 return 1;
             }
@@ -460,7 +463,7 @@ mod tests {
     fn col_widths_zero_cols() {
         let headers: Vec<String> = vec![];
         let widths = compute_col_widths(&headers, &[], 40, 0);
-        assert!(widths.is_empty());
+        assert_eq!(widths, [] as [usize; 0]);
     }
 
     // ─── content_block_height ───
@@ -494,7 +497,7 @@ mod tests {
     #[test]
     fn height_code_block_multiline() {
         let block = ContentBlock::CodeBlock {
-            lang: "".into(),
+            lang: String::new(),
             content: "a\nb\nc".into(),
         };
         assert_eq!(content_block_height(&block, 80, &TestTheme), 7); // 4 + 3
@@ -503,8 +506,8 @@ mod tests {
     #[test]
     fn height_code_block_empty_content() {
         let block = ContentBlock::CodeBlock {
-            lang: "".into(),
-            content: "".into(),
+            lang: String::new(),
+            content: String::new(),
         };
         // Empty content still renders the title row → 4 + 1 = 5
         assert_eq!(content_block_height(&block, 80, &TestTheme), 5);
@@ -516,7 +519,7 @@ mod tests {
         // its wrapped rows, not 1. The TOP|BOTTOM border block keeps the full
         // width as inner width; the 40-char line wraps to 2 rows (20 + 20).
         let block = ContentBlock::CodeBlock {
-            lang: "".into(),
+            lang: String::new(),
             content: "x".repeat(40),
         };
         assert_eq!(content_block_height(&block, 20, &TestTheme), 4 + 2);
@@ -634,11 +637,7 @@ mod tests {
         };
         // parent: 2, child: 2, grandchild: 1 = 5
         let h = content_block_height(&block, 80, &TestTheme);
-        assert!(
-            h >= 5,
-            "Deeply nested list height should be >= 5, got {}",
-            h
-        );
+        assert!(h >= 5, "Deeply nested list height should be >= 5, got {h}");
     }
 
     #[test]

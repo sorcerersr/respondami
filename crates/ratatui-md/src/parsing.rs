@@ -18,6 +18,10 @@ struct ListContext {
 }
 
 /// Markdown renderer that converts pulldown-cmark events to structured content blocks.
+#[expect(
+    missing_debug_implementations,
+    reason = "theme is a trait object without a Debug bound"
+)]
 pub struct MarkdownRenderer<'a> {
     pub theme: &'a dyn MdTheme,
 }
@@ -28,6 +32,7 @@ impl<'a> MarkdownRenderer<'a> {
     }
 
     /// Parse markdown text and return structured content blocks.
+    #[must_use]
     pub fn render(&self, markdown: &str) -> Vec<ContentBlock> {
         let mut options = Options::empty();
         options.insert(Options::ENABLE_STRIKETHROUGH);
@@ -47,6 +52,7 @@ impl<'a> MarkdownRenderer<'a> {
     /// indented code are left untouched — LLM output frequently contains
     /// bullet lists inside code examples, and rewriting those glyphs corrupts
     /// the rendered code.
+    #[must_use]
     pub fn normalize_list_markers(md: &str) -> String {
         let mut in_fence = false;
         let mut fence_marker = "";
@@ -107,14 +113,14 @@ impl<'a> MarkdownRenderer<'a> {
         let mut is_heading = false;
         let mut heading_level: u8 = 0;
         let mut in_link = false;
-        let mut link_url: String = String::new();
-        let mut link_text: String = String::new();
+        let mut link_url = String::new();
+        let mut link_text = String::new();
         let mut in_block_quote = false;
 
         // Block-level state
         let mut in_code_block = false;
-        let mut code_block_lang: String = String::new();
-        let mut code_block_content: String = String::new();
+        let mut code_block_lang = String::new();
+        let mut code_block_content = String::new();
 
         // Table state
         let mut in_table = false;
@@ -122,7 +128,7 @@ impl<'a> MarkdownRenderer<'a> {
         let mut table_headers: Vec<String> = Vec::new();
         let mut table_rows: Vec<Vec<String>> = Vec::new();
         let mut table_current_row: Vec<String> = Vec::new();
-        let mut table_current_cell: String = String::new();
+        let mut table_current_cell = String::new();
         let mut in_table_cell = false;
 
         // List state — stack for nesting
@@ -412,10 +418,8 @@ impl<'a> MarkdownRenderer<'a> {
                         } else {
                             &link_text
                         };
-                        let span = Span::styled(
-                            format!("{} ({})", text, link_url),
-                            self.theme.link_style(),
-                        );
+                        let span =
+                            Span::styled(format!("{text} ({link_url})"), self.theme.link_style());
                         if in_table && in_table_cell {
                             // Link inside a table cell: the label lands in the
                             // cell (review M-29b), not a stray top-level span.
@@ -638,7 +642,7 @@ impl<'a> MarkdownRenderer<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::{Color, Modifier, Style};
+    use ratatui::style::Color;
 
     struct TestTheme;
     impl MdTheme for TestTheme {
@@ -759,12 +763,12 @@ mod tests {
     #[test]
     fn render_h3_through_h6() {
         for (level, prefix) in [(3, "###"), (4, "####"), (5, "#####"), (6, "######")] {
-            let blocks = render(&format!("{} Heading {}", prefix, level));
-            assert_eq!(blocks.len(), 1, "H{} should produce 1 block", level);
+            let blocks = render(&format!("{prefix} Heading {level}"));
+            assert_eq!(blocks.len(), 1, "H{level} should produce 1 block");
             if let ContentBlock::Heading { level: l, .. } = &blocks[0] {
-                assert_eq!(*l, level, "H{} level mismatch", level);
+                assert_eq!(*l, level, "H{level} level mismatch");
             } else {
-                panic!("Expected Heading for H{}", level);
+                panic!("Expected Heading for H{level}");
             }
         }
     }
@@ -800,8 +804,8 @@ mod tests {
         let blocks = render("```\n```\n");
         assert_eq!(blocks.len(), 1);
         if let ContentBlock::CodeBlock { lang, content } = &blocks[0] {
-            assert!(lang.is_empty());
-            assert!(content.is_empty());
+            assert_eq!(lang, "");
+            assert_eq!(content, "");
         } else {
             panic!("Expected CodeBlock");
         }
@@ -825,9 +829,9 @@ mod tests {
     fn render_bold_text() {
         let blocks = render("**bold text**");
         if let ContentBlock::Paragraph { text } = &blocks[0] {
-            assert!(!text.lines.is_empty());
+            assert_ne!(text.lines, [] as [ratatui::prelude::Line<'_>; 0]);
             let spans = &text.lines[0].spans;
-            assert!(!spans.is_empty());
+            assert_ne!(spans.as_slice(), []);
             assert!(
                 spans[0].style.add_modifier(Modifier::BOLD) == spans[0].style,
                 "Should have BOLD modifier"
@@ -841,9 +845,9 @@ mod tests {
     fn render_italic_text() {
         let blocks = render("*italic text*");
         if let ContentBlock::Paragraph { text } = &blocks[0] {
-            assert!(!text.lines.is_empty());
+            assert_ne!(text.lines, [] as [ratatui::prelude::Line<'_>; 0]);
             let spans = &text.lines[0].spans;
-            assert!(!spans.is_empty());
+            assert_ne!(spans.as_slice(), []);
             assert!(
                 spans[0].style.add_modifier(Modifier::ITALIC) == spans[0].style,
                 "Should have ITALIC modifier"
@@ -858,7 +862,7 @@ mod tests {
         let blocks = render("~~deleted~~");
         if let ContentBlock::Paragraph { text } = &blocks[0] {
             let spans = &text.lines[0].spans;
-            assert!(!spans.is_empty());
+            assert_ne!(spans.as_slice(), []);
             assert!(
                 spans[0].style.add_modifier(Modifier::CROSSED_OUT) == spans[0].style,
                 "Should have CROSSED_OUT"
@@ -874,7 +878,7 @@ mod tests {
         let blocks = render("***bold italic***");
         if let ContentBlock::Paragraph { text } = &blocks[0] {
             let spans = &text.lines[0].spans;
-            assert!(!spans.is_empty());
+            assert_ne!(spans.as_slice(), []);
             let s = spans[0].style;
             assert!(s.add_modifier(Modifier::BOLD) == s, "Should have BOLD");
             assert!(s.add_modifier(Modifier::ITALIC) == s, "Should have ITALIC");
@@ -1048,9 +1052,9 @@ mod tests {
     fn normalize_all_bullet_types() {
         let bullets = ['•', '◦', '▪', '■', '●', '○', '◇', '▸'];
         for b in &bullets {
-            let input = format!("{} item", b);
+            let input = format!("{b} item");
             let out = MarkdownRenderer::normalize_list_markers(&input);
-            assert_eq!(out, "- item", "Bullet {:?} not normalized", b);
+            assert_eq!(out, "- item", "Bullet {b:?} not normalized");
         }
     }
 

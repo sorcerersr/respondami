@@ -3,10 +3,10 @@
 use serde_json::json;
 
 use crate::agent::loop_detector::{
-    ARGS_PREVIEW_MAX, DEFAULT_THINKING_SIMILARITY, DEFAULT_THINKING_THRESHOLD, DEFAULT_THINKING_WINDOW, LoopDetector,
-    LoopKind, LoopReport, TextLoopDetector, ThinkingLoopDetector, canonical_args,
-    jaccard_similarity, loop_recovery_prompt, normalize_text, preview_args,
-    text_loop_recovery_prompt, thinking_loop_recovery_prompt, tokenize_thinking,
+    ARGS_PREVIEW_MAX, DEFAULT_THINKING_SIMILARITY, DEFAULT_THINKING_THRESHOLD,
+    DEFAULT_THINKING_WINDOW, LoopDetector, LoopKind, LoopReport, TextLoopDetector,
+    ThinkingLoopDetector, canonical_args, jaccard_similarity, loop_recovery_prompt, normalize_text,
+    preview_args, text_loop_recovery_prompt, thinking_loop_recovery_prompt, tokenize_thinking,
 };
 
 /// Build a detector with the default window/threshold.
@@ -118,10 +118,7 @@ fn preview_args_strips_c1_introducers() {
         r#"{"command":"hiok"}"#
     );
     // Raw C1 introducers.
-    assert_eq!(
-        preview_args("\u{9b}31mhi\u{9d}0;title\u{9c}ok"),
-        "hiok"
-    );
+    assert_eq!(preview_args("\u{9b}31mhi\u{9d}0;title\u{9c}ok"), "hiok");
 }
 
 #[test]

@@ -25,7 +25,7 @@ pub fn render(text: &Text<'static>, area: Rect, buf: &mut Buffer, theme: &dyn Md
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::{Color, Modifier, Style};
+    use ratatui::style::{Color, Modifier};
 
     struct TestTheme;
     impl crate::theme::MdTheme for TestTheme {

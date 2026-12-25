@@ -2039,6 +2039,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "polyglot-bench"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "mimalloc",
+ "respondami",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "tempfile",
+ "walkdir 3.1.0",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

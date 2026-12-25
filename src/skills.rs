@@ -619,6 +619,9 @@ pub fn embedded_skills() -> Vec<Skill> {
             let expanded = expand_includes(content, &[("DESIGN_TEMPLATE.md", REFINE_TEMPLATE)]);
             parse_embedded_skill(name, &expanded)
         })
+        // Same empty-description gate as directory-loaded skills
+        // (see `load_skills_from_dir`).
+        .filter(|skill| !skill.description.is_empty())
         .collect()
 }
 
@@ -702,12 +705,38 @@ fn parse_embedded_skill(name: &str, content: &str) -> Skill {
 /// descriptions are excluded from the returned vec but diagnostics are kept.
 #[must_use]
 pub fn load_skills(config_dir: &Path, cwd: &Path) -> (Vec<Skill>, Vec<SkillDiagnostic>) {
-    let global_dir = config_dir.join("skills");
-    let project_dir = cwd.join(".respondami").join("skills");
+    merge_skills(
+        embedded_skills(),
+        Some(&config_dir.join("skills")),
+        &cwd.join(".respondami").join("skills"),
+    )
+}
 
-    let embedded = embedded_skills();
-    let global_results = load_skills_from_dir(&global_dir, SkillSource::Global);
-    let project_results = load_skills_from_dir(&project_dir, SkillSource::Project);
+/// Load embedded and project-local skills only, skipping user-global skills.
+///
+/// Same merge and collision rules as [`load_skills`], minus the global
+/// (`<config_dir>/skills`) source. Used by headless runs with `--no-global`
+/// so a benchmark exercise cannot be influenced by the host user's skills.
+#[must_use]
+pub fn load_skills_local(cwd: &Path) -> (Vec<Skill>, Vec<SkillDiagnostic>) {
+    merge_skills(
+        embedded_skills(),
+        None,
+        &cwd.join(".respondami").join("skills"),
+    )
+}
+
+/// Merge embedded, project, and (optionally) global skills in priority
+/// order, applying the R-12 collision rule.
+fn merge_skills(
+    embedded: Vec<Skill>,
+    global_dir: Option<&Path>,
+    project_dir: &Path,
+) -> (Vec<Skill>, Vec<SkillDiagnostic>) {
+    let global_results = global_dir
+        .map(|dir| load_skills_from_dir(dir, SkillSource::Global))
+        .unwrap_or_default();
+    let project_results = load_skills_from_dir(project_dir, SkillSource::Project);
 
     let mut all_diagnostics: Vec<SkillDiagnostic> = Vec::new();
 

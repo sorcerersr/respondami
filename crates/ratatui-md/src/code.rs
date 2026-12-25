@@ -24,7 +24,7 @@ pub fn render(lang: &str, content: &str, area: Rect, buf: &mut Buffer, theme: &d
     if inner.width > 0 && inner.height > 0 {
         let title = if lang.is_empty() { "Code" } else { lang };
         let mut lines: Vec<Line> = vec![Line::from(Span::styled(
-            format!(" {} ", title),
+            format!(" {title} "),
             Style::default().fg(theme.text_dim_color()),
         ))];
         lines.extend(
@@ -41,7 +41,7 @@ pub fn render(lang: &str, content: &str, area: Rect, buf: &mut Buffer, theme: &d
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::{Color, Modifier, Style};
+    use ratatui::style::{Color, Modifier};
 
     struct TestTheme;
     impl crate::theme::MdTheme for TestTheme {
@@ -160,7 +160,7 @@ mod tests {
         // block keeps the full width as inner width, so 40 chars at width 20
         // wrap to 2 rows of 20.
         let block = crate::ContentBlock::CodeBlock {
-            lang: "".into(),
+            lang: String::new(),
             content: "x".repeat(40),
         };
         let height = crate::height::content_block_height(&block, 20, &TestTheme);

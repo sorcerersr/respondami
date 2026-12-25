@@ -62,7 +62,7 @@ lto = true
 opt-level = "s"
 strip = true
 
-[lints.rust]
+[workspace.lints.rust]
 ambiguous_negative_literals = "warn"
 missing_debug_implementations = "warn"
 redundant_imports = "warn"
@@ -71,7 +71,7 @@ trivial_numeric_casts = "warn"
 unsafe_op_in_unsafe_fn = "warn"
 unused_lifetimes = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 cargo = { level = "warn", priority = -1 }
 multiple_crate_versions = "allow"
 complexity = { level = "warn", priority = -1 }
@@ -141,3 +141,6 @@ missing_fields_in_debug = "allow"
 many_single_char_names = "allow"
 match_same_arms = "allow"
 manual_let_else = "allow"
+
+[lints]
+workspace = true

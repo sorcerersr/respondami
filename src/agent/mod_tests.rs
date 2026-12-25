@@ -319,7 +319,10 @@ fn build_system_prompt_drops_replaced_style_lines() {
         "explain what you're doing briefly",
         "summarize what you did",
     ] {
-        assert!(!prompt.contains(replaced), "prompt still contains replaced line: {replaced}");
+        assert!(
+            !prompt.contains(replaced),
+            "prompt still contains replaced line: {replaced}"
+        );
     }
     // Non-style guidelines are preserved verbatim.
     for preserved in [
@@ -330,7 +333,10 @@ fn build_system_prompt_drops_replaced_style_lines() {
         "If a tool call fails, analyze the error",
         "not in thinking/reasoning blocks",
     ] {
-        assert!(prompt.contains(preserved), "prompt missing preserved guideline: {preserved}");
+        assert!(
+            prompt.contains(preserved),
+            "prompt missing preserved guideline: {preserved}"
+        );
     }
 }
 

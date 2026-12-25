@@ -68,8 +68,7 @@ mod tests {
             assert_ne!(
                 cell.bg,
                 Color::Reset,
-                "Cell index {} has no background — terminal bg bleeding through",
-                i
+                "Cell index {i} has no background — terminal bg bleeding through"
             );
         }
     }

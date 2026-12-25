@@ -51,7 +51,7 @@ fn render_inner(
             if ordered {
                 format!("{}{}. ", prefix, start + i as u32).width()
             } else {
-                format!("{}• ", prefix).width()
+                format!("{prefix}• ").width()
             }
         })
         .max()
@@ -81,7 +81,7 @@ fn render_inner(
         let bullet = if ordered {
             format!("{}{}. ", prefix, start + i as u32)
         } else {
-            format!("{}• ", prefix)
+            format!("{prefix}• ")
         };
 
         // Build lines: first line has bullet, continuation lines have indent
@@ -161,7 +161,7 @@ fn list_item_text_height(item: &ListItem, text_width: usize) -> usize {
 }
 
 /// Height of a list item including its text and children.
-/// Used for total height calculation (e.g., for height() queries).
+/// Used for total height calculation (e.g., for `height()` queries).
 fn list_item_render_height(item: &ListItem, text_width: usize) -> usize {
     let text_h = list_item_text_height(item, text_width);
     let children_h: usize = item
@@ -469,7 +469,7 @@ mod tests {
             checked: None,
         };
         let h = list_item_text_height(&item, 40);
-        assert!(h >= 2, "Long text should wrap: height={}", h);
+        assert!(h >= 2, "Long text should wrap: height={h}");
     }
 
     #[test]

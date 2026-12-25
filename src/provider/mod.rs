@@ -121,6 +121,35 @@ pub enum ThinkingLevel {
 }
 
 impl ThinkingLevel {
+    /// Lowercase token used on the CLI and in generated configs.
+    #[must_use]
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    /// Parse a [`token`](Self::token) back into a level.
+    #[must_use]
+    pub fn from_token(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "minimal" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" => Some(Self::XHigh),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
     /// Canonical order position (0 = `none` .. 6 = `max`), used for clamping
     /// and step-down comparisons.
     #[must_use]

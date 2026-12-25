@@ -15,6 +15,7 @@ use unicode_width::UnicodeWidthStr;
 use super::panel_overlay::PANEL_BORDER;
 
 /// A dropdown list for autocomplete popups.
+#[derive(Debug)]
 pub struct AutocompletePopup {
     /// Items to display.
     items: Vec<String>,
@@ -66,6 +67,7 @@ impl Default for AutocompletePopup {
 
 impl AutocompletePopup {
     /// Create a new `AutocompletePopup`.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             items: Vec::new(),
@@ -95,6 +97,7 @@ impl AutocompletePopup {
     }
 
     /// Set the items to display.
+    #[must_use]
     pub fn items(mut self, items: Vec<String>) -> Self {
         self.items = items;
         self
@@ -104,6 +107,7 @@ impl AutocompletePopup {
     /// When set, these are rendered in place of the plain `items`, which is
     /// kept only for count/width purposes. The caller is responsible for
     /// including the selection arrow and background in each `Line`.
+    #[must_use]
     pub fn items_styled(mut self, items: Vec<Line<'static>>) -> Self {
         self.styled_items = Some(items);
         self
@@ -118,102 +122,119 @@ impl AutocompletePopup {
     }
 
     /// Set the selected item index.
+    #[must_use]
     pub fn selected(mut self, selected: usize) -> Self {
         self.selected = selected;
         self
     }
 
     /// Set the virtual scroll offset.
+    #[must_use]
     pub fn scroll_offset(mut self, offset: usize) -> Self {
         self.scroll_offset = offset;
         self
     }
 
     /// Set the anchor column (x position).
+    #[must_use]
     pub fn anchor_col(mut self, col: u16) -> Self {
         self.anchor_col = col;
         self
     }
 
     /// Set the anchor row (y position).
+    #[must_use]
     pub fn anchor_row(mut self, row: u16) -> Self {
         self.anchor_row = row;
         self
     }
 
     /// Set the maximum height.
+    #[must_use]
     pub fn max_height(mut self, height: usize) -> Self {
         self.max_height = height;
         self
     }
 
     /// Set the minimum width.
+    #[must_use]
     pub fn min_width(mut self, width: usize) -> Self {
         self.min_width = width;
         self
     }
 
     /// Set the maximum width.
+    #[must_use]
     pub fn max_width(mut self, width: usize) -> Self {
         self.max_width = width;
         self
     }
 
     /// Set centered mode. When true, the popup uses the full provided area.
+    #[must_use]
     pub fn centered(mut self, centered: bool) -> Self {
         self.centered = centered;
         self
     }
 
     /// Set front-truncation mode. When true, truncate items from front with `…`.
+    #[must_use]
     pub fn truncate_front(mut self, truncate: bool) -> Self {
         self.truncate_front = truncate;
         self
     }
 
     /// Set the maximum display width before front-truncation kicks in.
+    #[must_use]
     pub fn truncate_max_width(mut self, width: usize) -> Self {
         self.truncate_max_width = width;
         self
     }
 
     /// Set an optional footer line rendered below the item list.
+    #[must_use]
     pub fn footer(mut self, footer: Line<'static>) -> Self {
         self.footer = Some(footer);
         self
     }
 
     /// Set the border style.
+    #[must_use]
     pub fn border_style(mut self, style: Style) -> Self {
         self.border_style = style;
         self
     }
 
     /// Set the title style.
+    #[must_use]
     pub fn title_style(mut self, style: Style) -> Self {
         self.title_style = style;
         self
     }
 
     /// Set the content background color.
+    #[must_use]
     pub fn content_bg(mut self, color: ratatui::style::Color) -> Self {
         self.content_bg = color;
         self
     }
 
     /// Set the text color.
+    #[must_use]
     pub fn text_color(mut self, color: ratatui::style::Color) -> Self {
         self.text_color = color;
         self
     }
 
     /// Set the accent color.
+    #[must_use]
     pub fn accent_color(mut self, color: ratatui::style::Color) -> Self {
         self.accent_color = color;
         self
     }
 
     /// Set the title text.
+    #[must_use]
     pub fn title(mut self, title: &str) -> Self {
         self.title = title.to_string();
         self
@@ -223,6 +244,7 @@ impl AutocompletePopup {
     ///
     /// Only used when `centered` is false. When centered, the caller provides
     /// the area directly.
+    #[must_use]
     pub fn area(&self, terminal_width: u16, _terminal_height: u16) -> Option<Rect> {
         if self.item_count() == 0 {
             return None;
@@ -236,7 +258,7 @@ impl AutocompletePopup {
         let longest = self
             .items
             .iter()
-            .map(|item| item.len())
+            .map(std::string::String::len)
             .max()
             .unwrap_or(self.min_width);
         let popup_width = (longest + 2).clamp(self.min_width, self.max_width) as u16;
@@ -267,6 +289,7 @@ impl AutocompletePopup {
     }
 
     /// Calculate the height of the widget.
+    #[must_use]
     pub fn height(&self) -> usize {
         let visible = self.item_count().min(self.max_height);
         let footer_height = if self.footer.is_some() { 2 } else { 0 };
@@ -275,6 +298,7 @@ impl AutocompletePopup {
 
     /// Truncate a string from the front if it exceeds `max_width`, preserving
     /// the rightmost characters. Prepends `…` to indicate truncation.
+    #[must_use]
     pub fn truncate_front_str(s: &str, max_width: usize) -> String {
         let display_width = s.width();
         if display_width <= max_width {
@@ -344,7 +368,7 @@ impl AutocompletePopup {
                         item.clone()
                     };
 
-                let display = format!("{}{}", arrow, display_item);
+                let display = format!("{arrow}{display_item}");
 
                 let style = if is_selected {
                     Style::default()
@@ -361,7 +385,7 @@ impl AutocompletePopup {
         // Fill remaining rows
         while lines.len() < content_rows {
             lines.push(Line::from(Span::styled(
-                "".to_string(),
+                String::new(),
                 Style::default().bg(self.content_bg),
             )));
         }
@@ -510,12 +534,15 @@ mod tests {
         assert_eq!(buf[(1, 1)].symbol(), "→");
         // Content should contain ellipsis
         let row_text: String = (0..24)
-            .map(|x| buf.cell((x, 1)).map(|c| c.symbol()).unwrap_or(""))
+            .map(|x| {
+                buf.cell((x, 1))
+                    .map(ratatui::buffer::Cell::symbol)
+                    .unwrap_or("")
+            })
             .collect();
         assert!(
             row_text.contains("…"),
-            "Expected ellipsis in rendered row, got: {}",
-            row_text
+            "Expected ellipsis in rendered row, got: {row_text}"
         );
     }
 
@@ -544,10 +571,19 @@ mod tests {
         let mut buf = Buffer::empty(area);
         popup.render_into(area, &mut buf);
         // Row 1 (y=1): `●` at x=3, name starts at x=5 (line = "  ● coder-27b").
-        assert_eq!(buf.cell((3, 1)).map(|c| c.symbol()), Some("●"));
-        assert_eq!(buf.cell((5, 1)).map(|c| c.symbol()), Some("c"));
+        assert_eq!(
+            buf.cell((3, 1)).map(ratatui::buffer::Cell::symbol),
+            Some("●")
+        );
+        assert_eq!(
+            buf.cell((5, 1)).map(ratatui::buffer::Cell::symbol),
+            Some("c")
+        );
         // Row 2 (y=2): `○` at x=3, `◉` after the name.
-        assert_eq!(buf.cell((3, 2)).map(|c| c.symbol()), Some("○"));
+        assert_eq!(
+            buf.cell((3, 2)).map(ratatui::buffer::Cell::symbol),
+            Some("○")
+        );
         // The vision icon `◉` should be present somewhere in row 2.
         let row2: String = (0..20)
             .map(|x| {

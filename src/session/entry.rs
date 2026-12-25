@@ -181,7 +181,7 @@ pub struct ToolCall {
 }
 
 /// Token usage from an LLM response.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Usage {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,

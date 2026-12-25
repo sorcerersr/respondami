@@ -8,7 +8,7 @@ use anyhow::Context;
 use serde::ser::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::provider::{LlamaCppSettings, OpenAISettings, ProviderSettings, RustingStrataSettings};
 use crate::tui::{HookDisplay, ThinkingDisplay, WorkMode};
@@ -688,6 +688,92 @@ impl Default for Config {
     }
 }
 
+/// Resolve `.` and `..` components lexically, without touching the
+/// filesystem or following symlinks. A `..` pops the previous normal
+/// component; a leading `..` on a relative path is preserved.
+#[must_use]
+pub fn normalize_lexically(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // `PathBuf::pop` also removes a trailing `..`, so
+                // decide from the last component instead: pop only
+                // a normal component; preserve leading `..` runs on
+                // relative paths.
+                let last_is_normal = out
+                    .components()
+                    .next_back()
+                    .is_some_and(|last| matches!(last, Component::Normal(_)));
+                if last_is_normal {
+                    out.pop();
+                } else if !out.is_absolute() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Follow a symlink at `path` itself (bounded against loops),
+/// joining relative targets against the link's parent. Returns
+/// `path` unchanged when it is not a symlink. Used when the path
+/// does not exist (a dangling link) so identity comparisons see
+/// the link target rather than the link name.
+fn resolve_link_tail(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    // 16 hops: safely below the kernel's ELOOP limit (40 on
+    // Linux). On overflow the partially resolved path is returned
+    // and callers fall back to the lexical comparison.
+    for _ in 0..16 {
+        let Ok(metadata) = fs::symlink_metadata(&current) else {
+            return current;
+        };
+        if !metadata.file_type().is_symlink() {
+            return current;
+        }
+        let Ok(target) = fs::read_link(&current) else {
+            return current;
+        };
+        current = if target.is_absolute() {
+            target
+        } else {
+            current
+                .parent()
+                .map_or(target.clone(), |parent| parent.join(target))
+        };
+    }
+    current
+}
+
+/// Canonicalize `path` via its nearest existing ancestor: resolve
+/// the ancestor (following symlinks) and re-join the non-existent
+/// remainder. Returns `None` when no ancestor canonicalizes.
+/// `path` is normalized lexically first, so `.`/`..` components
+/// never reach the remainder collection (where `file_name()` is
+/// `None` for them).
+#[must_use]
+pub fn canonicalize_via_ancestor(path: &Path) -> Option<PathBuf> {
+    let normalized = normalize_lexically(path);
+    let mut current = normalized.as_path();
+    let mut remainder: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(base) = fs::canonicalize(current) {
+            let mut resolved = base;
+            for component in remainder.iter().rev() {
+                resolved.push(component);
+            }
+            return Some(resolved);
+        }
+        remainder.push(current.file_name()?.to_os_string());
+        current = current.parent()?;
+    }
+}
+
 impl Config {
     /// Get the config directory path ($`XDG_CONFIG_HOME/respondami` or ~/.config/respondami).
     ///
@@ -714,20 +800,87 @@ impl Config {
     /// exist, creates it with default settings. Performs a migrate-on-load pass
     /// to add newer config sections (ui, rtk, retry) to legacy files.
     ///
+    /// Note: the missing-file and migration writes target the loaded
+    /// path directly (via [`Self::load_from`]) and do not honor the
+    /// test-only `config_path_override` seam — only [`Self::save`]
+    /// does. Tests that set the override must call `save()` rather
+    /// than `load()` on a missing file.
+    ///
     /// # Errors
     ///
     /// - File I/O errors when reading or writing the config file.
     /// - JSON parse errors if the config file is malformed.
     /// - Validation errors (see [`Self::validate`]).
     pub fn load() -> anyhow::Result<Self> {
-        let path = Self::config_path();
+        Self::load_from(&Self::config_path())
+    }
+
+    /// Load config from an explicit path, with the same parse, validate, and
+    /// migrate-on-load behavior as [`Self::load`].
+    ///
+    /// When `path` is the default config path, a missing file is created with
+    /// defaults and migrations are written back. For any other path a missing
+    /// file is an error and migrations are applied in memory only — the file
+    /// is never rewritten, so callers can load generated configs safely.
+    ///
+    /// # Errors
+    ///
+    /// - File I/O errors when reading (or writing back, for the default path) the config file.
+    /// - JSON parse errors if the config file is malformed.
+    /// - Validation errors (see [`Self::validate`]).
+    pub fn load_from(path: &Path) -> anyhow::Result<Self> {
+        // Compare canonical spellings when both paths exist, so a
+        // symlinked or `./`-prefixed spelling of the default config
+        // still gets default-path semantics. When the file is missing
+        // canonicalization fails, so absolutize `path` against the
+        // current directory before the lexical fallback — otherwise a
+        // relative spelling of the default config would bail instead
+        // of creating defaults.
+        let canonical_pair = (
+            fs::canonicalize(path),
+            fs::canonicalize(Self::config_path()),
+        );
+        let is_default_path = if let (Ok(canonical), Ok(default)) = canonical_pair {
+            canonical == default
+        } else {
+            // A dangling symlink at the path itself canonicalizes
+            // only its parent, leaving the link name in the tail —
+            // resolve the link target lexically first so loading
+            // through a dangling default-config symlink still gets
+            // default-path semantics. Absolutize the default side
+            // the same way: `config_path()` may be relative when
+            // neither `HOME` nor `XDG_CONFIG_HOME` is set, and a
+            // relative fallback would never equal the absolute
+            // `resolved` side.
+            let absolutize = |candidate: &Path| -> PathBuf {
+                let resolved = resolve_link_tail(candidate);
+                if resolved.is_absolute() {
+                    resolved
+                } else {
+                    std::env::current_dir()
+                        .map(|cwd| cwd.join(&resolved))
+                        .unwrap_or(resolved)
+                }
+            };
+            let resolved = canonicalize_via_ancestor(&absolutize(path))
+                .unwrap_or_else(|| normalize_lexically(&absolutize(path)));
+            let default_resolved = canonicalize_via_ancestor(&absolutize(&Self::config_path()))
+                .unwrap_or_else(|| normalize_lexically(&absolutize(&Self::config_path())));
+            resolved == default_resolved
+        };
         if !path.exists() {
-            let config = Self::default();
-            config.save()?;
-            return Ok(config);
+            if is_default_path {
+                let config = Self::default();
+                // `save_to(path)`, not `save()`: the test-only
+                // `config_path_override` seam must not redirect
+                // the write away from the loaded path.
+                config.save_to(path)?;
+                return Ok(config);
+            }
+            anyhow::bail!("Config file not found: {}", path.display());
         }
 
-        let content = fs::read_to_string(&path)
+        let content = fs::read_to_string(path)
             .with_context(|| format!("Failed to read config {}", path.display()))?;
 
         // Check if the raw JSON has newer sections (for migrate-on-load)
@@ -782,9 +935,13 @@ impl Config {
             needs_save = true;
         }
 
-        // Migrate: write defaults if newer sections were absent
-        if needs_save {
-            config.save()?;
+        // Migrate: write defaults if newer sections were absent. Only for
+        // the default config path — a generated `--config` file must not be
+        // rewritten by a headless run (the migrated values are returned in
+        // memory instead). Write back to the loaded `path` directly so the
+        // `config_path_override` test seam cannot redirect the migration.
+        if needs_save && is_default_path {
+            config.save_to(path)?;
         }
         Ok(config)
     }
@@ -804,6 +961,22 @@ impl Config {
             .config_path_override
             .clone()
             .unwrap_or_else(Self::config_path);
+        self.save_to(&path)
+    }
+
+    /// Save config to `path` as pretty-printed JSON.
+    ///
+    /// # Errors
+    ///
+    /// - Directory creation fails if the config path parent is not writable.
+    /// - Serialization fails if the config contains non-serializable values.
+    /// - File write fails due to I/O errors.
+    fn save_to(&self, path: &Path) -> anyhow::Result<()> {
+        // Write through a symlink instead of replacing it: `rename`
+        // would swap the link itself for a regular file, leaving the
+        // real config stale on the next load.
+        let target = resolve_link_tail(path);
+        let path = target.as_path();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).context("Failed to create config dir")?;
         }
@@ -818,7 +991,7 @@ impl Config {
             .with_context(|| format!("Failed to write temp config {}", tmp_path.display()))?;
         file.sync_all()
             .with_context(|| format!("Failed to sync temp config {}", tmp_path.display()))?;
-        if let Err(e) = fs::rename(&tmp_path, &path) {
+        if let Err(e) = fs::rename(&tmp_path, path) {
             // Best-effort cleanup of the temp file on rename failure.
             let _ = fs::remove_file(&tmp_path);
             return Err(anyhow::Error::new(e).context(format!(

@@ -619,3 +619,40 @@ fn parse_skill_no_hooks_backward_compatible() {
     assert_eq!(skill.hooks.len(), 0);
     assert_eq!(diagnostics.len(), 0);
 }
+
+#[test]
+fn load_skills_local_excludes_global_skills() {
+    let config_dir = TempDir::new().unwrap();
+    let cwd = TempDir::new().unwrap();
+
+    let global_skills = config_dir.path().join("skills").join("global-only");
+    fs::create_dir_all(&global_skills).unwrap();
+    fs::write(
+        global_skills.join("SKILL.md"),
+        "---\nname: global-only\ndescription: Only global\n---\nBody.",
+    )
+    .unwrap();
+
+    let project_skills = cwd
+        .path()
+        .join(".respondami")
+        .join("skills")
+        .join("project-only");
+    fs::create_dir_all(&project_skills).unwrap();
+    fs::write(
+        project_skills.join("SKILL.md"),
+        "---\nname: project-only\ndescription: Only project\n---\nBody.",
+    )
+    .unwrap();
+
+    // `load_skills` sees both sources plus the embedded skills.
+    let (all_skills, _) = load_skills(config_dir.path(), cwd.path());
+    assert!(all_skills.iter().any(|s| s.name == "global-only"));
+    assert!(all_skills.iter().any(|s| s.name == "project-only"));
+
+    // `load_skills_local` drops the global source but keeps project + embedded.
+    let (local_skills, _) = load_skills_local(cwd.path());
+    assert!(!local_skills.iter().any(|s| s.name == "global-only"));
+    assert!(local_skills.iter().any(|s| s.name == "project-only"));
+    assert!(local_skills.iter().any(|s| s.name == "refine"));
+}

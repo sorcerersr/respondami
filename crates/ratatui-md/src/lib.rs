@@ -31,14 +31,14 @@ pub use types::{
     wrapped_height, wrapped_line_count,
 };
 
-/// Render a single ContentBlock into a Rect area using a Buffer.
+/// Render a single `ContentBlock` into a Rect area using a Buffer.
 pub fn render_block(
     block: &ContentBlock,
     area: ratatui::layout::Rect,
     buf: &mut ratatui::buffer::Buffer,
     theme: &dyn MdTheme,
 ) {
-    types::render_block(block, area, buf, theme)
+    types::render_block(block, area, buf, theme);
 }
 
 // ─── Tests ───
@@ -49,7 +49,7 @@ mod tests {
     use pulldown_cmark::Options;
     use ratatui::style::{Color, Style};
 
-    /// Minimal MdTheme implementation for tests.
+    /// Minimal `MdTheme` implementation for tests.
     struct TestTheme;
 
     impl MdTheme for TestTheme {
@@ -128,13 +128,11 @@ mod tests {
             for row in rows {
                 assert!(
                     !row.iter().any(|c| c == "Name"),
-                    "Header 'Name' found in data row: {:?}",
-                    row
+                    "Header 'Name' found in data row: {row:?}"
                 );
                 assert!(
                     !row.iter().any(|c| c == "Value"),
-                    "Header 'Value' found in data row: {:?}",
-                    row
+                    "Header 'Value' found in data row: {row:?}"
                 );
             }
             assert_eq!(rows.len(), 2);
@@ -182,8 +180,7 @@ mod tests {
                 .unwrap();
             assert!(
                 height >= 5,
-                "Table height should accommodate borders and rows: {}",
-                height
+                "Table height should accommodate borders and rows: {height}"
             );
             assert_eq!(headers.len(), 2);
             assert_eq!(rows.len(), 1);
@@ -210,8 +207,7 @@ mod tests {
         });
         assert!(
             has_list,
-            "Normalized markdown should parse as list: {}",
-            normalized
+            "Normalized markdown should parse as list: {normalized}"
         );
     }
 
@@ -234,8 +230,7 @@ mod tests {
             .collect();
         assert!(
             !list_blocks.is_empty(),
-            "Expected at least 1 list block, got:\n{:?}",
-            result
+            "Expected at least 1 list block, got:\n{result:?}"
         );
 
         if let ContentBlock::List { items, .. } = list_blocks[0] {
@@ -263,8 +258,7 @@ mod tests {
             .collect();
         assert!(
             !list_blocks.is_empty(),
-            "Expected list block, got: {:?}",
-            result
+            "Expected list block, got: {result:?}"
         );
 
         if let ContentBlock::List { items, .. } = list_blocks[0] {
@@ -277,7 +271,7 @@ mod tests {
                     .iter()
                     .flat_map(|l| l.spans.iter().map(|s| &*s.content))
                     .collect();
-                assert!(!text.is_empty(), "Item {} has empty text", i);
+                assert!(!text.is_empty(), "Item {i} has empty text");
             }
             assert!(
                 items[0]
@@ -344,7 +338,7 @@ mod tests {
                     .contains("Beta")
             );
         } else {
-            panic!("Expected ordered list block, got: {:?}", result);
+            panic!("Expected ordered list block, got: {result:?}");
         }
     }
 
@@ -368,11 +362,10 @@ mod tests {
                 .collect();
             assert!(
                 text.contains("cargo test"),
-                "Item text should contain inline code: {}",
-                text
+                "Item text should contain inline code: {text}"
             );
         } else {
-            panic!("Expected list block, got: {:?}", result);
+            panic!("Expected list block, got: {result:?}");
         }
     }
 
@@ -392,8 +385,7 @@ mod tests {
         assert_eq!(
             list_blocks.len(),
             1,
-            "Expected 1 list block, got: {:?}",
-            result
+            "Expected 1 list block, got: {result:?}"
         );
 
         if let ContentBlock::List {
@@ -402,12 +394,7 @@ mod tests {
             ..
         } = list_blocks[0]
         {
-            assert_eq!(
-                items.len(),
-                2,
-                "Expected 2 top-level items, got: {:?}",
-                items
-            );
+            assert_eq!(items.len(), 2, "Expected 2 top-level items, got: {items:?}");
             // Item 1 should have 3 children
             assert_eq!(
                 items[0].children.len(),
@@ -431,8 +418,7 @@ mod tests {
                 .collect();
             assert!(
                 item1_text.contains("First main point"),
-                "Item 1 text: {}",
-                item1_text
+                "Item 1 text: {item1_text}"
             );
             let item2_text: String = items[1]
                 .text
@@ -442,8 +428,7 @@ mod tests {
                 .collect();
             assert!(
                 item2_text.contains("Second main point"),
-                "Item 2 text: {}",
-                item2_text
+                "Item 2 text: {item2_text}"
             );
             // Check children texts
             for (i, child) in items[0].children.iter().enumerate() {
@@ -453,7 +438,7 @@ mod tests {
                     .iter()
                     .flat_map(|l| l.spans.iter().map(|s| &*s.content))
                     .collect();
-                assert!(!text.is_empty(), "Child {} of item 1 has empty text", i);
+                assert!(!text.is_empty(), "Child {i} of item 1 has empty text");
             }
             assert_eq!(
                 items[0].children[0]
@@ -474,7 +459,7 @@ mod tests {
                 "Item X"
             );
         } else {
-            panic!("Expected ordered list block, got: {:?}", result);
+            panic!("Expected ordered list block, got: {result:?}");
         }
     }
 
@@ -589,9 +574,7 @@ mod tests {
         let h_wide = block.height(80, &TestTheme);
         assert!(
             h_narrow > h_wide,
-            "narrow table should be taller: {} > {}",
-            h_narrow,
-            h_wide
+            "narrow table should be taller: {h_narrow} > {h_wide}"
         );
     }
 
@@ -698,7 +681,7 @@ mod tests {
         let headers: Vec<String> = vec![];
         let rows: Vec<Vec<String>> = vec![];
         let widths = compute_col_widths(&headers, &rows, 40, 0);
-        assert!(widths.is_empty());
+        assert_eq!(widths, [] as [usize; 0]);
     }
 
     #[test]
@@ -710,8 +693,8 @@ mod tests {
         assert!(widths[1] > widths[0], "wider column should get more space");
     }
 
-    /// Verify Table height accounts for HighlightSpacing::Always rows.
-    /// HighlightSpacing::Always adds spacing rows around highlighted rows.
+    /// Verify Table height accounts for `HighlightSpacing::Always` rows.
+    /// `HighlightSpacing::Always` adds spacing rows around highlighted rows.
     /// The height calculation must match the actual rendered height.
     #[test]
     fn table_height_accounts_for_highlight_spacing() {
@@ -771,7 +754,7 @@ mod tests {
     }
 
     /// Regression test: verify cumulative block heights match expected scroll positions.
-    /// This ensures the clip_start logic in AssistantMessage::render_into skips the
+    /// This ensures the `clip_start` logic in `AssistantMessage::render_into` skips the
     /// correct blocks when the viewport is scrolled.
     #[test]
     fn cumulative_block_heights_for_clip() {
@@ -802,8 +785,7 @@ mod tests {
         // Block 1 (Para 1): start=2, h=2, end=4 > 3 → render
         assert_eq!(
             skip_count, 1,
-            "clip_start={} should skip {} blocks",
-            clip_start, skip_count
+            "clip_start={clip_start} should skip {skip_count} blocks"
         );
     }
 
@@ -895,7 +877,7 @@ Even more content to push the total height past any reasonable viewport.
                         .chars()
                         .take(40)
                         .collect();
-                    format!("Paragraph({})", preview)
+                    format!("Paragraph({preview})")
                 }
                 ContentBlock::Heading { level, text } => {
                     let preview: String = text
@@ -906,7 +888,7 @@ Even more content to push the total height past any reasonable viewport.
                         .chars()
                         .take(40)
                         .collect();
-                    format!("H{}({})", level, preview)
+                    format!("H{level}({preview})")
                 }
                 ContentBlock::CodeBlock { lang, content } => {
                     format!("CodeBlock({}, {} lines)", lang, content.lines().count())
@@ -925,16 +907,15 @@ Even more content to push the total height past any reasonable viewport.
                 }
                 ContentBlock::Rule => "Rule".to_string(),
             };
-            println!("  Block {}: {} → height {}", i, label, h);
+            println!("  Block {i}: {label} → height {h}");
         }
-        println!("  Total height: {}", total_height);
+        println!("  Total height: {total_height}");
 
         // The total height should be large enough to contain all content.
         // If content is cut off, total_height < actual rendered height.
         assert!(
             total_height > 60,
-            "total height {} seems too small — content would be cut off",
-            total_height
+            "total height {total_height} seems too small — content would be cut off"
         );
     }
 }

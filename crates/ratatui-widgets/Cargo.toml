@@ -13,3 +13,6 @@ categories = ["command-line-utilities"]
 ratatui = "0.30.0"
 unicode-segmentation = "1"
 unicode-width = "0.2"
+
+[lints]
+workspace = true
