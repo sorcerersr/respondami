@@ -20,6 +20,7 @@ RUN printf '%s\n' \
         'packaging==25.0 --hash=sha256:29572ef2b1f17581046b3a2227d5c611fb25ec70ca1ba8554b24b0e69331a484' \
         'exceptiongroup==1.3.1 --hash=sha256:a7a39a3bd276781e98394987d3a5701d0c4edffb633bb7a5144577f82c773598' \
         'tomli==2.4.1 --hash=sha256:0d85819802132122da43cb86656f8d1f8c6587d54ae7dcaf30e90533028b49fe' \
+        'typing-extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8' \
         > /tmp/pytest-requirements.txt \
     && pip3 install --no-cache-dir --require-hashes -r /tmp/pytest-requirements.txt \
     && rm /tmp/pytest-requirements.txt
