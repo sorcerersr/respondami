@@ -1,9 +1,29 @@
 # Toolchains for scoring polyglot exercises.
-# Built by scripts/polyglot.sh from the host-built release binaries:
-#   podman build -t respondami-polyglot:1 -f docker/polyglot/Dockerfile docker/polyglot
-# The build context must contain bin/respondami and bin/polyglot-bench.
+# Multi-stage: the builder stage compiles respondami and
+# polyglot-bench on the same glibc as the final stage, so the
+# binaries run inside the container regardless of the host's
+# toolchain. Build context is the repository root:
+#   podman build -t respondami-polyglot:1 -f docker/polyglot/Dockerfile .
 # Base image pinned by digest (buildpack-deps:jammy).
-FROM buildpack-deps:jammy@sha256:222f1e60e65364f1cc494aedd1dee4ae0cf065d158d9f5e7aca0e72d1be82f2d
+ARG BASE_IMAGE=buildpack-deps:jammy@sha256:222f1e60e65364f1cc494aedd1dee4ae0cf065d158d9f5e7aca0e72d1be82f2d
+
+# Rust 1.95.0 pinned: newer than the 1.85 edition-2024 floor, and
+# verified to build the locked workspace. cmake/perl/python3 feed
+# the aws-lc-sys C build; buildpack-deps already ships gcc/make.
+FROM ${BASE_IMAGE} AS builder
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      cmake perl python3 curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+      | sh -s -- -y --default-toolchain 1.95.0 --profile minimal \
+    && rm -rf /root/.rustup/downloads
+ENV PATH=/root/.cargo/bin:$PATH
+COPY . /src
+WORKDIR /src
+RUN cargo build --release --locked -p respondami -p polyglot-bench
+
+FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -68,7 +88,7 @@ RUN set -eux; \
     && [ -n "$expected" ] \
     && echo "$expected  /tmp/node.tar.xz" | sha256sum -c - \
     && tar -C /usr/local --strip-components=1 -xf /tmp/node.tar.xz && rm /tmp/node.tar.xz /tmp/SHASUMS256.txt
-COPY npm-install/package.json npm-install/package-lock.json /npm-install/
+COPY docker/polyglot/npm-install/package.json docker/polyglot/npm-install/package-lock.json /npm-install/
 RUN cd /npm-install && npm ci --no-audit --no-fund
 
 # Gradle 8.7, verified against the official .sha256 published by
@@ -84,13 +104,12 @@ ENV PATH=/opt/gradle/bin:$PATH
 # fixtures cover only the dependencies of the warm/{java,rust,go} sample
 # projects (plus the npm-install manifest); exercises needing other
 # dependencies still fail under --offline, which is expected.
-COPY warm /warm
+COPY docker/polyglot/warm /warm
 RUN cd /warm/java && gradle test --no-daemon --console=plain && rm -rf build .gradle
 RUN cd /warm/rust && cargo fetch && cargo test && rm -rf target
 RUN cd /warm/go && go test ./...
 ENV CARGO_NET_OFFLINE=true
 
-# Prebuilt host binaries, staged by scripts/polyglot.sh into bin/.
-COPY bin/respondami bin/polyglot-bench /usr/local/bin/
-RUN chmod +x /usr/local/bin/respondami /usr/local/bin/polyglot-bench \
-    && rm -rf /warm
+# Binaries built in the builder stage (same glibc as this stage).
+COPY --from=builder /src/target/release/respondami /src/target/release/polyglot-bench /usr/local/bin/
+RUN rm -rf /warm

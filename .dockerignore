@@ -1,0 +1,10 @@
+# Build context for docker/polyglot/Dockerfile (repository root).
+# The builder stage needs the full workspace source; everything
+# below is regenerated or irrelevant to the image build.
+.git
+target
+.respondami
+docker/polyglot/bin
+screenshots
+temp
+*.png

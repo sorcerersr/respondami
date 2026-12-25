@@ -12,12 +12,12 @@ with all six toolchains installed.
 
 ## Prerequisites
 
-- **Podman** — runs the benchmark container.
-- **cargo** and **rustup** — build the `respondami` and `polyglot-bench`
-  release binaries as static musl binaries (the container runs glibc
-  2.35, so host glibc binaries would fail to start inside it).
-- **A musl C compiler** — C dependencies (`aws-lc-sys`) need one:
-  `musl-tools` (Fedora/Debian/Ubuntu) or `musl` (Arch).
+- **Podman** — runs the benchmark container and builds its image. The
+  image has a builder stage that compiles `respondami` and
+  `polyglot-bench` on the same glibc as the final stage, so the host
+  needs no Rust toolchain for the container run; the image build does
+  need network access (crates.io).
+- **cargo** — builds `polyglot-bench` on the host for the report step.
 - **git** — used to verify the bench checkout.
 - **A local model server** reachable from the host, e.g. llama.cpp or
   rustingstrata serving an OpenAI-compatible API. The default base URL is

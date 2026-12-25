@@ -1,8 +1,0 @@
-*
-!Dockerfile
-!npm-install
-!npm-install/**
-!warm
-!warm/**
-!bin
-!bin/**

@@ -88,12 +88,15 @@ else
     fail "leading-zero counts accepted as base 10"
 fi
 
-# Dry-run warns the printed cargo build/cp steps were not executed.
+# Dry-run prints the image build from the repo root (the builder
+# stage compiles the binaries) and the host report build.
 dry_out="$("$POLYGLOT" --dry-run 2>&1)"
-if [[ "$dry_out" == *"dry-run: the cargo build/cp above were only printed"* ]]; then
-    pass "dry-run prints bin/ pre-step hint"
+repo_root="$(cd "$SCRIPT_DIR/.." && pwd)"
+if [[ "$dry_out" == *"podman build"*"docker/polyglot/Dockerfile"*"$repo_root"* ]] &&
+   [[ "$dry_out" == *"cargo build --release -p polyglot-bench"* ]]; then
+    pass "dry-run prints builder-stage build and report build"
 else
-    fail "dry-run prints bin/ pre-step hint"
+    fail "dry-run prints builder-stage build and report build"
 fi
 
 # Wrong-pin refusal: a git repo at any other commit exits non-zero
