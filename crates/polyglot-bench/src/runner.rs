@@ -128,8 +128,13 @@ pub fn run_exercise(
 ) -> ExerciseResult {
     let started = Instant::now();
     let exercise_dir = run_dir.join(&exercise.language).join(&exercise.name);
-    let work_dir = exercise_dir.join("work");
-    let score_dir = exercise_dir.join("score");
+    // The copy itself must be named after the exercise: the C++
+    // CMakeLists.txt derives the exercise name (and thus the
+    // `${file}_test.cpp` source) from the source directory's
+    // basename, so `work`/`score` alone would look for
+    // `work_test.cpp`/`score_test.cpp` and fail at configure time.
+    let work_dir = exercise_dir.join("work").join(&exercise.name);
+    let score_dir = exercise_dir.join("score").join(&exercise.name);
     let session = exercise_dir.join("session.jsonl");
     let prompt_path = exercise_dir.join("prompt.md");
     let config_path = exercise_dir.join("config.json");

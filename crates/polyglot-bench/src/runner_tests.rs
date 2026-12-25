@@ -348,6 +348,47 @@ fn agent_spawn_failure_fails_the_try_without_scoring() {
 }
 
 #[test]
+fn cpp_work_and_score_copies_are_named_after_the_exercise() {
+    // The C++ CMakeLists.txt derives the exercise name (and the
+    // `${file}_test.cpp` source it lists) from the source
+    // directory's basename, so the work and score copies must be
+    // named `demo`, not `work`/`score`.
+    let (_bench, exercise) = fixture("cpp");
+    let run_dir = tempfile::tempdir().unwrap();
+    let agent_outcome = ExecOutcome {
+        status: Some(0),
+        stdout: DONE_JSON.to_string(),
+        stderr: String::new(),
+        timed_out: false,
+    };
+    let executor = FakeExecutor::new(vec![agent_outcome, FakeExecutor::ok(), FakeExecutor::ok()]);
+    let result = run_exercise(&exercise, run_dir.path(), &config(1), &executor);
+    assert!(result.passed, "{result:?}");
+    assert!(
+        run_dir
+            .path()
+            .join("cpp")
+            .join("demo")
+            .join("work")
+            .join("demo")
+            .join("sol.txt")
+            .is_file(),
+        "work copy is named after the exercise"
+    );
+    assert!(
+        run_dir
+            .path()
+            .join("cpp")
+            .join("demo")
+            .join("score")
+            .join("demo")
+            .join("sol.txt")
+            .is_file(),
+        "score copy is named after the exercise"
+    );
+}
+
+#[test]
 fn parse_done_event_ignores_empty_model() {
     // Pre-driver failures emit `"model": ""`; it must not replace a
     // resolved model with a bogus empty one.
@@ -380,7 +421,9 @@ struct PlantingExecutor {
 
 impl Executor for PlantingExecutor {
     fn run(&self, spec: &ExecSpec) -> anyhow::Result<ExecOutcome> {
-        if spec.cwd.file_name().and_then(|n| n.to_str()) == Some("work") {
+        // Agent spawns are the only ones whose argv starts with
+        // `run` (scoring steps invoke cmake/go/cargo/... directly).
+        if spec.args.first().is_some_and(|arg| *arg == "run") {
             let planted = spec.cwd.join(".respondami");
             let mut seen = self.seen.lock().unwrap();
             if seen.is_empty() {

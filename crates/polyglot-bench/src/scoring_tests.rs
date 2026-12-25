@@ -624,6 +624,65 @@ fn build_src_and_stdlib_package_dirs_never_reach_the_score_copy() {
 }
 
 #[test]
+fn score_keeps_cpp_test_files_and_support_files() {
+    // Exercism C++ exercises put `${file}_test.cpp` at the root and
+    // `test/tests-main.cpp` + `test/catch.hpp` under `test/`;
+    // CMakeLists.txt references all three, so scoring must keep
+    // every one of them in the pristine score copy.
+    let bench = tempfile::tempdir().unwrap();
+    let dir = bench
+        .path()
+        .join("cpp")
+        .join("exercises")
+        .join("practice")
+        .join("demo");
+    fs::create_dir_all(dir.join("test")).unwrap();
+    fs::write(
+        dir.join("CMakeLists.txt"),
+        "add_executable(demo demo_test.cpp demo.cpp demo.h test/tests-main.cpp)",
+    )
+    .unwrap();
+    fs::write(dir.join("demo.cpp"), "starter").unwrap();
+    fs::write(dir.join("demo.h"), "header").unwrap();
+    fs::write(dir.join("demo_test.cpp"), "tests").unwrap();
+    fs::write(dir.join("test/tests-main.cpp"), "main").unwrap();
+    fs::write(dir.join("test/catch.hpp"), "catch").unwrap();
+    let exercise = Exercise {
+        language: "cpp".to_string(),
+        name: "demo".to_string(),
+        dir,
+        solution_files: vec!["demo.cpp".to_string(), "demo.h".to_string()],
+        test_files: vec!["demo_test.cpp".to_string()],
+        example_files: vec![],
+    };
+    let run_dir = tempfile::tempdir().unwrap();
+    let work = run_dir.path().join("work");
+    crate::prepare::prepare(&exercise, &work).unwrap();
+    fs::write(work.join("demo.cpp"), "agent solution").unwrap();
+    let score_dir = run_dir.path().join("score");
+    let executor = FakeExecutor::new(vec![FakeExecutor::ok(), FakeExecutor::ok()]);
+    let outcome = scoring::score(&exercise, &work, &score_dir, &executor).unwrap();
+    assert!(outcome.passed, "{outcome:?}");
+    assert!(
+        score_dir.join("demo_test.cpp").is_file(),
+        "root test file kept"
+    );
+    assert!(
+        score_dir.join("test/tests-main.cpp").is_file(),
+        "test/ support file kept"
+    );
+    assert!(
+        score_dir.join("test/catch.hpp").is_file(),
+        "test/ header kept"
+    );
+    assert_eq!(
+        fs::read_to_string(score_dir.join("demo.cpp")).unwrap(),
+        "agent solution",
+        "agent solution overlaid"
+    );
+}
+
+#[test]
 fn score_rejects_symlinked_alias_of_work_dir() {
     // A symlinked `score_dir` resolving to `work_dir` must be
     // rejected: `prepare` would delete the work copy before the
