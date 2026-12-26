@@ -489,3 +489,65 @@ fn hanging_endpoint_times_out_with_exit_two() {
     };
     assert_eq!(status.code(), Some(2), "wall-clock timeout exits 2");
 }
+
+#[test]
+fn no_config_with_flags_exits_zero_and_writes_no_config_file() {
+    let server = FakeServer::start(Behavior::Respond("Hello from the fake.".to_string()));
+    let dir = TempDir::new().unwrap();
+
+    let output = run_headless(
+        dir.path(),
+        &[
+            "--task",
+            "say hello",
+            "--no-config",
+            "--provider",
+            "openai",
+            "--base-url",
+            server.url.as_str(),
+            "--model",
+            "fake-model",
+            "--context-window",
+            "65536",
+            "--thinking",
+            "high",
+            "--mode",
+            "normal",
+            "--no-global",
+            "--json",
+        ],
+    );
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        diagnostics(dir.path(), &output)
+    );
+    assert_eq!(done_event(&output)["model"], "fake-model");
+    // `--no-config` starts from `Config::default()` in memory only:
+    // no config.json may appear in the working directory.
+    assert!(
+        !dir.path().join("config.json").exists(),
+        "--no-config must not write a config file"
+    );
+    assert!(
+        !dir.path().join(".config").exists(),
+        "--no-config must not create a user config directory"
+    );
+}
+
+#[test]
+fn config_and_no_config_is_a_parse_error() {
+    let dir = TempDir::new().unwrap();
+    let output = run_headless(
+        dir.path(),
+        &["--task", "x", "--config", "c.json", "--no-config"],
+    );
+    assert_ne!(output.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("mutually exclusive"),
+        "{}",
+        diagnostics(dir.path(), &output)
+    );
+}

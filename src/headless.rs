@@ -32,10 +32,13 @@ use crate::agent::{
     LoopKind, build_context_with_system, build_provider, loop_recovery_prompt,
     run_agent_with_snapshot, text_loop_recovery_prompt, thinking_loop_recovery_prompt,
 };
-use crate::config::{Config, ModelConfig};
+use crate::config::{Config, ModelConfig, ProviderConfig};
 use crate::history_guard::HistoryGuard;
 use crate::hooks::{HookRegistry, HookSource, load_all_hooks, load_directory_hooks};
-use crate::provider::{DiscoveredModel, ProviderError, ProviderSettings};
+use crate::provider::{
+    DiscoveredModel, LlamaCppSettings, OpenAISettings, ProviderError, ProviderSettings,
+    RustingStrataSettings, ThinkingLevel,
+};
 use crate::session::{
     AgentMessage, CompactionEngine, SessionStore, Usage, find_loop_cut_index,
     find_text_loop_cut_index, find_thinking_loop_cut_index,
@@ -53,6 +56,9 @@ pub const MAX_WALL_MIN: u64 = 24 * 60 * 365;
 pub const DEFAULT_MAX_AUTO_ANSWERS: u32 = 24;
 /// Fallback context window when a discovered model does not report one.
 pub const FALLBACK_CONTEXT_WINDOW: u32 = 32_768;
+/// Default model name for `openai` when `--model` is not given.
+/// Matches `Config::default()`'s active model.
+pub const DEFAULT_OPENAI_MODEL: &str = "llama3.2";
 /// Bounded event channel between the agent task and the drain loop;
 /// large enough to absorb a burst of tool events without backpressure
 /// stalling the agent.
@@ -93,6 +99,18 @@ pub struct RunArgs {
     pub config: Option<PathBuf>,
     /// Mode override, from `--mode` (default: the config's mode).
     pub mode: Option<WorkMode>,
+    /// Provider override, from `--provider` (default: the config's provider).
+    pub provider: Option<ProviderKind>,
+    /// Provider base URL override, from `--base-url`.
+    pub base_url: Option<String>,
+    /// Thinking-level override, from `--thinking` (default: the config's level).
+    pub thinking: Option<ThinkingLevel>,
+    /// Context-window override for the active model, from `--context-window`
+    /// (openai only; ignored for autodetecting providers).
+    pub context_window: Option<u32>,
+    /// Start from `Config::default()` in memory; write no config file.
+    /// Mutually exclusive with `--config`.
+    pub no_config: bool,
     /// Model override, from `--model`.
     pub model: Option<String>,
     /// Session file, from `--session`: resumed when it exists, created there
@@ -108,12 +126,57 @@ pub struct RunArgs {
     pub max_auto_answers: u32,
 }
 
+/// Provider kinds accepted by `--provider`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderKind {
+    /// OpenAI-compatible provider with a configured model list.
+    OpenAI,
+    /// llama.cpp provider; models are discovered from the server.
+    LlamaCpp,
+    /// `RustingStrata` provider; models are discovered from the server.
+    RustingStrata,
+}
+
+impl ProviderKind {
+    /// Parse a provider name from the CLI.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "openai" => Some(Self::OpenAI),
+            "llamacpp" => Some(Self::LlamaCpp),
+            "rustingstrata" => Some(Self::RustingStrata),
+            _ => None,
+        }
+    }
+
+    /// CLI spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAI => "openai",
+            Self::LlamaCpp => "llamacpp",
+            Self::RustingStrata => "rustingstrata",
+        }
+    }
+
+    /// Whether this provider discovers its models from the server.
+    #[must_use]
+    pub const fn autodetects_models(self) -> bool {
+        matches!(self, Self::LlamaCpp | Self::RustingStrata)
+    }
+}
+
 impl Default for RunArgs {
     fn default() -> Self {
         Self {
             task: None,
             config: None,
             mode: None,
+            provider: None,
+            base_url: None,
+            thinking: None,
+            context_window: None,
+            no_config: false,
             model: None,
             session: None,
             wall_min: DEFAULT_WALL_MIN,
@@ -142,6 +205,11 @@ pub fn print_usage() {
            --task <TEXT>           Task text (exactly one of --task / --task-file)\n  \
            --task-file <PATH>      Read the task from a file\n  \
            --config <PATH>         Config file (default: the user config)\n  \
+           --no-config             Start from built-in defaults; write no config file\n  \
+           --provider <NAME>       Provider: openai|llamacpp|rustingstrata\n  \
+           --base-url <URL>        Provider base URL override\n  \
+           --thinking <LEVEL>      Thinking level: none|minimal|low|medium|high|xhigh|max\n  \
+           --context-window <N>    Context window for the active model (openai only)\n  \
            --mode <sdd|normal>     Work mode override (default: config mode)\n  \
            --model <NAME>          Model override\n  \
            --session <PATH>        Resume this session file, or create it here\n  \
@@ -187,8 +255,9 @@ where
 /// # Errors
 ///
 /// Returns a human-readable message for unknown flags, missing values,
-/// invalid `--mode`/`--wall-min`/`--max-auto-answers` values, and for
-/// providing neither or both of `--task` / `--task-file`.
+/// invalid `--mode`/`--wall-min`/`--max-auto-answers`/`--provider`/
+/// `--thinking`/`--context-window` values, `--config` combined with
+/// `--no-config`, and for providing neither or both of `--task` / `--task-file`.
 pub fn parse_run_args(argv: &[String]) -> Result<ParseOutcome, String> {
     let mut iter = argv.iter().cloned();
     let mut args = RunArgs::default();
@@ -220,6 +289,35 @@ pub fn parse_run_args(argv: &[String]) -> Result<ParseOutcome, String> {
             }
             "--config" => {
                 args.config = Some(PathBuf::from(take_value(&mut iter, "--config")?));
+            }
+            "--no-config" => args.no_config = true,
+            "--provider" => {
+                let value = take_value(&mut iter, "--provider")?;
+                args.provider = Some(ProviderKind::parse(&value).ok_or_else(|| {
+                    format!("invalid --provider: {value} (expected openai|llamacpp|rustingstrata)")
+                })?);
+            }
+            "--base-url" => {
+                args.base_url = Some(take_value(&mut iter, "--base-url")?);
+            }
+            "--thinking" => {
+                let value = take_value(&mut iter, "--thinking")?;
+                args.thinking = Some(ThinkingLevel::from_token(&value).ok_or_else(|| {
+                    format!(
+                        "invalid --thinking: {value} (expected none|minimal|low|medium|high|xhigh|max)"
+                    )
+                })?);
+            }
+            "--context-window" => {
+                let value = take_value(&mut iter, "--context-window")?;
+                if value.starts_with('+') {
+                    return Err(format!("invalid --context-window: {value}"));
+                }
+                args.context_window = Some(
+                    value
+                        .parse()
+                        .map_err(|_e| format!("invalid --context-window: {value}"))?,
+                );
             }
             "--mode" => {
                 let value = take_value(&mut iter, "--mode")?;
@@ -267,6 +365,9 @@ pub fn parse_run_args(argv: &[String]) -> Result<ParseOutcome, String> {
         }
     }
 
+    if args.config.is_some() && args.no_config {
+        return Err("--config and --no-config are mutually exclusive".to_string());
+    }
     if !saw_task && task_file.is_none() {
         return Err("exactly one of --task / --task-file is required".to_string());
     }
@@ -478,6 +579,144 @@ pub(crate) fn test_captured_api_key() -> Option<String> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
+}
+
+/// Apply `--provider`, `--base-url`, `--thinking`, `--mode`, `--model`, and
+/// `--context-window` overrides to a base config, in that order.
+///
+/// Pure and I/O-free so the flag semantics are unit-testable without a
+/// runtime. The caller applies the API key afterwards (a `--provider`
+/// replacement must not drop a captured key) and runs autodiscovery last.
+///
+/// `--provider` constructs the provider block fresh: `openai` gets a
+/// single `models` entry for the active model (the `--model` value, or
+/// [`DEFAULT_OPENAI_MODEL`]) with `vision: false` and the `--context-window`
+/// value (default [`FALLBACK_CONTEXT_WINDOW`]); autodetecting providers
+/// get no `models` block and an empty active model, resolved at runtime.
+/// `--base-url` without `--provider` patches the URL of the loaded
+/// provider; with `--provider` it sets the fresh block's URL.
+/// `--context-window` without `--provider` patches the entry for the
+/// active model; for autodetecting providers it is accepted and ignored,
+/// since discovery replaces the model block.
+pub fn apply_overrides(config: &mut Config, args: &RunArgs) {
+    if let Some(provider) = args.provider {
+        let base_url = args
+            .base_url
+            .clone()
+            .unwrap_or_else(|| current_provider_url(&config.provider.settings).to_string());
+        config.provider = provider_config(provider, &base_url, args);
+    } else if let Some(base_url) = &args.base_url {
+        set_provider_url(&mut config.provider.settings, base_url);
+    }
+    if let Some(thinking) = args.thinking {
+        config.thinking_level = thinking;
+    }
+    if let Some(mode) = args.mode {
+        config.mode = mode;
+    }
+    apply_model_and_context(config, args);
+}
+
+/// Build a fresh provider block for `--provider`, mirroring the model
+/// list semantics of the deleted config generator.
+fn provider_config(kind: ProviderKind, base_url: &str, args: &RunArgs) -> ProviderConfig {
+    let settings = match kind {
+        ProviderKind::OpenAI => ProviderSettings::OpenAI(OpenAISettings {
+            url: base_url.to_string(),
+            api_key: String::new(),
+        }),
+        ProviderKind::LlamaCpp => ProviderSettings::LlamaCpp(LlamaCppSettings {
+            url: base_url.to_string(),
+            api_key: String::new(),
+        }),
+        ProviderKind::RustingStrata => ProviderSettings::RustingStrata(RustingStrataSettings {
+            url: base_url.to_string(),
+            api_key: String::new(),
+            vision: false,
+        }),
+    };
+    if kind == ProviderKind::OpenAI {
+        let name = args
+            .model
+            .clone()
+            .unwrap_or_else(|| DEFAULT_OPENAI_MODEL.to_string());
+        ProviderConfig {
+            settings,
+            active_model: name.clone(),
+            models: vec![ModelConfig {
+                name,
+                context_window: args.context_window.unwrap_or(FALLBACK_CONTEXT_WINDOW),
+                // Vision support is unknown for a user-specified
+                // model: default to false rather than send images a
+                // text-only model may reject.
+                vision: false,
+            }],
+            strip_images_after_view: false,
+        }
+    } else {
+        // Autodetecting providers resolve models at runtime: no models
+        // block, and the active model stays empty until discovery.
+        ProviderConfig {
+            settings,
+            active_model: String::new(),
+            models: Vec::new(),
+            strip_images_after_view: false,
+        }
+    }
+}
+
+/// URL of a provider settings block, for `--base-url` defaulting when
+/// `--provider` replaces the block.
+fn current_provider_url(settings: &ProviderSettings) -> &str {
+    match settings {
+        ProviderSettings::OpenAI(settings) => &settings.url,
+        ProviderSettings::LlamaCpp(settings) => &settings.url,
+        ProviderSettings::RustingStrata(settings) => &settings.url,
+    }
+}
+
+/// Patch the URL of whichever provider settings block is loaded.
+fn set_provider_url(settings: &mut ProviderSettings, url: &str) {
+    match settings {
+        ProviderSettings::OpenAI(settings) => settings.url = url.to_string(),
+        ProviderSettings::LlamaCpp(settings) => settings.url = url.to_string(),
+        ProviderSettings::RustingStrata(settings) => settings.url = url.to_string(),
+    }
+}
+
+/// Apply `--model` and `--context-window` to the (possibly replaced)
+/// provider block. Preserves the previous `--model` upsert rule:
+/// an unknown model for a non-autodetecting provider gets a fallback
+/// entry; for autodetecting providers `--model` only records the
+/// requested name, and `--context-window` is ignored.
+fn apply_model_and_context(config: &mut Config, args: &RunArgs) {
+    let autodetects = config.provider.settings.autodetects_models();
+    if let Some(model) = &args.model {
+        config.provider.active_model = model.clone();
+        if !autodetects && !config.provider.models.iter().any(|m| m.name == *model) {
+            config.provider.models.push(ModelConfig {
+                name: model.clone(),
+                context_window: args.context_window.unwrap_or(FALLBACK_CONTEXT_WINDOW),
+                // Unknown vision support: default to false
+                // (existing entries keep their own flag).
+                vision: false,
+            });
+        }
+    }
+    if let Some(context_window) = args.context_window
+        && !autodetects
+    {
+        if let Some(entry) = config
+            .provider
+            .models
+            .iter_mut()
+            .find(|m| m.name == config.provider.active_model)
+        {
+            entry.context_window = context_window;
+        } else if let Some(entry) = config.provider.models.first_mut() {
+            entry.context_window = context_window;
+        }
+    }
 }
 
 /// Apply `RESPONDAMI_API_KEY` to the active provider settings in memory.
@@ -1450,10 +1689,17 @@ async fn run_headless_inner(args: &RunArgs) -> anyhow::Result<i32> {
     // non-default `--config` file is never rewritten. Exception:
     // the default config path keeps `Config::load`'s create/migrate
     // write-back (migration only), so a first run may create it.
-    let mut config = match &args.config {
-        Some(path) => Config::load_from(path)?,
-        None => Config::load()?,
+    // With `--no-config`, start from `Config::default()` in memory and
+    // write no file at all.
+    let mut config = if args.no_config {
+        Config::default()
+    } else {
+        match &args.config {
+            Some(path) => Config::load_from(path)?,
+            None => Config::load()?,
+        }
     };
+    apply_overrides(&mut config, args);
     // Clone out from under the lock; `apply_api_key` takes `&str`.
     let captured_key = CAPTURED_API_KEY
         .lock()
@@ -1461,26 +1707,6 @@ async fn run_headless_inner(args: &RunArgs) -> anyhow::Result<i32> {
         .clone();
     if let Some(key) = captured_key.as_deref() {
         apply_api_key(&mut config, key);
-    }
-    if let Some(mode) = args.mode {
-        config.mode = mode;
-    }
-    if let Some(model) = &args.model {
-        config.provider.active_model = model.clone();
-        if !config.provider.settings.autodetects_models() {
-            // Keep the session header's context window honest for a
-            // model that is not in the config's list: upsert a fallback
-            // entry instead of borrowing the first entry's window.
-            if !config.provider.models.iter().any(|m| m.name == *model) {
-                config.provider.models.push(crate::config::ModelConfig {
-                    name: model.clone(),
-                    context_window: FALLBACK_CONTEXT_WINDOW,
-                    // Unknown vision support: default to false
-                    // (existing entries keep their own flag).
-                    vision: false,
-                });
-            }
-        }
     }
 
     // Autodiscovery resolves the model before any session is created, so a

@@ -1,11 +1,11 @@
 use crate::config::Config;
 use crate::headless::{
-    FALLBACK_CONTEXT_WINDOW, FollowUp, ParseOutcome, RunOutcome, SessionAction, UsageTracker,
-    apply_discovered_model, capture_api_key_env, classify_final_text, discovery_error_message,
-    parse_run_args, select_discovered_model, session_action, test_captured_api_key,
-    test_set_captured_api_key,
+    FALLBACK_CONTEXT_WINDOW, FollowUp, ParseOutcome, ProviderKind, RunOutcome,
+    SessionAction, UsageTracker, apply_discovered_model, apply_overrides, capture_api_key_env,
+    classify_final_text, discovery_error_message, parse_run_args, select_discovered_model,
+    session_action, test_captured_api_key, test_set_captured_api_key,
 };
-use crate::provider::{DiscoveredModel, ProviderError};
+use crate::provider::{DiscoveredModel, ProviderError, ProviderSettings, ThinkingLevel};
 use crate::session::Usage;
 use crate::tui::WorkMode;
 use std::path::Path;
@@ -463,4 +463,202 @@ fn capture_api_key_round_trips_and_overwrites() {
         None => unsafe { std::env::remove_var("RESPONDAMI_API_KEY") },
     }
     test_set_captured_api_key(previous_capture);
+}
+
+// ---------------------------------------------------------------------------
+// Flag-only configuration: --provider/--base-url/--thinking/
+// --context-window/--no-config parsing and apply_overrides
+// ---------------------------------------------------------------------------
+
+fn overridden_config(args: &[&str]) -> Config {
+    let mut config = Config::default();
+    apply_overrides(&mut config, &run_args(args));
+    config
+}
+
+#[test]
+fn parse_new_flags() {
+    let args = run_args(&[
+        "--task",
+        "x",
+        "--no-config",
+        "--provider",
+        "llamacpp",
+        "--base-url",
+        "http://example:1234",
+        "--thinking",
+        "low",
+        "--context-window",
+        "8192",
+    ]);
+    assert!(args.no_config);
+    assert_eq!(args.provider, Some(ProviderKind::LlamaCpp));
+    assert_eq!(args.base_url.as_deref(), Some("http://example:1234"));
+    assert_eq!(args.thinking, Some(ThinkingLevel::Low));
+    assert_eq!(args.context_window, Some(8192));
+}
+
+#[test]
+fn parse_bad_provider_and_thinking_are_errors() {
+    parse_run_args(&argv(&["--task", "x", "--provider", "openai-ish"])).unwrap_err();
+    parse_run_args(&argv(&["--task", "x", "--thinking", "turbo"])).unwrap_err();
+    parse_run_args(&argv(&["--task", "x", "--context-window", "abc"])).unwrap_err();
+    parse_run_args(&argv(&["--task", "x", "--context-window", "+5"])).unwrap_err();
+}
+
+#[test]
+fn parse_duplicate_new_flags_are_errors() {
+    parse_run_args(&argv(&[
+        "--task",
+        "x",
+        "--provider",
+        "openai",
+        "--provider",
+        "llamacpp",
+    ]))
+    .unwrap_err();
+    parse_run_args(&argv(&["--task", "x", "--no-config", "--no-config"])).unwrap_err();
+}
+
+#[test]
+fn parse_config_and_no_config_is_error() {
+    parse_run_args(&argv(&["--task", "x", "--config", "c.json", "--no-config"])).unwrap_err();
+}
+
+#[test]
+fn parse_new_flag_missing_values_are_errors() {
+    for flag in ["--provider", "--base-url", "--thinking", "--context-window"] {
+        parse_run_args(&argv(&["--task", "x", flag])).unwrap_err();
+        parse_run_args(&argv(&["--task", "x", flag, "--json"])).unwrap_err();
+        parse_run_args(&argv(&["--task", "x", flag, ""])).unwrap_err();
+    }
+}
+
+#[test]
+fn apply_overrides_provider_openai_fresh_block() {
+    let config = overridden_config(&[
+        "--task",
+        "x",
+        "--no-config",
+        "--provider",
+        "openai",
+        "--base-url",
+        "http://example:9000",
+        "--model",
+        "qwen2.5",
+        "--context-window",
+        "16384",
+        "--thinking",
+        "medium",
+        "--mode",
+        "normal",
+    ]);
+    assert_eq!(config.mode, WorkMode::Normal);
+    assert_eq!(config.thinking_level, ThinkingLevel::Medium);
+    assert_eq!(config.provider.active_model, "qwen2.5");
+    assert_eq!(config.provider.models.len(), 1);
+    assert_eq!(config.provider.models[0].context_window, 16384);
+    assert!(!config.provider.models[0].vision);
+    match &config.provider.settings {
+        ProviderSettings::OpenAI(settings) => {
+            assert_eq!(settings.url, "http://example:9000");
+            assert_eq!(settings.api_key, "");
+        }
+        other => panic!("expected openai settings, got {other:?}"),
+    }
+}
+
+#[test]
+fn apply_overrides_provider_openai_defaults_model_and_window() {
+    let config = overridden_config(&["--task", "x", "--provider", "openai"]);
+    assert_eq!(config.provider.active_model, "llama3.2");
+    assert_eq!(config.provider.models.len(), 1);
+    assert_eq!(
+        config.provider.models[0].context_window,
+        FALLBACK_CONTEXT_WINDOW
+    );
+}
+
+#[test]
+fn apply_overrides_autodetect_provider_has_no_models_block() {
+    let config = overridden_config(&[
+        "--task",
+        "x",
+        "--provider",
+        "rustingstrata",
+        "--base-url",
+        "http://example:9001",
+        "--model",
+        "requested",
+        "--context-window",
+        "8192",
+    ]);
+    assert_eq!(config.provider.models, Vec::new());
+    // `--model` records the request; discovery resolves the real model.
+    assert_eq!(config.provider.active_model, "requested");
+    match &config.provider.settings {
+        ProviderSettings::RustingStrata(settings) => {
+            assert_eq!(settings.url, "http://example:9001");
+            assert!(!settings.vision);
+        }
+        other => panic!("expected rustingstrata settings, got {other:?}"),
+    }
+}
+
+#[test]
+fn apply_overrides_base_url_without_provider_patches_loaded_url() {
+    let config = overridden_config(&["--task", "x", "--base-url", "http://patched:1"]);
+    match &config.provider.settings {
+        ProviderSettings::OpenAI(settings) => assert_eq!(settings.url, "http://patched:1"),
+        other => panic!("expected openai settings, got {other:?}"),
+    }
+    // The loaded model list is untouched.
+    assert_eq!(config.provider.models.len(), 1);
+    assert_eq!(config.provider.active_model, "llama3.2");
+}
+
+#[test]
+fn apply_overrides_context_window_without_provider_patches_active_entry() {
+    let config = overridden_config(&["--task", "x", "--context-window", "4096"]);
+    assert_eq!(config.provider.models[0].context_window, 4096);
+}
+
+#[test]
+fn apply_overrides_context_window_ignored_for_autodetect_provider() {
+    let config = overridden_config(&[
+        "--task",
+        "x",
+        "--provider",
+        "llamacpp",
+        "--context-window",
+        "4096",
+    ]);
+    assert_eq!(config.provider.models, Vec::new());
+}
+
+#[test]
+fn apply_overrides_model_upsert_keeps_fallback_window_when_no_window_flag() {
+    let config = overridden_config(&["--task", "x", "--model", "new-model"]);
+    assert_eq!(config.provider.active_model, "new-model");
+    let entry = config
+        .provider
+        .models
+        .iter()
+        .find(|m| m.name == "new-model")
+        .unwrap();
+    assert_eq!(entry.context_window, FALLBACK_CONTEXT_WINDOW);
+    assert!(!entry.vision);
+}
+
+#[test]
+fn apply_overrides_provider_without_base_url_keeps_loaded_url() {
+    // The base config's URL (localhost:8080 by default) carries over
+    // when only the provider kind changes.
+    let config = overridden_config(&["--task", "x", "--provider", "llamacpp"]);
+    match &config.provider.settings {
+        ProviderSettings::LlamaCpp(settings) => {
+            assert_eq!(settings.url, "http://localhost:8080");
+        }
+        other => panic!("expected llamacpp settings, got {other:?}"),
+    }
 }
