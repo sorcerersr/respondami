@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use crate::discovery::Exercise;
 use crate::scoring::{self, ExecOutcome, Executor, FakeExecutor, drain, native_test_command};
@@ -85,6 +86,30 @@ fn planted_test_files_never_reach_the_score_copy() {
 }
 
 #[test]
+fn prepare_score_prepares_pristine_tests_and_agent_solution_on_host() {
+    // AC-2: `prepare_score` alone (no executor) leaves a score copy
+    // with the pristine test file and the agent's edited solution.
+    let (_bench, exercise) = fixture("python");
+    let work = tempfile::tempdir().unwrap();
+    fs::write(work.path().join("sol.txt"), "agent solution").unwrap();
+    fs::write(work.path().join("test.txt"), "agent tampered tests").unwrap();
+    let score_dir = tempfile::tempdir().unwrap().path().join("score");
+
+    scoring::prepare_score(&exercise, work.path(), &score_dir).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(score_dir.join("test.txt")).unwrap(),
+        "tests",
+        "test files stay pristine"
+    );
+    assert_eq!(
+        fs::read_to_string(score_dir.join("sol.txt")).unwrap(),
+        "agent solution",
+        "agent solution is overlaid"
+    );
+}
+
+#[test]
 fn node_modules_files_never_reach_the_score_copy() {
     // `node_modules/` symlinks into the image's shared /npm-install
     // toolchain; overlaying into it would corrupt Jest for every
@@ -107,6 +132,29 @@ fn node_modules_files_never_reach_the_score_copy() {
     assert_eq!(
         fs::read_to_string(score_dir.join("sol.txt")).unwrap(),
         "agent solution"
+    );
+}
+
+#[test]
+fn javascript_score_copy_links_node_modules_even_when_host_has_no_toolchain() {
+    // R-7: the link must be created unconditionally — it resolves
+    // only inside the container, where `/npm-install` exists.
+    // Checking the source on the host would skip it exactly when
+    // needed.
+    let (_bench, exercise) = fixture("javascript");
+    let work = tempfile::tempdir().unwrap();
+    fs::write(work.path().join("sol.txt"), "agent solution").unwrap();
+    let score_dir = tempfile::tempdir().unwrap().path().join("score");
+    let executor = FakeExecutor::new(vec![FakeExecutor::ok()]);
+
+    let outcome = scoring::score(&exercise, work.path(), &score_dir, &executor).unwrap();
+
+    assert!(outcome.passed);
+    let link = score_dir.join("node_modules");
+    assert!(fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()));
+    assert_eq!(
+        fs::read_link(&link).unwrap(),
+        std::path::Path::new("/npm-install/node_modules")
     );
 }
 
@@ -418,17 +466,223 @@ fn cpp_runs_configure_then_make_in_build_dir() {
 }
 
 #[test]
-fn process_executor_runs_a_real_command() {
-    let executor = crate::scoring::ProcessExecutor;
-    let outcome = executor
-        .run(&crate::scoring::ExecSpec::new(
-            "true",
-            &[],
-            std::env::current_dir().unwrap().as_path(),
-            std::time::Duration::from_secs(10),
-        ))
+fn single_step_scoring_runs_at_work_root() {
+    let (_bench, exercise) = fixture("python");
+    let work = tempfile::tempdir().unwrap();
+    fs::write(work.path().join("sol.txt"), "solution").unwrap();
+    let score_dir = tempfile::tempdir().unwrap().path().join("score");
+    let executor = FakeExecutor::new(vec![FakeExecutor::ok()]);
+
+    let outcome = scoring::score(&exercise, work.path(), &score_dir, &executor).unwrap();
+
+    assert!(outcome.passed);
+    let calls = executor.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].cwd, Path::new("/work"));
+}
+
+#[test]
+fn podman_executor_build_args_mounts_work_and_state_only() {
+    // AC-1: the agent spec mounts exactly the work copy and the
+    // state dir; the bench and results paths must never appear.
+    let executor = scoring::PodmanExecutor::new("respondami-polyglot:1".to_string());
+    let mut spec = crate::scoring::ExecSpec::new(
+        "respondami",
+        &["run", "--task-file", "/state/prompt.md"],
+        std::path::Path::new("/work"),
+        std::time::Duration::from_secs(30),
+    );
+    spec.mounts = vec![
+        scoring::Mount::new(
+            std::path::Path::new("/run/cpp/demo/work/demo"),
+            std::path::Path::new("/work"),
+        ),
+        scoring::Mount::new(
+            std::path::Path::new("/run/cpp/demo/state"),
+            std::path::Path::new("/state"),
+        ),
+    ];
+    spec.env = vec![("RESPONDAMI_API_KEY".to_string(), "secret".to_string())];
+    spec.add_host_gateway = true;
+    let args = executor
+        .build_args(&spec, std::path::Path::new("/tmp/cid"))
         .unwrap();
-    assert!(outcome.succeeded());
+    assert_eq!(
+        &args[..6],
+        &["run", "--rm", "--cidfile", "/tmp/cid", "-w", "/work"]
+    );
+    assert_eq!(
+        args.iter()
+            .filter(|arg| arg.contains(":/work") || arg.contains(":/state"))
+            .count(),
+        2,
+        "exactly two mounts: {args:?}"
+    );
+    assert!(
+        args.iter()
+            .any(|arg| arg == "/run/cpp/demo/work/demo:/work")
+    );
+    assert!(args.iter().any(|arg| arg == "/run/cpp/demo/state:/state"));
+    assert!(args.iter().any(|arg| arg == "RESPONDAMI_API_KEY=secret"));
+    // M-5: the host-gateway mapping is explicit, not Podman's default.
+    assert!(
+        args.iter()
+            .any(|arg| arg == "--add-host=host.containers.internal:host-gateway"),
+        "{args:?}"
+    );
+    assert_eq!(
+        &args[args.len() - 5..],
+        &[
+            "respondami-polyglot:1",
+            "respondami",
+            "run",
+            "--task-file",
+            "/state/prompt.md"
+        ]
+    );
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg.contains("/bench") || arg.contains("results"))
+    );
+}
+
+#[test]
+#[ignore = "requires podman and a built image (set POLYGLOT_TEST_IMAGE to override respondami-polyglot:1)"]
+fn podman_executor_runs_true_and_reports_timeout() {
+    // AC-7/AC-8: real-container end-to-end, unverified in CI (no
+    // podman here). A mounted `true` succeeds; a `sleep` past a
+    // short timeout reports timed_out rather than an exit status.
+    let image = std::env::var("POLYGLOT_TEST_IMAGE")
+        .unwrap_or_else(|_| "respondami-polyglot:1".to_string());
+    let executor = scoring::PodmanExecutor::new(image);
+    let mount_dir = tempfile::tempdir().unwrap();
+    let mut spec = crate::scoring::ExecSpec::new(
+        "true",
+        &[],
+        std::path::Path::new("/work"),
+        std::time::Duration::from_secs(30),
+    );
+    spec.mounts = vec![scoring::Mount::new(
+        mount_dir.path(),
+        std::path::Path::new("/work"),
+    )];
+    let outcome = executor.run(&spec).unwrap();
+    assert!(outcome.succeeded(), "{outcome:?}");
+
+    let mut spec = crate::scoring::ExecSpec::new(
+        "sleep",
+        &["10"],
+        std::path::Path::new("/work"),
+        std::time::Duration::from_secs(1),
+    );
+    spec.mounts = vec![scoring::Mount::new(
+        mount_dir.path(),
+        std::path::Path::new("/work"),
+    )];
+    let outcome = executor.run(&spec).unwrap();
+    assert!(outcome.timed_out, "{outcome:?}");
+    assert_eq!(outcome.status, None);
+}
+
+#[test]
+fn podman_executor_build_args_scoring_mounts_only_work_no_env() {
+    // AC-5: scoring specs mount only the score copy and carry no env.
+    let executor = scoring::PodmanExecutor::new("respondami-polyglot:1".to_string());
+    let mut spec = crate::scoring::ExecSpec::new(
+        "pytest",
+        &["-q"],
+        std::path::Path::new("/work"),
+        std::time::Duration::from_secs(180),
+    );
+    spec.mounts = vec![scoring::Mount::new(
+        std::path::Path::new("/run/python/demo/score/demo"),
+        std::path::Path::new("/work"),
+    )];
+    spec.no_network = true;
+    let args = executor
+        .build_args(&spec, std::path::Path::new("/tmp/cid"))
+        .unwrap();
+    assert!(!args.iter().any(|arg| arg == "-e"), "no env: {args:?}");
+    assert!(
+        !args.iter().any(|arg| arg.starts_with("--add-host")),
+        "scoring specs need no host gateway: {args:?}"
+    );
+    assert!(
+        args.windows(2).any(|pair| pair == ["--network", "none"]),
+        "scoring specs run with no network: {args:?}"
+    );
+    assert_eq!(args.iter().filter(|arg| arg.contains(":/work")).count(), 1);
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg.contains("/bench") || arg.contains("RESPONDAMI"))
+    );
+}
+
+#[test]
+fn exec_spec_debug_redacts_env_values() {
+    // L-1: `env` carries the API key by explicit value; the Debug
+    // print must show names only.
+    let mut spec = crate::scoring::ExecSpec::new(
+        "respondami",
+        &["run"],
+        std::path::Path::new("/work"),
+        std::time::Duration::from_secs(30),
+    );
+    spec.env
+        .push(("RESPONDAMI_API_KEY".to_string(), "top-secret".to_string()));
+    let printed = format!("{spec:?}");
+    assert!(printed.contains("RESPONDAMI_API_KEY=***"), "{printed}");
+    assert!(!printed.contains("top-secret"), "{printed}");
+}
+
+#[test]
+fn podman_failed_to_start_only_for_error_statuses() {
+    // 125 is the create/engine failure (gated on no id seen);
+    // 126/127 are cannot-invoke/cannot-find and always a start
+    // failure. Any other status is a container result.
+    assert!(scoring::podman_failed_to_start(Some(125)));
+    assert!(!scoring::podman_failed_to_start(Some(126)));
+    assert!(!scoring::podman_failed_to_start(Some(127)));
+    assert!(!scoring::podman_failed_to_start(Some(0)));
+    assert!(!scoring::podman_failed_to_start(Some(1)));
+    assert!(!scoring::podman_failed_to_start(Some(143)));
+    assert!(!scoring::podman_failed_to_start(None));
+    assert!(scoring::podman_command_not_found(Some(126)));
+    assert!(scoring::podman_command_not_found(Some(127)));
+    assert!(!scoring::podman_command_not_found(Some(125)));
+    assert!(!scoring::podman_command_not_found(Some(0)));
+    assert!(!scoring::podman_command_not_found(None));
+}
+
+#[test]
+fn build_args_renders_read_only_mount() {
+    // L-6: a read_only mount renders `:ro`; a default mount renders
+    // no suffix (Podman's read-write default).
+    let executor = scoring::PodmanExecutor::new("img:1".to_string());
+    let mut spec = crate::scoring::ExecSpec::new(
+        "true",
+        &[],
+        std::path::Path::new("/work"),
+        std::time::Duration::from_secs(30),
+    );
+    spec.mounts = vec![
+        crate::scoring::Mount::new(
+            std::path::Path::new("/host/ro"),
+            std::path::Path::new("/ro"),
+        )
+        .read_only(),
+        crate::scoring::Mount::new(
+            std::path::Path::new("/host/rw"),
+            std::path::Path::new("/work"),
+        ),
+    ];
+    let args = executor
+        .build_args(&spec, std::path::Path::new("/tmp/cid"))
+        .unwrap();
+    assert!(args.iter().any(|arg| arg == "/host/ro:/ro:ro"), "{args:?}");
+    assert!(args.iter().any(|arg| arg == "/host/rw:/work"), "{args:?}");
 }
 
 #[test]
@@ -461,7 +715,9 @@ fn cpp_score_creates_build_dir_before_steps() {
             .lock()
             .unwrap()
             .iter()
-            .all(|call| call.kill_group)
+            .all(|call| call.mounts.len() == 1
+                && call.mounts[0].container == std::path::Path::new("/work")),
+        "scoring steps mount only the score copy at /work"
     );
 }
 

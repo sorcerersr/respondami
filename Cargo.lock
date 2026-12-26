@@ -2043,7 +2043,6 @@ name = "polyglot-bench"
 version = "0.5.0"
 dependencies = [
  "anyhow",
- "libc",
  "mimalloc",
  "respondami",
  "serde",

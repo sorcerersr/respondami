@@ -88,31 +88,27 @@ else
     fail "leading-zero counts accepted as base 10"
 fi
 
-# Dry-run prints the image build from the repo root (the builder
-# stage compiles the binaries) and the host report build.
+# Dry-run prints the image build from the repo root and the
+# host-side harness build plus the host-side harness run.
 dry_out="$("$POLYGLOT" --dry-run 2>&1)"
 repo_root="$(cd "$SCRIPT_DIR/.." && pwd)"
 if [[ "$dry_out" == *"podman build"*"docker/polyglot/Dockerfile"*"$repo_root"* ]] &&
-   [[ "$dry_out" == *"cargo build --release -p polyglot-bench"* ]]; then
-    pass "dry-run prints builder-stage build and report build"
+   [[ "$dry_out" == *"cargo build --release -p polyglot-bench"* ]] &&
+   [[ "$dry_out" == *"polyglot-bench"*"run"*"--bench"*"--run-dir"*"--image respondami-polyglot:1"* ]] &&
+   [[ "$dry_out" != *"podman run"* ]]; then
+    pass "dry-run prints image build, host harness build and run"
 else
-    fail "dry-run prints builder-stage build and report build"
+    fail "dry-run prints image build, host harness build and run"
 fi
 
-# The API key is forwarded with its value explicitly (name-only
-# `-e` forwarding did not deliver it under rootless podman), and
-# omitted entirely when unset.
+# The harness inherits RESPONDAMI_API_KEY from its own environment
+# and forwards it by value into agent containers only, so the
+# script never prints it into a `podman run` command.
 key_out="$(RESPONDAMI_API_KEY=testkey "$POLYGLOT" --dry-run 2>&1)"
-if [[ "$key_out" == *"-e RESPONDAMI_API_KEY=testkey"* ]]; then
-    pass "dry-run forwards RESPONDAMI_API_KEY value"
+if [[ "$key_out" != *"RESPONDAMI_API_KEY=testkey"* ]] && [[ "$key_out" != *"podman run"* ]]; then
+    pass "dry-run never prints the API key into a podman command"
 else
-    fail "dry-run forwards RESPONDAMI_API_KEY value"
-fi
-nokey_out="$("$POLYGLOT" --dry-run 2>&1)"
-if [[ "$nokey_out" != *"-e RESPONDAMI_API_KEY"* ]]; then
-    pass "dry-run omits RESPONDAMI_API_KEY when unset"
-else
-    fail "dry-run omits RESPONDAMI_API_KEY when unset"
+    fail "dry-run never prints the API key into a podman command"
 fi
 
 # Wrong-pin refusal: a git repo at any other commit exits non-zero
@@ -143,18 +139,16 @@ assert_contains "127.0.0.1 rewritten, port+path preserved" "$loopback_out" "http
 
 default_out="$(RESPONDAMI_API_KEY=dummy "$POLYGLOT" --dry-run 2>&1)"
 assert_contains "default base URL is host.containers.internal:8080" "$default_out" "http://host.containers.internal:8080"
-assert_contains "dry-run shows read-only bench mount" "$default_out" "/bench:ro"
-assert_contains "dry-run shows add-host" "$default_out" "host.containers.internal:host-gateway"
-assert_contains "dry-run forwards API key by name" "$default_out" "-e RESPONDAMI_API_KEY"
-unset RESPONDAMI_API_KEY
-nokey_out="$("$POLYGLOT" --dry-run 2>&1)"
-if [[ "$nokey_out" == *"-e RESPONDAMI_API_KEY"* ]]; then
-    fail "dry-run omits API key when unset"
+assert_contains "dry-run runs the harness on the host" "$default_out" "$repo_root/target/release/polyglot-bench"
+assert_contains "dry-run passes the bench dir to the harness" "$default_out" "--bench"
+if [[ "$default_out" == *"podman run"* || "$default_out" == *"/bench:ro"* ]]; then
+    fail "dry-run never runs the harness inside a container"
 else
-    pass "dry-run omits API key when unset"
+    pass "dry-run never runs the harness inside a container"
 fi
+unset RESPONDAMI_API_KEY
 
-# Pass-through flags reach the podman run command.
+# Pass-through flags reach the harness run command.
 pass_out="$("$POLYGLOT" --dry-run --provider openai --mode normal --only python/two-fer --tries 1 --seed 7 2>&1)"
 assert_contains "pass-through --provider" "$pass_out" "--provider openai"
 assert_contains "pass-through --mode" "$pass_out" "--mode normal"
@@ -163,11 +157,17 @@ assert_contains "pass-through --tries" "$pass_out" "--tries 1"
 assert_contains "pass-through --seed" "$pass_out" "--seed 7"
 assert_contains "pass-through --context-window" "$("$POLYGLOT" --dry-run --context-window 131072 2>&1)" "--context-window 131072"
 
-# Relative --run-dir/--bench-dir are absolutized for the podman mounts.
+# --image overrides both the build tag and the harness --image.
+image_out="$("$POLYGLOT" --dry-run --image custom/img:2 2>&1)"
+assert_contains "--image in podman build" "$image_out" "podman build -t custom/img:2"
+assert_contains "--image in harness run" "$image_out" "--image custom/img:2"
+
+# Relative --run-dir/--bench-dir are absolutized for the harness
+# invocation (the harness canonicalizes and mounts these paths).
 rel_root="$(mktemp -d)"
 rel_out="$(cd "$rel_root" && "$POLYGLOT" --dry-run --bench-dir rel-bench --run-dir rel-run/nested 2>&1)"
-assert_contains "relative bench-dir absolutized" "$rel_out" "-v $rel_root/rel-bench:/bench:ro"
-assert_contains "relative run-dir absolutized" "$rel_out" "-v $rel_root/rel-run/nested:/run"
+assert_contains "relative bench-dir absolutized" "$rel_out" "--bench $rel_root/rel-bench"
+assert_contains "relative run-dir absolutized" "$rel_out" "--run-dir $rel_root/rel-run/nested"
 rm -rf "$rel_root"
 
 # translate_base_url unit checks (sourced).

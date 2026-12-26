@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # polyglot.sh — one-command entry point for the polyglot benchmark.
 #
-# Builds the release binaries and the container image, runs the harness
-# in a disposable container, then generates a report on the host.
-# Source this file to reuse translate_base_url() in tests.
+# Builds the container image (respondami plus the six toolchains)
+# and the harness on the host, then runs the harness on the host.
+# The harness runs the agent and the native test steps in fresh
+# containers mounting only the exercise copies, so the pristine
+# bench checkout never enters a container. A report is generated
+# on the host afterwards. Source this file to reuse
+# translate_base_url() in tests.
 set -euo pipefail
 
 PINNED_COMMIT="7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f"
@@ -17,7 +21,8 @@ print_usage() {
     cat <<'EOF'
 Usage: polyglot.sh [--help] [options]
 
-Run the polyglot benchmark for Respondami in a Podman container.
+Run the polyglot benchmark for Respondami on the host, with the
+agent and test steps in containers.
 
 Options:
   --bench-dir DIR        Bench checkout (default: $POLYGLOT_BENCH_DIR or
@@ -42,10 +47,14 @@ Options:
   --num-tests N          Stop after N exercises
   --seed N               Shuffle seed (default 42)
   --force                Re-run exercises with existing results
+  --image NAME           Container image for agent and test runs
+                         (default respondami-polyglot:1)
   --dry-run              Print the commands that would run, then exit
 
-The container's exit status is propagated when non-zero (a failed host-side report step also fails the script). A report is generated on the
-host afterwards (report.md / report.json in the run directory).
+The harness's exit status is propagated when non-zero (a failed host-side report step also fails the script). A report is generated on
+the host afterwards (report.md / report.json in the run directory).
+RESPONDAMI_API_KEY, when set in the environment, is inherited by the
+harness and forwarded by value into agent containers only.
 EOF
 }
 
@@ -82,8 +91,8 @@ require_tool() {
 
 # Resolve a path to absolute form without requiring the target to
 # exist: canonicalize the nearest existing ancestor, then re-append
-# the remaining components. Podman requires absolute source paths
-# for -v mounts, and relative values would otherwise fail only at
+# the remaining components. The harness canonicalizes and mounts
+# these paths, and relative values would otherwise fail only at
 # container launch.
 absolutize() {
     local dir="$1" rest=""
@@ -117,6 +126,7 @@ main() {
     local bench_dir="${POLYGLOT_BENCH_DIR:-$HOME/polyglot-benchmark}"
     local run_dir=""
     local base_url="$DEFAULT_BASE_URL"
+    local image="$IMAGE"
     local dry_run=0
     local harness_args=()
     local validated_languages=()
@@ -143,7 +153,7 @@ main() {
                 print_usage
                 exit 0
                 ;;
-            --bench-dir|--run-dir|--base-url)
+            --bench-dir|--run-dir|--base-url|--image)
                 [[ $# -ge 2 ]] || { echo "polyglot.sh: $1 requires a value" >&2; exit 2; }
                 # A `--`-prefixed token is the next flag, not a
                 # value (mirrors the Rust parsers' take_value).
@@ -154,6 +164,7 @@ main() {
                     --bench-dir) bench_dir="$2" ;;
                     --run-dir) run_dir="$2" ;;
                     --base-url) base_url="$2" ;;
+                    --image) image="$2" ;;
                 esac
                 shift 2
                 ;;
@@ -360,35 +371,27 @@ main() {
         fi
     fi
 
-    local podman_args=(
-        run --rm
-        --add-host=host.containers.internal:host-gateway
-        -v "$bench_dir:/bench:ro"
-        -v "$run_dir:/run"
+    local run_args=(
+        run
+        --bench "$bench_dir"
+        --run-dir "$run_dir"
+        --image "$image"
     )
-    # Forward the API key, only when it is set. Pass the value
-    # explicitly: name-only `-e` forwarding did not deliver the
-    # variable in this rootless setup (the podman service can
-    # predate the export and resolve from its own environment).
-    if [[ "${RESPONDAMI_API_KEY+x}" == "x" ]]; then
-        echo "polyglot.sh: forwarding RESPONDAMI_API_KEY into the container" >&2
-        podman_args+=(-e "RESPONDAMI_API_KEY=$RESPONDAMI_API_KEY")
-    fi
-    podman_args+=(
-        -e "RESPONDAMI_COMMIT=$respondami_commit"
-        -e "BENCH_COMMIT=$PINNED_COMMIT"
-        "$IMAGE" polyglot-bench run --bench /bench --run-dir /run
-    )
-    podman_args+=("${harness_args[@]}")
+    run_args+=("${harness_args[@]}")
+    # Commit attribution is recorded by the harness from its own
+    # environment, so export the values here instead of passing
+    # them into a container.
+    export RESPONDAMI_COMMIT="$respondami_commit"
+    export BENCH_COMMIT="$PINNED_COMMIT"
 
     if [[ "$dry_run" -eq 1 ]]; then
-        # Print exactly what a real run executes: the image build
-        # (whose builder stage compiles the binaries) and the
-        # host-side report build.
+        # Print exactly what a real run executes: the image build,
+        # the host-side harness build, the host-side harness run,
+        # and the host-side report.
         print_command mkdir -p "$run_dir"
-        print_command podman build -t "$IMAGE" -f "$REPO_ROOT/docker/polyglot/Dockerfile" "$REPO_ROOT"
-        print_command podman "${podman_args[@]}"
+        print_command podman build -t "$image" -f "$REPO_ROOT/docker/polyglot/Dockerfile" "$REPO_ROOT"
         printf '+ (cd %s && cargo build --release -p polyglot-bench)\n' "$REPO_ROOT"
+        print_command "$REPO_ROOT/target/release/polyglot-bench" "${run_args[@]}"
         print_command "$REPO_ROOT/target/release/polyglot-bench" report --run-dir "$run_dir"
         exit 0
     fi
@@ -396,32 +399,40 @@ main() {
     require_tool git
     check_pin "$bench_dir"
     require_tool podman
+    # Containers run as root into bind-mounted host directories;
+    # only rootless Podman maps those files back to the host user.
+    if [[ "$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)" != "true" ]]; then
+        echo "polyglot.sh: rootless Podman is required" >&2
+        exit 1
+    fi
     require_tool cargo
 
     mkdir -p "$run_dir"
 
-    # The image build compiles respondami and polyglot-bench in its
-    # builder stage, on the same glibc as the final stage, so no
-    # host toolchain work is needed for the container run.
-    podman build -t "$IMAGE" -f "$REPO_ROOT/docker/polyglot/Dockerfile" "$REPO_ROOT"
+    # The image build compiles respondami in its builder stage, on
+    # the same glibc as the final stage; the harness itself is built
+    # on the host, where it runs.
+    podman build -t "$image" -f "$REPO_ROOT/docker/polyglot/Dockerfile" "$REPO_ROOT"
+    (cd "$REPO_ROOT" && cargo build --release -p polyglot-bench)
 
+    # RESPONDAMI_API_KEY, when set, is inherited by the harness and
+    # forwarded by value into agent containers only.
     set +e
-    podman "${podman_args[@]}"
-    local container_status
-    container_status=$?
+    "$REPO_ROOT/target/release/polyglot-bench" "${run_args[@]}"
+    local harness_status
+    harness_status=$?
     set -e
 
     # The report is generated on the host either way; a failure of
-    # either the container run or the report step fails the script,
+    # either the harness run or the report step fails the script,
     # so a run that produced no valid results cannot look green.
-    (cd "$REPO_ROOT" && cargo build --release -p polyglot-bench)
     set +e
     "$REPO_ROOT/target/release/polyglot-bench" report --run-dir "$run_dir"
     local report_status
     report_status=$?
     set -e
-    if [[ "$container_status" -ne 0 ]]; then
-        exit "$container_status"
+    if [[ "$harness_status" -ne 0 ]]; then
+        exit "$harness_status"
     fi
     exit "$report_status"
 }

@@ -31,8 +31,8 @@ pub struct TryResult {
     pub attempt: u32,
     /// Whether the pristine scoring run passed.
     pub passed: bool,
-    /// `respondami run` exit code (0/1/2), or `None` when killed by the
-    /// harness process-group kill.
+    /// `respondami run` exit code (0/1/2), or `None` when the agent
+    /// container was killed by the harness on timeout.
     #[serde(rename = "agentExit")]
     pub agent_exit: Option<i32>,
     #[serde(rename = "timedOut")]
@@ -78,6 +78,11 @@ pub struct ExerciseResult {
     pub context_window: Option<u32>,
     #[serde(default)]
     pub thinking_level: String,
+    /// Container image used for the run. Defaults keep pre-image
+    /// result files parseable; their empty value never matches a
+    /// real invocation.
+    #[serde(default)]
+    pub image: String,
     pub tries: Vec<TryResult>,
     /// Passes when any try passed; the loop stops at the first pass.
     pub passed: bool,
@@ -160,6 +165,7 @@ pub struct ExperimentIdentity<'a> {
     pub base_url: &'a str,
     pub context_window: Option<u32>,
     pub thinking_level: &'a str,
+    pub image: &'a str,
 }
 
 /// Whether a parseable result exists for the same experiment identity.
@@ -212,6 +218,7 @@ pub fn has_matching_result(
         && stored.base_url == identity.base_url
         && stored.context_window == identity.context_window
         && stored.thinking_level == identity.thinking_level
+        && stored.image == identity.image
         && identity
             .model
             .is_none_or(|requested| stored.model == requested)

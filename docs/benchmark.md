@@ -7,24 +7,31 @@ Python, and Rust — using each language's native test suite. It follows
 Aider's scoring semantics: one prompt per exercise, up to two tries, and a
 second try that resumes the same session with the test output as feedback.
 The harness is `crates/polyglot-bench`; the one-command entry point is
-`scripts/polyglot.sh`, which runs it inside a disposable Podman container
-with all six toolchains installed.
+`scripts/polyglot.sh`, which builds the container image (all six
+toolchains) and the harness, then runs the harness on the host. The
+harness runs the agent and the native test steps in fresh containers
+that mount only the exercise copies, so the pristine bench checkout
+never enters a container.
 
 ## Prerequisites
 
-- **Podman** — runs the benchmark container and builds its image. The
-  image has a builder stage that compiles `respondami` and
-  `polyglot-bench` on the same glibc as the final stage, so the host
-  needs no Rust toolchain for the container run; the image build does
-  need network access (crates.io).
-- **cargo** — builds `polyglot-bench` on the host for the report step.
+- **Podman (rootless)** — runs the agent and test containers and
+  builds their image. Containers run as root and write into
+  bind-mounted host directories; only a rootless setup maps those
+  files back to the host user, so the harness fails fast on a
+  rootful daemon. The image has a builder stage that compiles `respondami` on
+  the same glibc as the final stage, so the binary runs inside the
+  container regardless of the host's toolchain; the harness itself
+  runs on the host. The image build needs network access (crates.io).
+- **cargo** — builds `polyglot-bench` on the host, where the harness
+  runs.
 - **git** — used to verify the bench checkout.
 - **A local model server** reachable from the host, e.g. llama.cpp or
   rustingstrata serving an OpenAI-compatible API. The default base URL is
   `http://host.containers.internal:8080`; point `--base-url` at your server
   (a `localhost`/`127.0.0.1` host is rewritten to `host.containers.internal`
   for you). Set `RESPONDAMI_API_KEY` if the server requires one; the key is
-  forwarded into the container and never written to disk.
+  forwarded by value into agent containers only and never written to disk.
 - **The pinned bench checkout.** Clone polyglot-benchmark and check out
   exactly `7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f`:
 
@@ -66,7 +73,7 @@ scripts/polyglot.sh --mode normal --seed 42 --run-dir /tmp/polyglot-normal
 ```
 
 If the server requires an API key, export `RESPONDAMI_API_KEY` first
-(the script forwards it into the container):
+(the harness forwards it into agent containers):
 
 ```sh
 RESPONDAMI_API_KEY=1234 scripts/polyglot.sh --base-url http://localhost:8080
@@ -80,12 +87,12 @@ set -x RESPONDAMI_API_KEY 1234
 scripts/polyglot.sh --base-url http://localhost:8080
 ```
 
-If discovery still fails with a 401, the two sides report where the
-key was lost: the script prints `forwarding RESPONDAMI_API_KEY` when
-it sees the variable, and the container warns when it does not. No
-script line means the export is not in the same shell session; a
-container warning after a script line means the variable was empty
-or `polyglot-bench` was run directly without the script.
+If discovery still fails with a 401, check that the export is in the
+same shell session as the script invocation. The harness warns when
+the key is absent from its environment; the key itself is never
+written to disk or printed by the harness, but it is forwarded as a
+`podman run -e` entry, so it is visible in the host process list
+while an agent container runs.
 
 ## Script options
 
@@ -110,31 +117,47 @@ mirrors it.
 | `--seed N` | `42` | Shuffle seed |
 | `--force` | off | Re-run exercises that already have results |
 | `--dry-run` | off | Print the build/run commands and exit |
+| `--image` | `respondami-polyglot:1` | Container image for agent and test runs |
 
-Every run builds both binaries in release mode and rebuilds the image
-(Podman's layer cache keeps unchanged builds near-instant), then runs one
-container and generates a report on the host. The container's exit status
-is propagated when non-zero; if the container succeeds but the host-side
-report step fails, the script exits with the report step's status.
+Every run rebuilds the image (Podman's layer cache keeps unchanged
+builds near-instant) and builds the harness in release mode on the
+host, then runs the harness and generates a report on the host. The
+harness's exit status is propagated when non-zero; if the harness
+succeeds but the host-side report step fails, the script exits with
+the report step's status.
 
 ## How a run works
 
-- **Container mounts.** The bench checkout is mounted read-only at
-  `/bench`; the run directory is mounted writable at `/run`. The container
-  runs as root in a disposable filesystem — only `/run` survives. The
-  image (`docker/polyglot/Dockerfile`) contains CMake, Python 3 + pytest,
-  OpenJDK 21, Go 1.22.10 (checksum-verified), Rust 1.100.1, Node 20 with
-  the Jest toolchain, and Gradle 8.7 (checksum-verified), with dependency
-  caches warmed only for the build-time warm fixtures (`docker/polyglot/warm/`:
+- **Container isolation.** Each exercise's agent runs in a fresh
+  container mounting only the work copy at `/work` and a `state/`
+  directory at `/state` (session, config, prompt, feedback). Scoring
+  is prepared on the host from the pristine checkout with the agent's
+  files overlaid, and only the native test steps run in a container
+  mounting only the score copy at `/work`. The pristine bench —
+  including `.meta/example.*` reference solutions — is never mounted
+  into any container. The image (`docker/polyglot/Dockerfile`)
+  contains CMake, Python 3 + pytest, OpenJDK 21, Go 1.22.10
+  (checksum-verified), Rust 1.100.1, Node 20 with the Jest toolchain,
+  and Gradle 8.7 (checksum-verified), with dependency caches warmed
+  only for the build-time warm fixtures (`docker/polyglot/warm/`:
   one Gradle, one Cargo, and one Go sample project, plus the
-  `npm-install` manifest). Exercises needing other dependencies can still
-  fail under the `--offline` scoring commands — that is expected.
+  `npm-install` manifest). Exercises needing other dependencies can
+  still fail under the `--offline` scoring commands — that is
+  expected. Agent containers reach the model server through
+  `host.containers.internal`; the harness passes
+  `--add-host=host.containers.internal:host-gateway` so the name
+  resolves to the host. Scoring steps run with `--network none`
+  and no env, so they are fully offline by construction. The Go
+  step carries no `--offline` flag, so Go exercises needing
+  uncached module downloads fail scoring under the network-less
+  step — that is expected under offline scoring.
 - **Preparation.** Each exercise is copied into a fresh work directory
   with `.meta/`, `.docs/`, and `.approaches/` stripped out and no `.git`
   created, so the agent sees only the exercise itself. JavaScript and Java
   test files are un-skipped so the full suite runs.
-- **Generated configs.** The harness writes a per-exercise `config.json`
-  in the run directory from the shipped defaults (SDD, high thinking),
+- **Generated configs.** The harness writes a per-exercise
+  `config.json` in the run directory's `state/` directory from the
+  shipped defaults (SDD, high thinking),
   applying `--provider`, `--base-url`, `--thinking`, and `--mode`. The
   API key is never written to the config — `respondami run` captures
   it from `RESPONDAMI_API_KEY` before the runtime starts, applies it
@@ -144,15 +167,11 @@ report step fails, the script exits with the report step's status.
   a `models` entry for the requested model, or `llama3.2` when `--model`
   is omitted. Standalone `respondami run` defaults `--mode` to the loaded
   config's mode; the harness-generated configs ship SDD.
-- **Trust boundary.** The bench checkout is mounted read-only and the
-  agent runs unsandboxed in the same container, so the hiding of
-  `.meta/`, `.docs/`, and reference material from the working copy is
-  honor-system only: a determined agent could read `/bench` directly.
-  The same applies to `../config.json` next to the work directory: the
-  harness rewrites the generated config before every try, but the agent
-  can still edit it during a try. Results are comparable only under
-  that shared assumption, as with Aider's benchmark, which also runs
-  against a visible checkout.
+- **Trust boundary.** The agent's container sees only the work copy
+  and `state/`; the pristine checkout, including reference
+  solutions, is unreachable from inside it. The agent can still edit `/state/config.json` during a try, but
+  the harness rewrites the generated config before every try. Scoring is prepared on the host, so agent
+  edits to test files or build manifests never reach the score copy.
 - **Hooks.** Headless runs fire tool and skill hooks only; the
   TUI-orchestrated `PreCompact`, `Stop`, `PromptSubmission`, and
   `PostCompact` hooks are not run, so a `Stop` hook that would block
@@ -178,7 +197,7 @@ report step fails, the script exits with the report step's status.
   exercise only when its stored `.respondami.results.json` was
   produced under the same experiment conditions — provider, mode,
   seed, `--tries`, `--wall-min`, `--base-url`, `--context-window`,
-  and `--thinking`, plus the model when `--model` was given. A result
+  and `--thinking`, plus the model when `--model` was given, and `--image`. A result
   recorded under different conditions is re-run. The provenance
   commits recorded in each result are *not* part of this check:
   rebuilding `respondami` or the harness with the same parameters
@@ -197,13 +216,14 @@ report step fails, the script exits with the report step's status.
 <run-dir>/
   <language>/<name>/
     .respondami.results.json   outcome of the exercise
-    work/                      prepared work directory (shared across tries)
-    score/                     pristine copy used for scoring
-    session.jsonl              agent session (resumed across tries)
-    config.json                generated harness config
-    prompt.md                  assembled task prompt for try 1
+    work/<name>/               prepared work directory (shared across tries)
+    score/<name>/              pristine copy used for scoring
+    state/                     agent state, bind-mounted at /state
+      session.jsonl            agent session (resumed across tries)
+      config.json              generated harness config
+      prompt.md                assembled task prompt for try 1
+      feedback-<n>.md          test output fed to try <n>
     agent.out                  agent stdout/stderr, API key redacted
-    feedback-<n>.md            test output fed to try <n>
   report.md                    generated by `polyglot-bench report`
   report.json
 ```
@@ -228,6 +248,7 @@ entry per try:
   "base_url": "http://host.containers.internal:8080",
   "context_window": null,
   "thinking_level": "high",
+  "image": "respondami-polyglot:1",
   "tries": [
     {
       "try": 1,
@@ -256,7 +277,7 @@ driver's exit code (`0` completed, `1` error, `2` wall-clock timeout);
 
 ## Report
 
-After a container run, `scripts/polyglot.sh` runs the report on the host.
+After the host-side run, `scripts/polyglot.sh` runs the report on the host.
 You can also regenerate it any time:
 
 ```sh

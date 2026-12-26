@@ -33,6 +33,7 @@ fn sample_result() -> ExerciseResult {
         base_url: "http://host.containers.internal:8080".to_string(),
         context_window: None,
         thinking_level: "high".to_string(),
+        image: "respondami-polyglot:1".to_string(),
         tries: vec![TryResult {
             attempt: 1,
             passed: true,
@@ -76,6 +77,7 @@ fn empty_tries_result_is_not_a_match() {
         base_url: "http://host.containers.internal:8080",
         context_window: None,
         thinking_level: "high",
+        image: "respondami-polyglot:1",
     };
     assert!(!has_matching_result(dir.path(), &exercise(), &identity));
 }
@@ -93,6 +95,7 @@ fn result_round_trips_and_skip_if_present() {
             base_url: "http://host.containers.internal:8080",
             context_window: None,
             thinking_level: "high",
+            image: "respondami-polyglot:1",
         }
     }
     let dir = tempfile::tempdir().unwrap();
@@ -184,6 +187,7 @@ fn partial_failed_result_is_not_a_match() {
         base_url: "http://host.containers.internal:8080",
         context_window: None,
         thinking_level: "high",
+        image: "respondami-polyglot:1",
     };
     assert!(!has_matching_result(dir.path(), &exercise(), &identity));
 }

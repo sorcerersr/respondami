@@ -170,12 +170,16 @@ pub fn prepare(exercise: &Exercise, dest: &Path) -> Result<()> {
 /// Link the pre-installed Jest toolchain into a JavaScript copy so the
 /// agent can run `npm test` locally, not just at scoring time.
 ///
+/// The link is created unconditionally: on the host it dangles,
+/// because `/npm-install` exists only inside the container image,
+/// and it resolves there through the bind mount. Checking the
+/// source on the host would skip the link exactly when it is
+/// needed.
+///
 /// # Errors
 ///
 /// Propagates failures removing a stale real `node_modules`
-/// directory; a missing `/npm-install` toolchain only warns (the
-/// copy is usable outside the container) and a symlink failure
-/// warns rather than failing the copy.
+/// directory; a symlink failure warns rather than failing the copy.
 pub fn symlink_node_modules(dest: &Path) -> Result<()> {
     let source = Path::new("/npm-install/node_modules");
     let target = dest.join("node_modules");
@@ -183,17 +187,6 @@ pub fn symlink_node_modules(dest: &Path) -> Result<()> {
     // report a dangling `node_modules` as absent, then `symlink`
     // would fail with `EEXIST` and the missing toolchain would
     // surface only as a spurious `npm test` failure.
-    if !source.exists() {
-        // Outside the container there is no pre-installed
-        // toolchain to link; say so loudly instead of letting
-        // every JavaScript run fail opaquely at `npm test`.
-        eprintln!(
-            "polyglot-bench: warning: {} not found; JavaScript copy at {} has no linked Jest toolchain (run inside the container for pre-installed dependencies)",
-            source.display(),
-            dest.display()
-        );
-        return Ok(());
-    }
     // A pristine exercise may ship a real (empty) `node_modules`
     // directory; replace it with the pre-installed link instead
     // of silently leaving the agent without a toolchain. A stale

@@ -24,6 +24,7 @@ fn result(
         base_url: "http://host.containers.internal:8080".to_string(),
         context_window: None,
         thinking_level: "high".to_string(),
+        image: "respondami-polyglot:1".to_string(),
         tries: vec![TryResult {
             attempt: 1,
             passed,

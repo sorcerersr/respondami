@@ -1,8 +1,9 @@
 //! `polyglot-bench` — drives `respondami run` over a polyglot-benchmark
 //! checkout and aggregates the results.
 //!
-//! Unix only: scoring kills process groups via `libc` signals, which has
-//! no Windows equivalent in this crate.
+//! Unix only: it creates `node_modules` symlinks with
+//! `std::os::unix::fs::symlink` and shells out to `podman`, which
+//! has no Windows equivalent in this crate.
 
 mod cli;
 mod config_gen;
@@ -44,12 +45,27 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use crate::cli::{ParseOutcome, ReportArgs, RunArgs, parse_args, select_exercises};
 use crate::report::write_report;
 use crate::results::{ExperimentIdentity, has_matching_result};
-use crate::runner::{RunConfig, default_executor, persist_result, respondami_bin, run_exercise};
+use crate::runner::{RunConfig, persist_result, run_exercise};
+use crate::scoring::PodmanExecutor;
 
 /// Whether `RESPONDAMI_API_KEY` is absent or empty in this process.
 #[must_use]
 fn api_key_missing() -> bool {
     std::env::var_os("RESPONDAMI_API_KEY").is_none_or(|value| value.is_empty())
+}
+
+/// Require a rootless Podman daemon: containers run as root and
+/// write into bind-mounted host directories, which only the
+/// rootless UID mapping returns to the host user.
+fn require_rootless_podman() -> anyhow::Result<()> {
+    let output = std::process::Command::new("podman")
+        .args(["info", "--format", "{{.Host.Security.Rootless}}"])
+        .output()
+        .context("running `podman info` (is Podman installed?)")?;
+    if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != "true" {
+        anyhow::bail!("rootless Podman is required; run with a rootless Podman setup");
+    }
+    Ok(())
 }
 
 fn main() {
@@ -99,14 +115,42 @@ fn run(args: RunArgs) -> anyhow::Result<i32> {
              running scripts/polyglot.sh"
         );
     }
-    // Agent spawns run with cwd = work_dir, so every path handed to the
-    // child must be absolute; canonicalize before deriving exercise dirs.
+    // Containers run as root and write into bind-mounted host
+    // directories; only rootless Podman maps those files back to
+    // the host user, so rootful setups would leave root-owned
+    // trees the harness cannot clean up. Fail fast instead.
+    require_rootless_podman()?;
+    // `build_args` rejects these at spawn; fail fast instead.
+    if args.image.starts_with('-')
+        || args
+            .image
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        anyhow::bail!(
+            "--image {} must not start with '-' or contain whitespace",
+            args.image
+        );
+    }
+    // Host paths are handed to `podman -v` mounts, which need
+    // absolute paths; canonicalize before deriving exercise dirs.
     let bench = std::fs::canonicalize(&args.bench)
         .with_context(|| format!("resolving bench directory {}", args.bench.display()))?;
     std::fs::create_dir_all(&args.run_dir)
         .with_context(|| format!("creating run directory {}", args.run_dir.display()))?;
     let run_dir = std::fs::canonicalize(&args.run_dir)
         .with_context(|| format!("resolving run directory {}", args.run_dir.display()))?;
+    // Mount paths render into `podman -v` strings, so non-UTF-8 or
+    // `:`-bearing directories cannot be mounted; fail fast here
+    // rather than failing every exercise at spawn.
+    for path in [&bench, &run_dir, &std::env::temp_dir()] {
+        if path.to_str().is_none_or(|text| text.contains(':')) {
+            anyhow::bail!(
+                "path {} cannot be rendered into a podman -v/-w string",
+                path.display()
+            );
+        }
+    }
     // A run directory inside the bench (or vice versa) would let
     // work copies and results pollute the pristine checkout.
     if run_dir.starts_with(&bench) || bench.starts_with(&run_dir) {
@@ -141,13 +185,15 @@ fn run(args: RunArgs) -> anyhow::Result<i32> {
         tries: args.tries,
         wall_min: args.wall_min,
         seed: args.seed,
-        // Agent spawns run with cwd = work_dir, so a relative binary
-        // path must be resolved against this process's cwd here, not
-        // left to resolve inside the work copy. Bare names (PATH
-        // lookups) are left untouched.
-        respondami_bin: resolve_respondami_bin(&respondami_bin()),
+        // The agent runs inside the container image, where
+        // `respondami` is on PATH; the host binary is not used.
+        respondami_bin: "respondami".to_string(),
+        image: args.image.clone(),
     };
-    let executor = default_executor();
+    if std::env::var_os("RESPONDAMI_BIN").is_some_and(|value| !value.is_empty()) {
+        eprintln!("warning: RESPONDAMI_BIN is ignored: the agent runs inside the container image");
+    }
+    let executor = PodmanExecutor::new(config.image.clone());
 
     let mut passed = 0usize;
     let mut failed = 0usize;
@@ -179,6 +225,7 @@ fn run(args: RunArgs) -> anyhow::Result<i32> {
                 base_url: &config.base_url,
                 context_window: config.effective_context_window(),
                 thinking_level: config.thinking_str(),
+                image: &config.image,
             },
         ) && !args.force
         {
@@ -232,34 +279,6 @@ fn run(args: RunArgs) -> anyhow::Result<i32> {
     ))
 }
 
-/// Resolve a `respondami` binary path for spawning from a work
-/// directory: a path containing a separator is made absolute against
-/// the current process's cwd (canonicalized when possible), while a
-/// bare name is left for PATH lookup. When canonicalization fails
-/// the absolutized (but uncanonicalized) path is returned with a
-/// warning, so the spawn error names a cwd-independent value.
-fn resolve_respondami_bin(bin: &str) -> String {
-    let path = std::path::Path::new(bin);
-    if !path.has_root() && !bin.contains(std::path::MAIN_SEPARATOR) {
-        return bin.to_string();
-    }
-    // Make relative paths absolute against the harness's cwd now:
-    // the agent is spawned with the work directory as its cwd, so a
-    // raw relative value would be resolved there instead.
-    let absolutized = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().unwrap_or_default().join(path)
-    };
-    match std::fs::canonicalize(&absolutized) {
-        Ok(path) => path.to_string_lossy().into_owned(),
-        Err(e) => {
-            eprintln!("polyglot-bench: cannot resolve RESPONDAMI_BIN {bin:?}: {e}");
-            absolutized.to_string_lossy().into_owned()
-        }
-    }
-}
-
 fn report(args: ReportArgs) -> anyhow::Result<()> {
     let report = write_report(&args.run_dir)?;
     println!(
@@ -295,7 +314,7 @@ fn print_usage() {
          --mode sdd|normal (default {})\n  \
          --tries N (default {})  --wall-min N (default {})\n  \
          --languages a,b  --only lang/name (repeatable)  --num-tests N\n  \
-         --seed N (default {})  --force\n",
+         --seed N (default {})  --force  --image NAME (default {})\n",
         defaults.provider.as_str(),
         defaults.base_url,
         defaults.thinking_str(),
@@ -303,6 +322,7 @@ fn print_usage() {
         defaults.tries,
         defaults.wall_min,
         defaults.seed,
+        defaults.image,
     );
 }
 

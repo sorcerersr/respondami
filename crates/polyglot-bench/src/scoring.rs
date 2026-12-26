@@ -11,7 +11,6 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Read;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -32,11 +31,22 @@ pub const SCORE_TIMEOUT: Duration = Duration::from_secs(180);
 /// timeouts fire promptly, long enough not to spin the CPU.
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
+/// Poll interval for observing the cidfile in the main run loop.
+/// Kept at 1 ms to reduce the window in which a transient cidfile
+/// (a container created and `--rm`-removed between polls) can be
+/// missed, preserving the 125 start-failure heuristic.
+const CIDFILE_POLL_INTERVAL: Duration = Duration::from_millis(1);
+
 /// How long to wait for drained stdout/stderr after a child exits or is
 /// killed. Generous for real output (drained continuously while the
 /// child runs) but bounded, so a grandchild holding the pipe cannot
 /// hang scoring indefinitely.
 const OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(5);
+
+/// Longest `podman_kill` waits for the kill client to report before
+/// detaching. A hung kill must never stall the harness; callers
+/// escalate on the unconfirmed result.
+const PODMAN_KILL_WAIT: Duration = Duration::from_secs(2);
 /// Fallback deadline cap when `Instant::now() + timeout` overflows:
 /// one hour, far above any timeout the harness actually passes.
 const MAX_EXECUTOR_DEADLINE: Duration = Duration::from_secs(3600);
@@ -57,6 +67,10 @@ pub struct ExecOutcome {
     pub stdout: String,
     pub stderr: String,
     pub timed_out: bool,
+    /// The kill was attempted but never confirmed; the container
+    /// may still be running. Callers must not score against the
+    /// work copy until this is false.
+    pub kill_unconfirmed: bool,
 }
 
 impl ExecOutcome {
@@ -66,19 +80,91 @@ impl ExecOutcome {
     }
 }
 
+/// One bind mount for a container run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mount {
+    /// Host path to bind-mount.
+    pub host: PathBuf,
+    /// Absolute path inside the container.
+    pub container: PathBuf,
+    /// Mount read-only (`:ro`) instead of read-write. No current
+    /// mount sets this: agents edit the work copy and `state/`,
+    /// scoring writes `build/` and other artifacts.
+    pub read_only: bool,
+}
+
+impl Mount {
+    /// A read-write bind mount of `host` at `container`.
+    #[must_use]
+    pub fn new(host: &Path, container: &Path) -> Self {
+        Self {
+            host: host.to_path_buf(),
+            container: container.to_path_buf(),
+            read_only: false,
+        }
+    }
+
+    /// Mark this mount read-only. No production mount sets this
+    /// today (agents edit the work copy and `state/`, scoring
+    /// writes `build/`), but the flag is available for future
+    /// immutable mounts.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no production mount is read-only yet")
+    )]
+    #[must_use]
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
+    }
+}
+
 /// One command invocation.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ExecSpec {
-    /// Program to run (resolved via `PATH`).
+    /// Program to run (resolved via `PATH` inside the container).
     pub program: String,
     /// Arguments passed to `program`.
     pub args: Vec<String>,
-    /// Working directory for the command.
+    /// Working directory inside the container.
     pub cwd: PathBuf,
-    /// Wall-clock timeout after which the process is killed.
+    /// Wall-clock timeout after which the container is killed.
     pub timeout: Duration,
-    /// Run in its own process group; kill the group on timeout.
-    pub kill_group: bool,
+    /// Bind mounts for the container.
+    pub mounts: Vec<Mount>,
+    /// Environment entries as explicit `NAME=value` pairs.
+    pub env: Vec<(String, String)>,
+    /// Add `--add-host=host.containers.internal:host-gateway` so
+    /// the container can reach the model server on the host.
+    /// Agent specs only: scoring steps are offline/local.
+    pub add_host_gateway: bool,
+    /// Run with `--network none`: scoring steps are offline, so
+    /// they get no network at all.
+    pub no_network: bool,
+}
+
+impl std::fmt::Debug for ExecSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Env values are redacted: `env` carries the API key by
+        // explicit value, and a `{:?}` print must never leak it.
+        f.debug_struct("ExecSpec")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("timeout", &self.timeout)
+            .field("mounts", &self.mounts)
+            .field("add_host_gateway", &self.add_host_gateway)
+            .field("no_network", &self.no_network)
+            .field(
+                "env",
+                &self
+                    .env
+                    .iter()
+                    .map(|(name, _)| format!("{name}=***"))
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
 }
 
 impl ExecSpec {
@@ -89,14 +175,18 @@ impl ExecSpec {
             args: args.iter().map(|arg| (*arg).to_string()).collect(),
             cwd: cwd.to_path_buf(),
             timeout,
-            kill_group: false,
+            mounts: Vec::new(),
+            env: Vec::new(),
+            add_host_gateway: false,
+            no_network: false,
         }
     }
 }
 
-/// Executes a command: spawns a process, bounds it by `spec.timeout`,
-/// and returns its exit code and captured output. The real
-/// implementation runs subprocesses; tests inject a fake.
+/// Executes a command: spawns it, bounds it by `spec.timeout`, and
+/// returns its exit code and captured output. The real
+/// implementation runs `podman run` with the spec's mounts and env;
+/// tests inject a fake.
 pub trait Executor {
     /// Run one command.
     ///
@@ -108,50 +198,143 @@ pub trait Executor {
     fn run(&self, spec: &ExecSpec) -> Result<ExecOutcome>;
 }
 
-/// Subprocess executor with deadline polling and process-group kill.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct ProcessExecutor;
+/// Executor that runs each command in a fresh Podman container.
+///
+/// Every run is `podman run --rm` with the mounts and environment
+/// declared on the [`ExecSpec`]; the container's stdout/stderr are
+/// drained with the same caps as a local process. Timeouts kill the
+/// container — `podman kill --signal TERM`, then SIGKILL — and
+/// `timed_out` records that the harness killed it, because Podman
+/// returns the container's verbatim exit status and offers no
+/// sentinel for a killed container.
+#[derive(Debug, Clone)]
+pub struct PodmanExecutor {
+    /// Image every container runs.
+    pub image: String,
+}
 
-impl Executor for ProcessExecutor {
-    fn run(&self, spec: &ExecSpec) -> Result<ExecOutcome> {
-        let mut command = Command::new(&spec.program);
-        command
-            .args(&spec.args)
-            .current_dir(&spec.cwd)
+impl PodmanExecutor {
+    /// An executor running specs in `image`.
+    #[must_use]
+    pub fn new(image: String) -> Self {
+        Self { image }
+    }
+
+    /// Build the `podman run` argv for `spec`.
+    ///
+    /// Records the container id in `cidfile` so a timeout can kill it.
+    /// Validates `spec` and `cidfile` via `renderable_paths` and
+    /// renders paths losslessly only when they validate.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the first `cwd`, `cidfile`, or mount
+    /// path that is not absolute, UTF-8, and free of `:` — such a
+    /// path cannot be rendered into a `podman -v`/`-w` string.
+    pub fn build_args(&self, spec: &ExecSpec, cidfile: &Path) -> Result<Vec<String>> {
+        if self.image.starts_with('-') || spec.program.starts_with('-') {
+            return Err(anyhow::anyhow!("image and program must not start with '-'"));
+        }
+        if self
+            .image
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+            || spec.env.iter().any(|(name, _)| {
+                name.is_empty()
+                    || name.contains('=')
+                    || name.chars().any(|c| c.is_whitespace() || c.is_control())
+            })
+        {
+            return Err(anyhow::anyhow!(
+                "image and env names must not contain whitespace or controls"
+            ));
+        }
+        renderable_paths(spec, cidfile).map_err(|path| {
+            anyhow::anyhow!(
+                "path {} cannot be rendered into a podman -v/-w string",
+                path.display()
+            )
+        })?;
+        let mut args: Vec<String> = vec![
+            "run".to_string(),
+            "--rm".to_string(),
+            "--cidfile".to_string(),
+            cidfile.to_string_lossy().into_owned(),
+            "-w".to_string(),
+            spec.cwd.to_string_lossy().into_owned(),
+        ];
+        if spec.no_network {
+            args.push("--network".to_string());
+            args.push("none".to_string());
+        }
+        if spec.add_host_gateway {
+            // Reach the model server on the host through this
+            // name; explicit so the mapping does not depend on
+            // Podman's default injection.
+            args.push("--add-host=host.containers.internal:host-gateway".to_string());
+        }
+        for mount in &spec.mounts {
+            let mut entry = format!(
+                "{}:{}",
+                mount.host.to_string_lossy(),
+                mount.container.to_string_lossy()
+            );
+            if mount.read_only {
+                entry.push_str(":ro");
+            }
+            args.push("-v".to_string());
+            args.push(entry);
+        }
+        for (name, value) in &spec.env {
+            args.push("-e".to_string());
+            args.push(format!("{name}={value}"));
+        }
+        args.push(self.image.clone());
+        args.push(spec.program.clone());
+        args.extend(spec.args.iter().cloned());
+        Ok(args)
+    }
+
+    /// Spawn `podman run` for `spec` and bound it by `spec.timeout`.
+    fn run_container(&self, spec: &ExecSpec) -> Result<ExecOutcome> {
+        // Mount/cwd/cidfile paths render into `podman` `-v`/`-w`
+        // strings, so non-UTF-8 or `:`-bearing host paths cannot
+        // be represented; `build_args` rejects them before spawning.
+        let cidfile = cidfile_path();
+        // Clear any stale cidfile at this path so a leftover id is
+        // never mistaken for this run's container.
+        let _ = fs::remove_file(&cidfile);
+        let args = self.build_args(spec, &cidfile)?;
+        let mut child = Command::new("podman")
+            .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if spec.kill_group {
-            // SAFETY: setsid() in the child before exec; no other Rust code
-            // runs in the child between fork and exec.
-            unsafe {
-                command.pre_exec(|| {
-                    if libc::setsid() == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-        }
-        let mut child = command
+            .stderr(Stdio::piped())
             .spawn()
-            .with_context(|| format!("failed to spawn {}", spec.program))?;
-        // Linux pids fit in `i32` by orders of magnitude; the
-        // fallback is only a guard, and the kill below refuses
-        // non-positive pids (kill(-1) would signal every process).
-        let pid = libc::pid_t::try_from(child.id()).unwrap_or(0);
-
-        let stdout_handle = child
-            .stdout
-            .take()
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "piped stdout"))?;
-        let stderr_handle = child
-            .stderr
-            .take()
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "piped stderr"))?;
-        // Drain through channels instead of joining: a grandchild that
-        // inherited the pipe keeps it open after the child exits, and an
-        // unbounded join would hang the run past the deadline.
+            .with_context(|| "failed to spawn podman")?;
+        let Some(stdout_handle) = child.stdout.take() else {
+            let _ = child.kill();
+            wait_for_child(&mut child, Instant::now() + PODMAN_KILL_WAIT);
+            let _ = fs::remove_file(&cidfile);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "piped stdout",
+            ))
+            .context("taking podman stdout");
+        };
+        let Some(stderr_handle) = child.stderr.take() else {
+            let _ = child.kill();
+            wait_for_child(&mut child, Instant::now() + PODMAN_KILL_WAIT);
+            let _ = fs::remove_file(&cidfile);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "piped stderr",
+            ))
+            .context("taking podman stderr");
+        };
+        // Drain through buffers instead of joining: a grandchild that
+        // inherited the pipe keeps it open after the container exits,
+        // and an unbounded join would hang the run past the deadline.
         // Known bound: after `collect_output`'s grace expires, a drain
         // thread blocked on a grandchild-held pipe lingers (with its
         // file descriptor) until the grandchild closes it; threads
@@ -177,55 +360,515 @@ impl Executor for ProcessExecutor {
         let deadline = Instant::now()
             .checked_add(spec.timeout)
             .unwrap_or_else(|| Instant::now() + MAX_EXECUTOR_DEADLINE);
+        // Remember whether any container id was ever observed: a
+        // 125 exit with an id means a created container ran;
+        // without one it means podman failed to start it.
+        // (126/127 are start failures either way.)
+        let mut saw_id = false;
         let outcome = loop {
-            match child.try_wait().context("polling child process")? {
-                Some(status) => {
+            if !saw_id && let Ok(id) = fs::read_to_string(&cidfile) {
+                saw_id = !id.trim().is_empty();
+            }
+            match child.try_wait() {
+                Err(error) => {
+                    let _ = child.kill();
+                    wait_for_child(&mut child, Instant::now() + PODMAN_KILL_WAIT);
+                    let _ = fs::remove_file(&cidfile);
+                    return Err(error).context("polling podman run");
+                }
+                Ok(Some(status)) => {
+                    // Each stream gets its own drain grace, so a
+                    // stalled stdout cannot eat stderr's window.
+                    // Podman error statuses: 126/127 (cannot
+                    // invoke/find) are always a start failure;
+                    // 125 (create/engine) is one only when no
+                    // container id was ever observed, since a
+                    // created container may itself exit 125.
+                    // Residual ambiguity: a container
+                    // created and removed entirely within one 1 ms
+                    // poll is indistinguishable from a start failure.
+                    let saw_id = saw_id
+                        || fs::read_to_string(&cidfile).is_ok_and(|id| !id.trim().is_empty());
+                    if podman_command_not_found(status.code())
+                        || (!saw_id && podman_failed_to_start(status.code()))
+                    {
+                        let _ = fs::remove_file(&cidfile);
+                        return Err(anyhow::anyhow!(
+                            "podman failed to start a container for {}",
+                            spec.program
+                        ));
+                    }
                     break ExecOutcome {
                         status: status.code(),
-                        // Each stream gets its own grace window:
-                        // a grandchild holding one pipe must not
-                        // starve the other stream's output.
                         stdout: collect_output(&stdout_buffer, Instant::now() + OUTPUT_DRAIN_GRACE),
                         stderr: collect_output(&stderr_buffer, Instant::now() + OUTPUT_DRAIN_GRACE),
                         timed_out: false,
+                        kill_unconfirmed: false,
                     };
                 }
-                None if Instant::now() >= deadline => {
-                    if spec.kill_group && pid > 0 {
-                        // SAFETY: negative pid targets the process group
-                        // created by setsid() above.
-                        unsafe {
-                            libc::kill(-pid, libc::SIGKILL);
+                Ok(None) if Instant::now() >= deadline => {
+                    // The escalation deadline bounds the kill
+                    // stages; output collection gets a fresh grace
+                    // after escalation returns, since the final
+                    // kill stage may extend past it.
+                    let escalation_deadline = Instant::now() + OUTPUT_DRAIN_GRACE;
+                    // The cidfile is read by `timeout_kill` to find
+                    // the container to kill; it is removed only
+                    // after escalation returns (or below, on the
+                    // error returns).
+                    let (resolution, escalation_saw_id) =
+                        timeout_kill(&mut child, &cidfile, escalation_deadline);
+                    match resolution {
+                        // Killed and Unconfirmed both report a
+                        // timeout with no exit status.
+                        TimeoutResolution::Killed | TimeoutResolution::Unconfirmed => {
+                            if matches!(resolution, TimeoutResolution::Unconfirmed) {
+                                eprintln!(
+                                    "warning: timed out and the kill was not confirmed; proceeding with a timed-out result"
+                                );
+                            }
+                            // One shared drain deadline for both
+                            // streams after escalation, so the
+                            // timeout path overshoots the
+                            // escalation deadline by at most
+                            // one `OUTPUT_DRAIN_GRACE`.
+                            let drain_deadline = Instant::now() + OUTPUT_DRAIN_GRACE;
+                            break ExecOutcome {
+                                status: None,
+                                stdout: collect_output(&stdout_buffer, drain_deadline),
+                                stderr: collect_output(&stderr_buffer, drain_deadline),
+                                timed_out: true,
+                                kill_unconfirmed: matches!(
+                                    resolution,
+                                    TimeoutResolution::Unconfirmed
+                                ),
+                            };
                         }
-                    } else {
-                        let _ = child.kill();
-                    }
-                    // Bounded reap: a failed kill or a child stuck
-                    // in uninterruptible sleep must not hang the
-                    // whole run; drop the handle after the grace
-                    // (the drain threads already detach likewise).
-                    // One grace deadline covers the reap and both
-                    // stream collections, so the total overshoot
-                    // past the timeout stays within a single grace
-                    // period.
-                    let grace_deadline = Instant::now() + OUTPUT_DRAIN_GRACE;
-                    while Instant::now() < grace_deadline {
-                        if child.try_wait().is_ok_and(|status| status.is_some()) {
-                            break;
+                        TimeoutResolution::Exited(code) => {
+                            // The container finished on its own
+                            // just past the deadline: report the
+                            // real result, not a timeout or a
+                            // spawn failure.
+                            if podman_command_not_found(code)
+                                || (!saw_id && !escalation_saw_id && podman_failed_to_start(code))
+                            {
+                                let _ = fs::remove_file(&cidfile);
+                                return Err(anyhow::anyhow!(
+                                    "podman failed to start a container for {}",
+                                    spec.program
+                                ));
+                            }
+                            break ExecOutcome {
+                                status: code,
+                                stdout: collect_output(
+                                    &stdout_buffer,
+                                    Instant::now() + OUTPUT_DRAIN_GRACE,
+                                ),
+                                stderr: collect_output(
+                                    &stderr_buffer,
+                                    Instant::now() + OUTPUT_DRAIN_GRACE,
+                                ),
+                                timed_out: false,
+                                kill_unconfirmed: false,
+                            };
                         }
-                        std::thread::sleep(POLL_INTERVAL);
+                        TimeoutResolution::NoContainer => {
+                            let _ = fs::remove_file(&cidfile);
+                            return Err(anyhow::anyhow!(
+                                "podman did not create a container for {} before the timeout",
+                                spec.program
+                            ));
+                        }
                     }
-                    break ExecOutcome {
-                        status: None,
-                        stdout: collect_output(&stdout_buffer, grace_deadline),
-                        stderr: collect_output(&stderr_buffer, grace_deadline),
-                        timed_out: true,
-                    };
                 }
-                None => std::thread::sleep(POLL_INTERVAL),
+                Ok(None) => std::thread::sleep(CIDFILE_POLL_INTERVAL),
             }
         };
+        let _ = fs::remove_file(&cidfile);
         Ok(outcome)
+    }
+}
+
+/// Whether every path in `spec` and `cidfile` can be rendered
+/// into a `podman -v`/`-w` string without lossy conversion.
+fn renderable_paths(spec: &ExecSpec, cidfile: &Path) -> Result<(), PathBuf> {
+    let ok =
+        |path: &Path| path.is_absolute() && path.to_str().is_some_and(|text| !text.contains(':'));
+    if !ok(&spec.cwd) {
+        return Err(spec.cwd.clone());
+    }
+    if !ok(cidfile) {
+        return Err(cidfile.to_path_buf());
+    }
+    for mount in &spec.mounts {
+        if !ok(&mount.host) {
+            return Err(mount.host.clone());
+        }
+        if !ok(&mount.container) {
+            return Err(mount.container.clone());
+        }
+    }
+    Ok(())
+}
+
+/// Unique cidfile path for one container run: pid, a process-wide
+/// counter, and a nanosecond timestamp, so concurrent runs in one
+/// process never share a cidfile.
+fn cidfile_path() -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    std::env::temp_dir().join(format!(
+        "polyglot-bench-cid-{}-{}-{nanos}.cid",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// Exit 125 is Podman's create/engine failure: a start failure
+/// only when no container id was ever observed (a created
+/// container that itself exits 125 reports its real status).
+pub(crate) fn podman_failed_to_start(code: Option<i32>) -> bool {
+    code == Some(125)
+}
+
+/// Exits 126/127 are Podman's cannot-invoke / cannot-find: the
+/// container was created but its program was missing or not
+/// executable. Always a start failure, whether or not the id
+/// was seen; a program deliberately exiting 126/127 is
+/// indistinguishable and also reported as one.
+pub(crate) fn podman_command_not_found(code: Option<i32>) -> bool {
+    matches!(code, Some(126 | 127))
+}
+
+/// Outcome of escalating a timed-out `podman run`.
+enum TimeoutResolution {
+    /// The container was killed and the client reaped.
+    Killed,
+    /// The client exited on its own during escalation.
+    Exited(Option<i32>),
+    /// The container was killed, but the client was not reaped
+    /// within the escalation deadline.
+    Unconfirmed,
+    /// No container id ever appeared and the client is still running.
+    NoContainer,
+}
+
+/// Poll for the container id in `cidfile` until `deadline`,
+/// checking `child` each round. `Ok(Some(id))` when the id
+/// appears, `Ok(None)` when the deadline passes with the child
+/// still running, `Err(code)` when the child exits first (a
+/// natural finish, not a killable container).
+fn wait_for_container_id(
+    child: &mut std::process::Child,
+    cidfile: &Path,
+    deadline: Instant,
+) -> Result<Option<String>, Option<i32>> {
+    while Instant::now() < deadline {
+        // Cidfile first: a container created and removed within
+        // one poll interval must still be observed as started.
+        if let Ok(id) = fs::read_to_string(cidfile) {
+            let id = id.trim();
+            if !id.is_empty() {
+                return Ok(Some(id.to_string()));
+            }
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(status.code());
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    // The child may have exited in the final poll interval;
+    // report its real result rather than a missing container.
+    if let Ok(id) = fs::read_to_string(cidfile) {
+        let id = id.trim();
+        if !id.is_empty() {
+            return Ok(Some(id.to_string()));
+        }
+    }
+    if let Ok(Some(status)) = child.try_wait() {
+        return Err(status.code());
+    }
+    Ok(None)
+}
+
+/// What `podman_kill` established about its signal.
+enum KillResult {
+    /// The kill client exited successfully: the signal landed.
+    Confirmed,
+    /// The kill client was spawned but its result is unknown
+    /// (hung or errored): the signal may have been delivered.
+    Sent,
+    /// No kill client was started or the kill did not land:
+    /// spawn failure, deadline already passed, or the kill
+    /// client exited non-zero (e.g. the container was gone).
+    NotSent,
+}
+
+/// Kill `id` with `signal` (`None` = Podman's default, SIGKILL).
+/// Bounded by `deadline` and `PODMAN_KILL_WAIT`, whichever comes
+/// first; if the deadline has already passed, no kill client is
+/// started. Callers poll the `podman run` child themselves.
+fn podman_kill(id: &str, signal: Option<&str>, deadline: Instant) -> KillResult {
+    let kill_deadline = deadline.min(Instant::now() + PODMAN_KILL_WAIT);
+    if Instant::now() >= kill_deadline {
+        return KillResult::NotSent;
+    }
+    let mut command = Command::new("podman");
+    command.arg("kill");
+    if let Some(signal) = signal {
+        command.args(["--signal", signal]);
+    }
+    let Ok(mut kill_child) = command
+        .arg(id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return KillResult::NotSent;
+    };
+    while Instant::now() < kill_deadline {
+        match kill_child.try_wait() {
+            Ok(Some(status)) => {
+                // A non-zero kill-client exit is Podman reporting
+                // the kill did not land (e.g. the container is
+                // already gone), so classify by exit kind.
+                return if status.success() {
+                    KillResult::Confirmed
+                } else {
+                    KillResult::NotSent
+                };
+            }
+            Ok(None) => std::thread::sleep(POLL_INTERVAL),
+            Err(_) => {
+                let _ = kill_child.kill();
+                wait_for_child(&mut kill_child, kill_deadline);
+                return KillResult::Sent;
+            }
+        }
+    }
+    let _ = kill_child.kill();
+    wait_for_child(&mut kill_child, Instant::now() + PODMAN_KILL_WAIT);
+    KillResult::Sent
+}
+
+/// One escalation stage: send `signal` to container `id` and
+/// wait for the `podman run` child to exit within `deadline`.
+/// `Some(Killed)` when any kill has been sent or confirmed and
+/// the child exited — any exit code counts, since a TERM
+/// handler may exit 0; `Some(Exited(code))` when the child
+/// exited with a non-signal code and no kill was sent;
+/// `None` to escalate to the next stage.
+fn kill_stage(
+    child: &mut std::process::Child,
+    id: &str,
+    signal: Option<&str>,
+    deadline: Instant,
+    kill_sent: &mut bool,
+    kill_confirmed: &mut bool,
+) -> Option<TimeoutResolution> {
+    match podman_kill(id, signal, deadline) {
+        KillResult::Confirmed => {
+            *kill_sent = true;
+            *kill_confirmed = true;
+            if wait_for_child(child, deadline) {
+                return Some(TimeoutResolution::Killed);
+            }
+            // Delivered but the client has not exited yet:
+            // escalate rather than wait out the deadline a
+            // second time.
+            return None;
+        }
+        KillResult::Sent => {
+            *kill_sent = true;
+        }
+        KillResult::NotSent => {}
+    }
+    // The kill was unconfirmed (it may still have been delivered),
+    // or the child exited on its own. Classification comes from
+    // the kill record, never the exit code alone: see
+    // `final_reap_resolution`.
+    child
+        .try_wait()
+        .is_ok_and(|status| status.is_some())
+        .then(|| final_reap_resolution(child, *kill_confirmed, *kill_sent))
+}
+
+/// Classify the `podman run` client after the harness killed it
+/// with SIGKILL, or after a kill stage's wait. `timed_out` comes
+/// only from the harness's kill record, never from the exit
+/// code: a kill is `Killed` only when a `podman kill` was
+/// confirmed; an unconfirmed kill, a signal exit with no kill
+/// sent, and a signal-less client death are all `Unconfirmed`.
+/// Only a plain exit code with no kill sent is a natural
+/// finish (`Exited`).
+fn final_reap_resolution(
+    child: &mut std::process::Child,
+    kill_confirmed: bool,
+    kill_sent: bool,
+) -> TimeoutResolution {
+    match child.try_wait() {
+        Ok(Some(_status)) if kill_confirmed => TimeoutResolution::Killed,
+        Ok(Some(_status)) if kill_sent => TimeoutResolution::Unconfirmed,
+        Ok(Some(status)) => match status.code() {
+            Some(137 | 143) | None => TimeoutResolution::Unconfirmed,
+            Some(code) => TimeoutResolution::Exited(Some(code)),
+        },
+        _ => TimeoutResolution::Unconfirmed,
+    }
+}
+
+/// Escalate a timed-out run within `deadline`: TERM the container,
+/// then SIGKILL, then kill the `podman run` client itself if it
+/// still lingers, then one last SIGKILL with a fresh grace.
+/// A failed kill escalates immediately rather than waiting out
+/// the grace. Stages share `deadline` except that a late
+/// container id extends it, so TERM and SIGKILL each keep a
+/// live window.
+fn timeout_kill(
+    child: &mut std::process::Child,
+    cidfile: &Path,
+    deadline: Instant,
+) -> (TimeoutResolution, bool) {
+    let id = match wait_for_container_id(child, cidfile, deadline) {
+        Ok(Some(id)) => Some(id),
+        Ok(None) => {
+            // No id by the deadline and the child is still running:
+            // creation failed or is stuck; stop the client and
+            // report a missing container.
+            if let Ok(Some(status)) = child.try_wait() {
+                return (TimeoutResolution::Exited(status.code()), false);
+            }
+            let _ = child.kill();
+            let reaped = wait_for_child(child, Instant::now() + OUTPUT_DRAIN_GRACE);
+            // Re-read after the kill: creation may have completed
+            // concurrently with it. If the child exited on its
+            // own during the reap, report its real result.
+            if let Ok(Some(status)) = child.try_wait()
+                && status.code().is_some()
+            {
+                return (TimeoutResolution::Exited(status.code()), false);
+            }
+            if let Ok(raw) = fs::read_to_string(cidfile) {
+                let raw = raw.trim();
+                if !raw.is_empty() {
+                    Some(raw.to_string())
+                } else if reaped {
+                    // The client was reaped but no id is present:
+                    // the container may have finished and `--rm`
+                    // removed the cidfile during the reap.
+                    // Uncertainty, not a missing container.
+                    return (TimeoutResolution::Unconfirmed, false);
+                } else {
+                    // A client surviving SIGKILL for a full drain
+                    // grace is in uninterruptible sleep; nothing
+                    // in-process can help it, so report the
+                    // missing container.
+                    return (TimeoutResolution::NoContainer, false);
+                }
+            } else if reaped {
+                return (TimeoutResolution::Unconfirmed, false);
+            } else {
+                return (TimeoutResolution::NoContainer, false);
+            }
+        }
+        Err(code) => return (TimeoutResolution::Exited(code), false),
+    };
+    let Some(id) = id.as_deref() else {
+        return (TimeoutResolution::NoContainer, false);
+    };
+    // The id was observed during escalation, so a 125 exit from
+    // here is the container's own status, not a start failure.
+    let saw_id = true;
+    let mut kill_sent = false;
+    let mut kill_confirmed = false;
+    // Reserve `PODMAN_KILL_WAIT` for the SIGKILL stage. The id
+    // may arrive just before `deadline`, so extend the window
+    // when needed to keep both stages live.
+    let now = Instant::now();
+    let deadline = if deadline <= now + PODMAN_KILL_WAIT {
+        now + PODMAN_KILL_WAIT * 2
+    } else {
+        deadline
+    };
+    // `deadline` is strictly past `now + PODMAN_KILL_WAIT` here,
+    // so this subtraction cannot underflow.
+    let term_deadline = deadline.checked_sub(PODMAN_KILL_WAIT).unwrap();
+    if let Some(resolution) = kill_stage(
+        child,
+        id,
+        Some("TERM"),
+        term_deadline,
+        &mut kill_sent,
+        &mut kill_confirmed,
+    ) {
+        return (resolution, saw_id);
+    }
+    if let Some(resolution) = kill_stage(
+        child,
+        id,
+        None,
+        deadline,
+        &mut kill_sent,
+        &mut kill_confirmed,
+    ) {
+        return (resolution, saw_id);
+    }
+    let _ = child.kill();
+    if wait_for_child(child, deadline) {
+        return (
+            final_reap_resolution(child, kill_confirmed, kill_sent),
+            saw_id,
+        );
+    }
+    // Hard cap for the last two stages: escalation never runs
+    // more than one `PODMAN_KILL_WAIT` past `deadline`, so the
+    // total overshoot past the spec timeout is bounded by the
+    // escalation window plus this cap plus one drain grace.
+    let hard_cap = deadline + PODMAN_KILL_WAIT;
+    // One last SIGKILL with a fresh grace before giving up.
+    let last_deadline = (Instant::now() + PODMAN_KILL_WAIT).min(hard_cap);
+    if let Some(resolution) = kill_stage(
+        child,
+        id,
+        None,
+        last_deadline,
+        &mut kill_sent,
+        &mut kill_confirmed,
+    ) {
+        return (resolution, saw_id);
+    }
+    // One final client kill and bounded reap before giving up.
+    let _ = child.kill();
+    if wait_for_child(child, hard_cap) {
+        return (
+            final_reap_resolution(child, kill_confirmed, kill_sent),
+            saw_id,
+        );
+    }
+    // SIGKILL was attempted but the client was not reaped within
+    // the deadline; surface the uncertainty instead of claiming
+    // the kill succeeded.
+    (TimeoutResolution::Unconfirmed, saw_id)
+}
+
+/// Poll `child` until it exits or `deadline` passes; `true` if it exited.
+fn wait_for_child(child: &mut std::process::Child, deadline: Instant) -> bool {
+    while Instant::now() < deadline {
+        if child.try_wait().is_ok_and(|status| status.is_some()) {
+            return true;
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    false
+}
+
+impl Executor for PodmanExecutor {
+    fn run(&self, spec: &ExecSpec) -> Result<ExecOutcome> {
+        self.run_container(spec)
     }
 }
 
@@ -419,6 +1062,9 @@ pub struct ScoreOutcome {
     pub test_timed_out: bool,
     /// Combined stdout+stderr of all steps, in order.
     pub output: String,
+    /// A scoring kill was never confirmed; the scoring container
+    /// may still be running.
+    pub kill_unconfirmed: bool,
 }
 
 /// Basenames of build manifests and test-runner configuration. Edits
@@ -1155,25 +1801,19 @@ fn resolve_for_identity(path: &Path) -> PathBuf {
     respondami::config::canonicalize_via_ancestor(&absolute).unwrap_or(absolute)
 }
 
-/// Score the agent's work against a fresh pristine copy.
+/// Prepare the score copy on the host.
 ///
-/// Prepares the pristine copy at `score_dir`, overlays the agent's
-/// solution files and new helper files (manifest and test/example
-/// edits stay pristine), then runs the language's native test
-/// command. Agent edits to test files or build manifests therefore
-/// never reach scoring.
+/// A fresh pristine copy with the agent's changes overlaid, and
+/// — for JavaScript — the `node_modules` link to the container
+/// toolchain. Nothing here runs a test command, so the pristine
+/// bench never needs to enter a container.
 ///
 /// # Errors
 ///
-/// Propagates I/O failures from preparing the pristine copy or overlaying
-/// files. Executor spawn failures and non-zero test exits are not
-/// errors: they are recorded as a failed [`ScoreOutcome`].
-pub fn score(
-    exercise: &Exercise,
-    work_dir: &Path,
-    score_dir: &Path,
-    executor: &dyn Executor,
-) -> Result<ScoreOutcome> {
+/// Propagates I/O failures from preparing the pristine copy or
+/// overlaying files, and rejects a `score_dir` that overlaps
+/// `work_dir` (preparing would delete the work copy first).
+pub fn prepare_score(exercise: &Exercise, work_dir: &Path, score_dir: &Path) -> Result<()> {
     // `prepare` removes `score_dir` wholesale before overlaying
     // `work_dir`; identical or nested directories would delete the
     // work copy (or gut it) before it could be overlaid. Resolve
@@ -1193,31 +1833,51 @@ pub fn score(
     }
     prepare(exercise, score_dir)?;
     overlay_changes(exercise, work_dir, score_dir)?;
-    if exercise.language == "javascript" {
-        // prepare() already linked /npm-install/node_modules into the
-        // score copy; this is a no-op safeguard.
-        crate::prepare::symlink_node_modules(score_dir)?;
-    }
+    Ok(())
+}
+
+/// Score one exercise in a container.
+///
+/// Prepares the score copy on the host, then runs the language's
+/// native test command in a container mounting only the score
+/// copy. Agent edits to test files or build manifests therefore
+/// never reach scoring.
+///
+/// # Errors
+///
+/// Propagates I/O failures from preparing the pristine copy or overlaying
+/// files. Executor spawn failures and non-zero test exits are not
+/// errors: they are recorded as a failed [`ScoreOutcome`].
+pub fn score(
+    exercise: &Exercise,
+    work_dir: &Path,
+    score_dir: &Path,
+    executor: &dyn Executor,
+) -> Result<ScoreOutcome> {
+    prepare_score(exercise, work_dir, score_dir)?;
 
     let Some(steps) = native_test_command(&exercise.language) else {
         return Ok(ScoreOutcome {
             passed: false,
             test_exit: None,
             test_timed_out: false,
+            kill_unconfirmed: false,
             output: format!("no native test command for {}", exercise.language),
         });
     };
 
     let mut outcome = ScoreOutcome::default();
     for step in &steps {
-        // C++ runs cmake/make in a `build/` directory nothing creates;
-        // materialize every step's subdirectory before spawning.
-        let cwd = score_dir.join(step.cwd_rel.unwrap_or("."));
-        if let Some(rel) = step.cwd_rel {
-            fs::create_dir_all(score_dir.join(rel)).context("creating step directory")?;
-        }
+        // Steps run inside the container at `/work`, with the score
+        // copy mounted there; step subdirectories (C++ `build/`) are
+        // materialized by `prepare` on the host.
+        let cwd = match step.cwd_rel {
+            Some(rel) => Path::new("/work").join(rel),
+            None => Path::new("/work").to_path_buf(),
+        };
         let mut spec = ExecSpec::new(step.program, step.args, &cwd, SCORE_TIMEOUT);
-        spec.kill_group = true;
+        spec.no_network = true;
+        spec.mounts = vec![Mount::new(score_dir, Path::new("/work"))];
         let result = match executor.run(&spec) {
             Ok(result) => result,
             Err(e) => {
@@ -1232,6 +1892,7 @@ pub fn score(
         outcome.output.push_str(&result.stderr);
         outcome.test_exit = result.status;
         outcome.test_timed_out = result.timed_out;
+        outcome.kill_unconfirmed = result.kill_unconfirmed;
         if !result.succeeded() {
             return Ok(outcome);
         }

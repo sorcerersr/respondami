@@ -45,6 +45,8 @@ pub struct RunArgs {
     pub seed: u64,
     /// Ignore existing result files and re-run everything.
     pub force: bool,
+    /// Container image for agent and scoring runs.
+    pub image: String,
 }
 
 impl RunArgs {
@@ -79,6 +81,7 @@ impl Default for RunArgs {
             num_tests: None,
             seed: 42,
             force: false,
+            image: "respondami-polyglot:1".to_string(),
         }
     }
 }
@@ -202,6 +205,7 @@ fn parse_run(argv: &[String]) -> Result<ParseOutcome, String> {
             }
             "--seed" => args.seed = parse_number(take_value(&mut iter, flag)?, flag)?,
             "--force" => args.force = true,
+            "--image" => args.image = take_value(&mut iter, flag)?.to_string(),
             other => return Err(format!("unknown flag: {other}")),
         }
     }

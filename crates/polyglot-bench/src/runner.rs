@@ -1,10 +1,12 @@
-//! The try loop: spawn `respondami run`, score, and retry with feedback.
+//! The try loop: run `respondami run` in a container, score, and retry
+//! with feedback.
 //!
-//! Each try spawns `respondami run --json` in the working copy with the
-//! same `--session` file, so try 2 continues try 1's session. A failed
-//! try with tries left resumes with a feedback prompt carrying the last
-//! 30 lines of test output. Agent stdout/stderr is saved to `agent.out`
-//! with the API key redacted.
+//! Each try runs `respondami run --json` inside a container mounting
+//! the work copy at `/work` and the `state/` directory at `/state`, with
+//! the same `--session /state/session.jsonl`, so try 2 continues try 1's
+//! session. A failed try with tries left resumes with a feedback prompt
+//! carrying the last 30 lines of test output. Agent stdout/stderr is
+//! saved to `agent.out` with the API key redacted.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,10 +21,10 @@ use crate::discovery::Exercise;
 use crate::prepare::prepare;
 use crate::prompt::assemble_prompt;
 use crate::results::{Commits, ExerciseResult, TryResult, Usage};
-use crate::scoring::{ExecSpec, Executor, ProcessExecutor, ScoreOutcome, score};
+use crate::scoring::{ExecSpec, Executor, Mount, ScoreOutcome, score};
 
-/// Grace past the headless deadline before the harness kills the
-/// agent's process group, for process shutdown and event flushing.
+/// Grace past the headless deadline for container shutdown and
+/// event flushing.
 const AGENT_KILL_GRACE: Duration = Duration::from_secs(60);
 
 /// Seconds in one minute; converts `--wall-min` budgets.
@@ -52,8 +54,12 @@ pub struct RunConfig {
     pub wall_min: u64,
     /// Shuffle seed recorded in results for reproducibility.
     pub seed: u64,
-    /// `respondami` binary to spawn; defaults to `RESPONDAMI_BIN` or PATH.
+    /// `respondami` program to run inside the container image; the
+    /// image puts it on PATH. `RESPONDAMI_BIN` is a host-only knob and
+    /// does not apply once the agent runs in a container.
     pub respondami_bin: String,
+    /// Container image for the agent and scoring test steps.
+    pub image: String,
 }
 
 impl RunConfig {
@@ -106,6 +112,9 @@ pub struct AgentRun {
     /// `executor.run` failed before the agent could touch the work
     /// copy, so scoring it would grade pristine starters.
     pub spawned: bool,
+    /// The timeout kill was never confirmed: the agent container
+    /// may still be writing the work copy, so scoring is skipped.
+    pub kill_unconfirmed: bool,
     /// Resolved model from the `done` event.
     pub model: Option<String>,
     pub usage: Usage,
@@ -135,28 +144,28 @@ pub fn run_exercise(
     // `work_test.cpp`/`score_test.cpp` and fail at configure time.
     let work_dir = exercise_dir.join("work").join(&exercise.name);
     let score_dir = exercise_dir.join("score").join(&exercise.name);
-    let session = exercise_dir.join("session.jsonl");
-    let prompt_path = exercise_dir.join("prompt.md");
-    let config_path = exercise_dir.join("config.json");
+    // Everything the agent may see lives in `state/`, which is the
+    // only harness directory mounted into its container. The session,
+    // config, prompt, and feedback files all sit there so resume
+    // survives the container boundary through the bind mount.
+    let state_dir = exercise_dir.join("state");
+    let prompt_path = state_dir.join("prompt.md");
+    let config_path = state_dir.join("config.json");
 
-    // A fresh invocation starts clean: drop any previous session, feedback,
-    // and agent output so `--force` does not resume a stale session.
-    // Tries within one invocation still share `session`.
-    let _ = fs::remove_file(&session);
-    let _ = fs::remove_file(exercise_dir.join("agent.out"));
-    if let Ok(entries) = fs::read_dir(&exercise_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with("feedback-")
-                && name.to_string_lossy().ends_with(".md")
-            {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
+    // A fresh invocation starts clean: drop the whole `state/` tree
+    // (session, prompt, config, feedback) and any previous agent
+    // output so `--force` does not resume a stale session. Tries
+    // within one invocation still share `state/`.
+    if let Err(e) = fs::remove_dir_all(&state_dir)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("polyglot-bench: {}: clearing state: {e}", exercise.id());
     }
+    let _ = fs::remove_file(exercise_dir.join("agent.out"));
 
     let setup = || -> Result<()> {
         prepare(exercise, &work_dir)?;
+        fs::create_dir_all(&state_dir).context("creating state directory")?;
         fs::write(&prompt_path, assemble_prompt(exercise)).context("writing prompt")?;
         write_config(&generate_config(&config.config_options()), &config_path)?;
         Ok(())
@@ -174,9 +183,10 @@ pub fn run_exercise(
     let mut resolved_model: Option<String> = None;
     for attempt in 1..=max_tries {
         let try_started = Instant::now();
-        let task_file = match &feedback {
+        let task_file_name = match &feedback {
             Some(text) => {
-                let path = exercise_dir.join(format!("feedback-{attempt}.md"));
+                let name = format!("feedback-{attempt}.md");
+                let path = state_dir.join(&name);
                 if let Err(e) = fs::write(&path, text) {
                     // Record the tries so far and stop: the exercise
                     // still gets a persisted result instead of vanishing.
@@ -184,14 +194,15 @@ pub fn run_exercise(
                     harness_failed = true;
                     break;
                 }
-                path
+                name
             }
-            None => prompt_path.clone(),
+            None => "prompt.md".to_string(),
         };
         let agent = {
             // Rewrite the generated config before every try: the agent
-            // runs with shell access one directory below it, and a
-            // tampered config must not leak into the next try.
+            // runs with shell access in the `/work` mount, beside the
+            // `/state` mount holding the config, and a tampered
+            // config must not leak into the next try.
             if let Err(e) = write_config(&generate_config(&config.config_options()), &config_path) {
                 eprintln!("polyglot-bench: {}: writing config: {e:#}", exercise.id());
                 harness_failed = true;
@@ -215,9 +226,8 @@ pub fn run_exercise(
             run_agent(
                 config,
                 &work_dir,
-                &task_file,
-                &config_path,
-                &session,
+                &state_dir,
+                &task_file_name,
                 &exercise_dir,
                 executor,
             )
@@ -229,13 +239,22 @@ pub fn run_exercise(
         // exercise: the try is recorded and the retry loop continues.
         // When the agent never spawned, scoring would grade the pristine
         // starter files, so the try fails without scoring.
-        let outcome = if agent.spawned {
+        let outcome = if agent.spawned && !agent.kill_unconfirmed {
             match score(exercise, &work_dir, &score_dir, executor) {
                 Ok(outcome) => outcome,
                 Err(e) => ScoreOutcome {
                     output: format!("scoring failed: {e:#}\n"),
                     ..Default::default()
                 },
+            }
+        } else if agent.kill_unconfirmed {
+            // The agent may still be writing the work copy; grading
+            // it now could race a live agent. Record the timed-out
+            // try without a score.
+            ScoreOutcome {
+                test_timed_out: true,
+                output: "agent timeout kill unconfirmed; scoring skipped\n".to_string(),
+                ..Default::default()
             }
         } else {
             ScoreOutcome {
@@ -274,6 +293,12 @@ pub fn run_exercise(
             spawn_failed = true;
             break;
         }
+        if agent.kill_unconfirmed || outcome.kill_unconfirmed {
+            // A still-live container may be writing the work or
+            // score copy; retrying would race it on the same
+            // mounts. Stop the loop after recording this try.
+            break;
+        }
         if attempt < max_tries {
             feedback = Some(feedback_prompt(&outcome));
         }
@@ -297,6 +322,7 @@ pub fn run_exercise(
         // comparison would never match the stored result.
         context_window: config.effective_context_window(),
         thinking_level: config.thinking_str().to_string(),
+        image: config.image.clone(),
         tries,
         passed,
         spawn_failed,
@@ -333,6 +359,7 @@ fn failed_result(
         base_url: config.base_url.clone(),
         context_window: config.effective_context_window(),
         thinking_level: config.thinking_str().to_string(),
+        image: config.image.clone(),
         tries: Vec::new(),
         passed: false,
         spawn_failed: true,
@@ -342,25 +369,32 @@ fn failed_result(
     }
 }
 
-/// Spawn `respondami run` for one try, save its output, and parse its
-/// `--json` `done` event.
+/// Spawn `respondami run` for one try in a container, save its
+/// output, and parse its `--json` `done` event.
+///
+/// The container mounts only the work copy at `/work` (the working
+/// directory) and `state_dir` at `/state`; every file the agent is
+/// handed (`--task-file`, `--config`, `--session`) is addressed by
+/// its `/state` path, so the pristine bench is never reachable from
+/// inside. `RESPONDAMI_API_KEY` is forwarded by explicit value
+/// whenever it is set in the harness environment.
 fn run_agent(
     config: &RunConfig,
     work_dir: &Path,
-    task_file: &Path,
-    config_path: &Path,
-    session: &Path,
+    state_dir: &Path,
+    task_file_name: &str,
     exercise_dir: &Path,
     executor: &dyn Executor,
 ) -> AgentRun {
-    let (Some(task_file), Some(config_path), Some(session)) =
-        (task_file.to_str(), config_path.to_str(), session.to_str())
-    else {
+    let (Some(work_host), Some(state_host)) = (work_dir.to_str(), state_dir.to_str()) else {
         let message = "run directory path is not valid UTF-8\n".to_string();
         eprintln!("polyglot-bench: {message}");
         let _ = fs::write(exercise_dir.join("agent.out"), message);
         return AgentRun::default();
     };
+    let task_file = format!("/state/{task_file_name}");
+    let config_path = "/state/config.json";
+    let session = "/state/session.jsonl";
     // `--model` is forwarded for every provider: generated configs
     // pin it only for OpenAI, and headless applies the override
     // after autodiscovery for the autodetecting providers.
@@ -368,7 +402,7 @@ fn run_agent(
     let mut args: Vec<&str> = vec![
         "run",
         "--task-file",
-        task_file,
+        &task_file,
         "--config",
         config_path,
         "--mode",
@@ -384,17 +418,31 @@ fn run_agent(
         args.push("--model");
         args.push(model);
     }
-    // Grace past the headless deadline for process shutdown and event
-    // flushing before the harness kills the process group.
+    // Grace past the headless deadline for container shutdown and
+    // event flushing.
     let mut spec = ExecSpec::new(
         &config.respondami_bin,
         &args,
-        work_dir,
+        Path::new("/work"),
         // `wall_min` is bounded at parse time, so this cannot overflow.
         Duration::from_secs(config.wall_min.saturating_mul(SECONDS_PER_MINUTE))
             .saturating_add(AGENT_KILL_GRACE),
     );
-    spec.kill_group = true;
+    spec.mounts = vec![
+        Mount::new(Path::new(work_host), Path::new("/work")),
+        Mount::new(Path::new(state_host), Path::new("/state")),
+    ];
+    spec.add_host_gateway = true;
+    // Lossy: a non-UTF-8 key still forwards (as replacement
+    // characters) rather than being silently dropped. Captured
+    // once per try, so the same value is forwarded and redacted.
+    let api_key = std::env::var_os("RESPONDAMI_API_KEY")
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !api_key.is_empty() {
+        spec.env
+            .push(("RESPONDAMI_API_KEY".to_string(), api_key.clone()));
+    }
     let outcome = match executor.run(&spec) {
         Ok(outcome) => outcome,
         Err(e) => {
@@ -409,7 +457,6 @@ fn run_agent(
             return AgentRun::default();
         }
     };
-    let api_key = std::env::var("RESPONDAMI_API_KEY").unwrap_or_default();
     let saved = format!("{out}\n{err}", out = outcome.stdout, err = outcome.stderr);
     let _ = fs::write(exercise_dir.join("agent.out"), redact(&saved, &api_key));
     let mut agent = AgentRun {
@@ -418,6 +465,7 @@ fn run_agent(
         // trust it even when the `done` line is lost or unparsable.
         timed_out: outcome.timed_out || outcome.status == Some(2),
         spawned: true,
+        kill_unconfirmed: outcome.kill_unconfirmed,
         ..Default::default()
     };
     if let Some(done) = parse_done_event(&outcome.stdout) {
@@ -450,6 +498,7 @@ pub(crate) fn parse_done_event(stdout: &str) -> Option<AgentRun> {
                 timed_out: exit == Some(2),
                 // A `done` event only exists if a process ran.
                 spawned: true,
+                kill_unconfirmed: false,
                 model: event
                     .get("model")
                     .and_then(serde_json::Value::as_str)
@@ -505,21 +554,6 @@ pub fn redact(text: &str, api_key: &str) -> String {
     } else {
         text.replace(api_key, "***")
     }
-}
-
-/// Default executor for agent spawns and scoring in production runs.
-#[must_use]
-pub fn default_executor() -> ProcessExecutor {
-    ProcessExecutor
-}
-
-/// Resolve the `respondami` binary path: `RESPONDAMI_BIN`, else PATH lookup.
-#[must_use]
-pub fn respondami_bin() -> String {
-    std::env::var("RESPONDAMI_BIN")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "respondami".to_string())
 }
 
 /// Persist a result under `run_dir`, returning the file path.

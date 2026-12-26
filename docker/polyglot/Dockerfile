@@ -1,8 +1,9 @@
-# Toolchains for scoring polyglot exercises.
-# Multi-stage: the builder stage compiles respondami and
-# polyglot-bench on the same glibc as the final stage, so the
-# binaries run inside the container regardless of the host's
-# toolchain. Build context is the repository root:
+# Toolchains and respondami for agent and scoring runs.
+# Multi-stage: the builder stage compiles respondami on the same
+# glibc as the final stage, so the binary runs inside the
+# container regardless of the host's toolchain. The harness
+# (polyglot-bench) itself runs on the host and is built there.
+# Build context is the repository root:
 #   podman build -t respondami-polyglot:1 -f docker/polyglot/Dockerfile .
 # Base image pinned by digest (buildpack-deps:jammy).
 ARG BASE_IMAGE=buildpack-deps:jammy@sha256:222f1e60e65364f1cc494aedd1dee4ae0cf065d158d9f5e7aca0e72d1be82f2d
@@ -21,7 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV PATH=/root/.cargo/bin:$PATH
 COPY . /src
 WORKDIR /src
-RUN cargo build --release --locked -p respondami -p polyglot-bench
+RUN cargo build --release --locked -p respondami
 
 FROM ${BASE_IMAGE}
 
@@ -110,6 +111,6 @@ RUN cd /warm/rust && cargo fetch && cargo test && rm -rf target
 RUN cd /warm/go && go test ./...
 ENV CARGO_NET_OFFLINE=true
 
-# Binaries built in the builder stage (same glibc as this stage).
-COPY --from=builder /src/target/release/respondami /src/target/release/polyglot-bench /usr/local/bin/
+# Binary built in the builder stage (same glibc as this stage).
+COPY --from=builder /src/target/release/respondami /usr/local/bin/
 RUN rm -rf /warm

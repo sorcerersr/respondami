@@ -1,5 +1,7 @@
 use std::fs;
 
+use serial_test::serial;
+
 use crate::config_gen::ProviderKind;
 use crate::discovery::Exercise;
 use crate::results::{ExerciseResult, ExperimentIdentity, TryResult, Usage};
@@ -54,6 +56,7 @@ fn config(tries: u32) -> RunConfig {
         wall_min: 30,
         seed: 42,
         respondami_bin: "respondami".to_string(),
+        image: "respondami-polyglot:1".to_string(),
     }
 }
 
@@ -114,6 +117,7 @@ fn single_try_pass_writes_result_data_and_saves_agent_out() {
         stdout: DONE_JSON.to_string(),
         stderr: String::new(),
         timed_out: false,
+        kill_unconfirmed: false,
     };
     let executor = FakeExecutor::new(vec![agent_outcome, FakeExecutor::ok()]);
 
@@ -132,11 +136,33 @@ fn single_try_pass_writes_result_data_and_saves_agent_out() {
     assert!(run_dir.path().join("python/demo/agent.out").is_file());
     let agent_out = fs::read_to_string(run_dir.path().join("python/demo/agent.out")).unwrap();
     assert!(agent_out.contains("loaded-model"));
-    assert!(run_dir.path().join("python/demo/prompt.md").is_file());
-    assert!(run_dir.path().join("python/demo/config.json").is_file());
-    // The agent spawn used the session file and --json.
+    assert!(run_dir.path().join("python/demo/state/prompt.md").is_file());
+    assert!(
+        run_dir
+            .path()
+            .join("python/demo/state/config.json")
+            .is_file()
+    );
+    // The agent spawn mounts only the work copy and state/, runs in
+    // /work, and addresses every state file by its /state path.
     let calls = executor.calls.lock().unwrap();
     assert_eq!(calls[0].program, "respondami");
+    assert_eq!(calls[0].cwd, std::path::Path::new("/work"));
+    assert_eq!(calls[0].mounts.len(), 2);
+    assert_eq!(calls[0].mounts[0].container, std::path::Path::new("/work"));
+    assert_eq!(calls[0].mounts[1].container, std::path::Path::new("/state"));
+    assert_eq!(
+        calls[0].mounts[1].host,
+        run_dir.path().join("python").join("demo").join("state")
+    );
+    assert!(calls[0].args.contains(&"/state/prompt.md".to_string()));
+    assert!(calls[0].args.contains(&"/state/config.json".to_string()));
+    assert!(calls[0].args.contains(&"/state/session.jsonl".to_string()));
+    assert!(
+        !calls[0].args.iter().any(|arg| arg.contains("/bench")),
+        "bench path must never reach the agent: {:?}",
+        calls[0].args
+    );
     assert!(calls[0].args.contains(&"--json".to_string()));
     assert!(
         calls[0]
@@ -158,12 +184,14 @@ fn failed_try_retries_with_feedback_in_same_session() {
         stdout: String::new(),
         stderr: "test failure detail".to_string(),
         timed_out: false,
+        kill_unconfirmed: false,
     };
     let agent_outcome = ExecOutcome {
         status: Some(0),
         stdout: DONE_JSON.to_string(),
         stderr: String::new(),
         timed_out: false,
+        kill_unconfirmed: false,
     };
     let executor = FakeExecutor::new(vec![
         agent_outcome.clone(),
@@ -178,7 +206,8 @@ fn failed_try_retries_with_feedback_in_same_session() {
     assert_eq!(result.tries.len(), 2);
     assert!(!result.tries[0].passed);
     assert!(result.tries[1].passed);
-    let feedback = fs::read_to_string(run_dir.path().join("python/demo/feedback-2.md")).unwrap();
+    let feedback =
+        fs::read_to_string(run_dir.path().join("python/demo/state/feedback-2.md")).unwrap();
     assert!(feedback.contains("test failure detail"));
     // Both agent spawns pointed at the same session file.
     let calls = executor.calls.lock().unwrap();
@@ -194,6 +223,25 @@ fn failed_try_retries_with_feedback_in_same_session() {
         .collect();
     assert_eq!(sessions.len(), 2);
     assert_eq!(sessions[0], sessions[1]);
+    assert_eq!(sessions[0], "/state/session.jsonl");
+    // The retry's task file is the feedback prompt inside /state.
+    let task_files: Vec<&String> = calls
+        .iter()
+        .filter(|call| call.program == "respondami")
+        .filter_map(|call| {
+            call.args
+                .windows(2)
+                .find(|pair| pair[0] == "--task-file")
+                .map(|pair| &pair[1])
+        })
+        .collect();
+    assert_eq!(
+        task_files,
+        &[
+            &"/state/prompt.md".to_string(),
+            &"/state/feedback-2.md".to_string()
+        ]
+    );
 }
 
 #[test]
@@ -205,6 +253,7 @@ fn all_tries_failing_records_failure() {
         stdout: String::new(),
         stderr: String::new(),
         timed_out: false,
+        kill_unconfirmed: false,
     };
     let executor = FakeExecutor::new(vec![
         agent_outcome.clone(),
@@ -235,6 +284,7 @@ fn exercise_result_round_trips_through_json() {
         base_url: "http://host.containers.internal:8080".to_string(),
         context_window: None,
         thinking_level: "high".to_string(),
+        image: "respondami-polyglot:1".to_string(),
         tries: vec![TryResult {
             attempt: 1,
             passed: true,
@@ -268,14 +318,104 @@ fn exercise_result_round_trips_through_json() {
 }
 
 #[test]
+fn try_two_sees_session_written_through_the_state_mount() {
+    // AC-4: the session lives in the host `state/` directory, which
+    // the container sees through the bind mount. A fake agent that
+    // appends to the state session file on try 1 must find it there
+    // on try 2.
+    struct SessionWriter {
+        agent_calls: std::sync::Mutex<u32>,
+        score_calls: std::sync::Mutex<u32>,
+    }
+    impl Executor for SessionWriter {
+        fn run(&self, spec: &ExecSpec) -> anyhow::Result<ExecOutcome> {
+            if spec.args.first().is_some_and(|arg| *arg == "run") {
+                let mut calls = self.agent_calls.lock().unwrap();
+                *calls += 1;
+                let session = spec.mounts[1].host.join("session.jsonl");
+                if *calls == 1 {
+                    fs::write(&session, "try-1 entry").unwrap();
+                } else {
+                    assert_eq!(
+                        fs::read_to_string(&session).unwrap(),
+                        "try-1 entry",
+                        "try 2 must resume try 1's session through state/"
+                    );
+                }
+                return Ok(ExecOutcome {
+                    status: Some(0),
+                    stdout: DONE_JSON.to_string(),
+                    ..Default::default()
+                });
+            }
+            // First scoring fails, second passes, so try 2 runs.
+            let mut scores = self.score_calls.lock().unwrap();
+            *scores += 1;
+            Ok(ExecOutcome {
+                status: Some(i32::from(*scores == 1)),
+                ..Default::default()
+            })
+        }
+    }
+    let (_bench, exercise) = fixture("python");
+    let run_dir = tempfile::tempdir().unwrap();
+    let executor = SessionWriter {
+        agent_calls: std::sync::Mutex::new(0),
+        score_calls: std::sync::Mutex::new(0),
+    };
+    // First scoring fails, second passes, so try 2 runs.
+    let result = run_exercise(&exercise, run_dir.path(), &config(2), &executor);
+    assert_eq!(result.tries.len(), 2, "both tries must run");
+    assert!(result.passed);
+}
+
+#[test]
+#[serial]
+fn agent_spec_forwards_api_key_only_when_set() {
+    // AC-5: the harness forwards RESPONDAMI_API_KEY by explicit
+    // value into agent containers when set, and not at all when
+    // unset.
+    let previous = std::env::var("RESPONDAMI_API_KEY").ok();
+    // SAFETY: serial tests only; no other test reads RESPONDAMI_API_KEY.
+    unsafe { std::env::set_var("RESPONDAMI_API_KEY", "testkey") };
+    let (_bench, exercise) = fixture("python");
+    let run_dir = tempfile::tempdir().unwrap();
+    let executor = FakeExecutor::new(vec![FakeExecutor::ok(), FakeExecutor::ok()]);
+    let _ = run_exercise(&exercise, run_dir.path(), &config(1), &executor);
+    assert!(
+        executor.calls.lock().unwrap()[0]
+            .env
+            .contains(&("RESPONDAMI_API_KEY".to_string(), "testkey".to_string())),
+        "set key must be forwarded by value"
+    );
+    // SAFETY: serial tests only; no other test reads RESPONDAMI_API_KEY.
+    unsafe { std::env::remove_var("RESPONDAMI_API_KEY") };
+    let run_dir = tempfile::tempdir().unwrap();
+    let executor = FakeExecutor::new(vec![FakeExecutor::ok(), FakeExecutor::ok()]);
+    let _ = run_exercise(&exercise, run_dir.path(), &config(1), &executor);
+    assert!(
+        executor.calls.lock().unwrap()[0].env.is_empty(),
+        "unset key must produce no env entries"
+    );
+    // SAFETY: serial tests only; no other test reads RESPONDAMI_API_KEY.
+    match previous {
+        // SAFETY: serial tests only; no other test reads RESPONDAMI_API_KEY.
+        Some(value) => unsafe { std::env::set_var("RESPONDAMI_API_KEY", value) },
+        // SAFETY: serial tests only; no other test reads RESPONDAMI_API_KEY.
+        None => unsafe { std::env::remove_var("RESPONDAMI_API_KEY") },
+    }
+}
+
+#[test]
 fn run_exercise_clears_stale_session_and_feedback() {
     // H-3: a fresh invocation must not resume a previous session.
     let (_bench, exercise) = fixture("python");
     let run_dir = tempfile::tempdir().unwrap();
     let exercise_dir = run_dir.path().join("python").join("demo");
-    fs::create_dir_all(&exercise_dir).unwrap();
-    fs::write(exercise_dir.join("session.jsonl"), "stale session").unwrap();
-    fs::write(exercise_dir.join("feedback-2.md"), "stale feedback").unwrap();
+    let state_dir = exercise_dir.join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    fs::write(state_dir.join("session.jsonl"), "stale session").unwrap();
+    fs::write(state_dir.join("feedback-2.md"), "stale feedback").unwrap();
     let agent = ExecOutcome {
         status: Some(0),
         stdout: DONE_JSON.to_string(),
@@ -287,10 +427,10 @@ fn run_exercise_clears_stale_session_and_feedback() {
 
     assert!(result.passed);
     assert!(
-        !exercise_dir.join("session.jsonl").exists(),
+        !state_dir.join("session.jsonl").exists(),
         "stale session must be deleted before the first try"
     );
-    assert!(!exercise_dir.join("feedback-2.md").exists());
+    assert!(!state_dir.join("feedback-2.md").exists());
 }
 
 #[test]
@@ -332,6 +472,7 @@ fn agent_spawn_failure_fails_the_try_without_scoring() {
                 base_url: "http://host.containers.internal:8080",
                 context_window: None,
                 thinking_level: "high",
+                image: "respondami-polyglot:1",
             },
         ),
         "spawn-failure result must not suppress resume"
@@ -360,6 +501,7 @@ fn cpp_work_and_score_copies_are_named_after_the_exercise() {
         stdout: DONE_JSON.to_string(),
         stderr: String::new(),
         timed_out: false,
+        kill_unconfirmed: false,
     };
     let executor = FakeExecutor::new(vec![agent_outcome, FakeExecutor::ok(), FakeExecutor::ok()]);
     let result = run_exercise(&exercise, run_dir.path(), &config(1), &executor);
@@ -424,7 +566,9 @@ impl Executor for PlantingExecutor {
         // Agent spawns are the only ones whose argv starts with
         // `run` (scoring steps invoke cmake/go/cargo/... directly).
         if spec.args.first().is_some_and(|arg| *arg == "run") {
-            let planted = spec.cwd.join(".respondami");
+            // `spec.cwd` is the container path `/work`; the host-side
+            // work copy is the first mount's host path.
+            let planted = spec.mounts[0].host.join(".respondami");
             let mut seen = self.seen.lock().unwrap();
             if seen.is_empty() {
                 fs::create_dir_all(planted.join("skills")).unwrap();
@@ -438,6 +582,7 @@ impl Executor for PlantingExecutor {
                 stdout: DONE_JSON.to_string(),
                 stderr: String::new(),
                 timed_out: false,
+                kill_unconfirmed: false,
             });
         }
         Ok(FakeExecutor::exit(1))
