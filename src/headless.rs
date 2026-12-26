@@ -224,7 +224,7 @@ pub fn print_usage() {
 
 /// Consume the next argv token as a flag value.
 ///
-/// Mirrors `take_value` in `crates/polyglot-bench/src/cli.rs` (the
+/// Mirrors `take_value` in `respondami-bench/src/cli.rs` (the
 /// design mandates hand-rolled parsers in both crates): a token
 /// starting with `--` is never a value. Keep the two in sync.
 fn take_value<I>(iter: &mut I, flag: &str) -> Result<String, String>
