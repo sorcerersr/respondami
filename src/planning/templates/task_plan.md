@@ -33,6 +33,13 @@ Phase 1
   WHAT: Break your task into 3-7 logical phases. Each phase should be completable.
   WHY: Breaking work into phases prevents overwhelm and makes progress visible.
   WHEN: Update status after completing each phase: pending → in_progress → complete
+  FIX PHASES: When a gate (Acceptance/Review) sends work back, append a Fix section
+    directly after the owning phase, inside this `## Phases` list:
+    `### Fix N: <gate> — <finding/AC ids>` (e.g. `### Fix 3: Review — H-1, M-2`).
+    Number Fix sections sequentially across the whole plan (Fix 1, Fix 2, …; no reuse).
+    Give it exactly one `- **Status:**` line at its end; set the `## Current Phase` field value (below the heading, after any comment block) to `Fix N` while it is `in_progress`. Fix sections count like
+    phases: the plan is stoppable only when every Phase and Fix is `complete`
+    (or a section is `blocked` with no section `in_progress`).
 -->
 
 ### Phase 1: Requirements & Discovery
@@ -91,7 +98,7 @@ Phase 1
 -->
 - [ ] Read the design spec's Acceptance Criteria
 - [ ] Run each AC's stated check; log a verdict row per AC in progress.md
-- [ ] If any AC fails: append a Fix phase citing the AC ids, re-verify
+- [ ] If any AC fails: append a Fix section (`### Fix N: Acceptance — <AC ids>`, after this phase, per the `## Phases` Fix-shape rule), re-verify
 - [ ] Complete only when every AC id has a passing verdict
 - **Status:** pending
 
@@ -103,7 +110,7 @@ Phase 1
 -->
 - [ ] Stage all changes (`git add -A`)
 - [ ] Run the review skill on the staged changes
-- [ ] If C/H/M findings: append a Fix phase, address them, re-review
+- [ ] If C/H/M findings: append a Fix section (`### Fix N: Review — <finding ids>`, after this phase, per the `## Phases` Fix-shape rule), address them, re-review
 - [ ] Complete only when the latest staged review shows 0 Critical/High/Medium
 - **Status:** pending
 

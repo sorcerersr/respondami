@@ -433,3 +433,41 @@ fn expand_includes_leaves_unknown_marker_and_plain_content() {
         plain
     );
 }
+
+#[test]
+fn embedded_template_fix_shape() {
+    let task = include_str!("planning/templates/task_plan.md");
+    assert!(
+        task.contains("### Fix N: <gate>"),
+        "template must prescribe the Fix heading shape"
+    );
+    assert!(
+        task.contains("directly after the owning phase"),
+        "template must state Fix placement"
+    );
+    assert!(
+        task.contains("sequentially") && task.contains("no reuse"),
+        "template must state sequential numbering"
+    );
+    assert!(
+        task.contains("exactly one") && task.contains("Status:**"),
+        "template must state one Status line"
+    );
+    assert!(
+        task.contains("`## Current Phase` field value"),
+        "template must name the Current Phase field"
+    );
+    let implement = embedded_skills()
+        .into_iter()
+        .find(|s| s.name == "implement")
+        .expect("implement skill");
+    let body = implement.body().expect("implement must have a body");
+    assert!(
+        body.contains("### Fix N: Acceptance"),
+        "Acceptance gate must reference Fix shape"
+    );
+    assert!(
+        body.contains("### Fix N: Review"),
+        "Review gate must reference Fix shape"
+    );
+}
