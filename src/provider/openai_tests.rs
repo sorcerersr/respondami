@@ -457,6 +457,92 @@ fn parse_models_rich_empty_data() {
     assert_eq!(parse_models_rich("not json").len(), 0);
 }
 
+#[test]
+fn parse_models_rich_basalt_row_loaded_vision_ctx() {
+    // Basalt-shaped row: `context_length` beside `meta.n_ctx`, vision from
+    // `input_modalities` (image + video), and `reasoning` ignored here.
+    let body = r#"{
+            "data": [
+                {
+                    "id": "qwen4-35b-a3b",
+                    "status": { "value": "loaded" },
+                    "asleep": false,
+                    "architecture": { "input_modalities": ["text", "image", "video"], "output_modalities": ["text"] },
+                    "meta": { "n_ctx": 65536 },
+                    "context_length": 65536,
+                    "reasoning": { "supported_efforts": ["xhigh", "high", "low", "none"], "default_effort": "high" }
+                },
+                {
+                    "id": "text-only",
+                    "status": { "value": "loaded" },
+                    "architecture": { "input_modalities": ["text"] },
+                    "meta": { "n_ctx": 32768 },
+                    "context_length": 32768
+                }
+            ]
+        }"#;
+    let models = parse_models_rich(body);
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].loaded, Some(true));
+    assert_eq!(models[0].vision, Some(true));
+    assert_eq!(models[0].context_length, Some(65536));
+    assert_eq!(models[1].loaded, Some(true));
+    assert_eq!(models[1].vision, Some(false));
+    assert_eq!(models[1].context_length, Some(32768));
+}
+
+#[test]
+fn parse_models_rich_asleep_counts_as_not_loaded() {
+    // Basalt reports a RAM-parked model as `loaded` with `asleep: true`;
+    // discovery must report it as not loaded.
+    let body = r#"{
+            "data": [
+                { "id": "awake", "status": { "value": "loaded" }, "asleep": false },
+                { "id": "parked", "status": { "value": "loaded" }, "asleep": true }
+            ]
+        }"#;
+    let models = parse_models_rich(body);
+    assert_eq!(models[0].loaded, Some(true));
+    assert_eq!(models[1].loaded, Some(false));
+}
+
+#[test]
+fn parse_models_rich_startup_statuses_are_not_loaded() {
+    // Startup-placeholder rows (`starting`/`failed`) and `loading`/`unloaded`
+    // are `Some(false)`; a missing `status` stays `None`.
+    let body = r#"{
+            "data": [
+                { "id": "starting", "status": { "value": "starting" } },
+                { "id": "failed", "status": { "value": "failed" } },
+                { "id": "loading", "status": { "value": "loading" } },
+                { "id": "unloaded", "status": { "value": "unloaded" } },
+                { "id": "no-status" }
+            ]
+        }"#;
+    let models = parse_models_rich(body);
+    assert_eq!(models[0].loaded, Some(false));
+    assert_eq!(models[1].loaded, Some(false));
+    assert_eq!(models[2].loaded, Some(false));
+    assert_eq!(models[3].loaded, Some(false));
+    assert_eq!(models[4].loaded, None);
+}
+
+#[test]
+fn parse_models_rich_zero_context_is_unknown() {
+    // Basalt startup placeholders emit `meta.n_ctx: 0` when the window is
+    // unknown; `0` is a sentinel, not a window — fall through or `None`.
+    let body = r#"{
+            "data": [
+                { "id": "placeholder", "status": { "value": "starting" }, "meta": { "n_ctx": 0 } },
+                { "id": "zero-top", "context_length": 0, "meta": { "n_ctx": 4096 } }
+            ]
+        }"#;
+    let models = parse_models_rich(body);
+    assert_eq!(models[0].context_length, None);
+    assert_eq!(models[0].vision, None);
+    assert_eq!(models[1].context_length, Some(4096));
+}
+
 // -----------------------------------------------------------------------
 // parse_models_basic — generic OpenAI (no loaded/vision)
 // -----------------------------------------------------------------------
@@ -604,7 +690,7 @@ mod parse_model_entries_tests {
 
 use super::ThinkingLevel;
 use super::openai::{
-    inject_reasoning_content, next_supported_below, parse_llamacpp_efforts,
+    inject_reasoning_content, next_supported_below, parse_basalt_efforts, parse_llamacpp_efforts,
     parse_rustingstrata_efforts, percent_encode, resolve_effort, server_root, should_downgrade,
 };
 
@@ -744,6 +830,28 @@ fn parse_rustingstrata_efforts_neither_field_or_unknown_model_is_none() {
     assert!(parse_rustingstrata_efforts(body, "plain").is_none());
     assert!(parse_rustingstrata_efforts(body, "missing").is_none());
     assert!(parse_rustingstrata_efforts("not json", "plain").is_none());
+}
+
+#[test]
+fn parse_basalt_efforts_returns_matching_entry_supported_efforts() {
+    let body = r#"{"data":[
+        {"id":"other","reasoning":{"supported_efforts":["none","high"],"default_effort":"high"}},
+        {"id":"qwen4","reasoning":{"supported_efforts":["xhigh","high","low","none"],"default_effort":"high"}}
+    ]}"#;
+    assert_eq!(
+        parse_basalt_efforts(body, "qwen4"),
+        Some(effort_list(&["xhigh", "high", "low", "none"]))
+    );
+}
+
+#[test]
+fn parse_basalt_efforts_unknown_model_or_missing_field_is_none() {
+    let body = r#"{"data":[{"id":"plain","meta":{"n_ctx":4096}},{"id":"empty","reasoning":{"supported_efforts":[]}},{"id":"text-only","architecture":{"input_modalities":["text"]}}]}"#;
+    assert!(parse_basalt_efforts(body, "plain").is_none());
+    assert!(parse_basalt_efforts(body, "empty").is_none());
+    assert!(parse_basalt_efforts(body, "text-only").is_none());
+    assert!(parse_basalt_efforts(body, "missing").is_none());
+    assert!(parse_basalt_efforts("not json", "plain").is_none());
 }
 
 #[test]

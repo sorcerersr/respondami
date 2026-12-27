@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::headless::{
-    FALLBACK_CONTEXT_WINDOW, FollowUp, ParseOutcome, ProviderKind, RunOutcome,
-    SessionAction, UsageTracker, apply_discovered_model, apply_overrides, capture_api_key_env,
+    FALLBACK_CONTEXT_WINDOW, FollowUp, ParseOutcome, ProviderKind, RunOutcome, SessionAction,
+    UsageTracker, apply_discovered_model, apply_overrides, capture_api_key_env,
     classify_final_text, discovery_error_message, parse_run_args, select_discovered_model,
     session_action, test_captured_api_key, test_set_captured_api_key,
 };
@@ -496,6 +496,16 @@ fn parse_new_flags() {
     assert_eq!(args.base_url.as_deref(), Some("http://example:1234"));
     assert_eq!(args.thinking, Some(ThinkingLevel::Low));
     assert_eq!(args.context_window, Some(8192));
+}
+
+#[test]
+fn parse_provider_basalt_is_autodetecting() {
+    assert_eq!(ProviderKind::parse("basalt"), Some(ProviderKind::Basalt));
+    assert_eq!(ProviderKind::Basalt.as_str(), "basalt");
+    assert!(ProviderKind::Basalt.autodetects_models());
+    assert!(!ProviderKind::OpenAI.autodetects_models());
+    let args = run_args(&["--task", "x", "--provider", "basalt"]);
+    assert_eq!(args.provider, Some(ProviderKind::Basalt));
 }
 
 #[test]

@@ -10,7 +10,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::provider::{LlamaCppSettings, OpenAISettings, ProviderSettings, RustingStrataSettings};
+use crate::provider::{
+    BasaltSettings, LlamaCppSettings, OpenAISettings, ProviderSettings, RustingStrataSettings,
+};
 use crate::tui::{HookDisplay, ThinkingDisplay, WorkMode};
 
 /// Per-model configuration: the model name plus its context window and
@@ -54,6 +56,7 @@ impl ProviderConfig {
             ProviderSettings::OpenAI(_) => "openai",
             ProviderSettings::LlamaCpp(_) => "llamacpp",
             ProviderSettings::RustingStrata(_) => "rustingstrata",
+            ProviderSettings::Basalt(_) => "basalt",
         }
     }
 
@@ -127,7 +130,8 @@ impl<'de> Deserialize<'de> for ProviderConfig {
         // present. A `type: llamacpp`/`rustingstrata` config that still carries
         // a model block (`models`/`active_model`/`model`/`context_window`/`
         // vision`) is legacy and is migrated to `openai`. A bare
-        // `llamacpp`/`rustingstrata` config is the new autodetecting provider.
+        // `llamacpp`/`rustingstrata`/`basalt` config is the new
+        // autodetecting provider.
         // A no-type config is the oldest legacy shape and also migrates to
         // `openai`. `vision` counts as a legacy model-block key only for the
         // non-rustingstrata types — for `rustingstrata` it is a native
@@ -139,10 +143,10 @@ impl<'de> Deserialize<'de> for ProviderConfig {
             || (provider_type != "rustingstrata" && obj.get("vision").is_some());
 
         let provider_autodetects =
-            matches!(provider_type, "llamacpp" | "rustingstrata") && !has_model_block;
+            matches!(provider_type, "llamacpp" | "rustingstrata" | "basalt") && !has_model_block;
 
         // Build the models list. For the autodetecting providers (`llamacpp`,
-        // `rustingstrata`) there is no model block — models are autodetected
+        // `rustingstrata`, `basalt`) there is no model block — models are autodetected
         // at runtime, so the list stays empty. For `openai`, prefer the
         // `models` array; fall back to a single legacy `model`/
         // `context_window`/`vision` entry for backward compatibility with
@@ -206,9 +210,9 @@ impl<'de> Deserialize<'de> for ProviderConfig {
                 .unwrap_or_else(|| models.first().map(|m| m.name.clone()).unwrap_or_default())
         };
 
-        // Build settings based on `type` field. `llamacpp`/`rustingstrata` with
+        // Build settings based on `type` field. `llamacpp`/`rustingstrata`/`basalt` with
         // a model block (or no type) migrate to `openai`; a bare
-        // `llamacpp`/`rustingstrata` is the autodetecting provider.
+        // `llamacpp`/`rustingstrata`/`basalt` is the autodetecting provider.
         let settings = match obj.get("type").and_then(|v| v.as_str()) {
             Some("anthropic") => {
                 // Future: parse AnthropicSettings
@@ -227,7 +231,10 @@ impl<'de> Deserialize<'de> for ProviderConfig {
                         .unwrap_or(false),
                 })
             }
-            Some("openai" | "llamacpp" | "rustingstrata") | None => {
+            Some("basalt") if provider_autodetects => {
+                ProviderSettings::Basalt(BasaltSettings { url, api_key })
+            }
+            Some("openai" | "llamacpp" | "rustingstrata" | "basalt") | None => {
                 ProviderSettings::OpenAI(OpenAISettings { url, api_key })
             }
             Some(other) => {
@@ -261,6 +268,7 @@ impl Serialize for ProviderConfig {
             ProviderSettings::OpenAI(s) => serde_json::to_value(s),
             ProviderSettings::LlamaCpp(s) => serde_json::to_value(s),
             ProviderSettings::RustingStrata(s) => serde_json::to_value(s),
+            ProviderSettings::Basalt(s) => serde_json::to_value(s),
         }
         .map_err(S::Error::custom)?;
         if let Some(obj) = s_val.as_object() {
@@ -269,7 +277,7 @@ impl Serialize for ProviderConfig {
             }
         }
 
-        // The autodetecting providers (`llamacpp`, `rustingstrata`) discover
+        // The autodetecting providers (`llamacpp`, `rustingstrata`, `basalt`) discover
         // their models at runtime, so they have no `active_model`/`models` in
         // the config file. The `openai` provider persists them.
         if !self.settings.autodetects_models() {
@@ -893,14 +901,14 @@ impl Config {
             || raw.get("thinking_level").is_none()
             // Review L-31: scope the models check to providers that persist
             // a model list. Autodetecting providers (`llamacpp`,
-            // `rustingstrata`) intentionally omit `models`; requiring it would
+            // `rustingstrata`, `basalt`) intentionally omit `models`; requiring it would
             // trigger a rewrite on every startup.
             || {
                 let provider_type = raw
                     .get("provider")
                     .and_then(|p| p.get("type"))
                     .and_then(serde_json::Value::as_str);
-                !matches!(provider_type, Some("llamacpp" | "rustingstrata"))
+                !matches!(provider_type, Some("llamacpp" | "rustingstrata" | "basalt"))
                     && raw
                         .get("provider")
                         .and_then(|p| p.get("models"))
@@ -911,15 +919,17 @@ impl Config {
                 .and_then(|p| p.get("strip_images_after_view"))
                 .is_none()
             || raw.get("compaction").and_then(|c| c.get("mode")).is_none()
-            // A `type: llamacpp` config that still carries a `models` block is
+            // A `type: llamacpp`/`basalt` config that still carries a `models` block is
             // legacy — it loads as `openai` and must be re-saved with the new
             // `type`.
             || {
                 let p = raw.get("provider");
-                p.and_then(|p| p.get("type"))
-                    .and_then(serde_json::Value::as_str)
-                    == Some("llamacpp")
-                    && p.and_then(|p| p.get("models")).is_some()
+                matches!(
+                    p.and_then(|p| p.get("type"))
+                        .and_then(serde_json::Value::as_str),
+                    Some("llamacpp" | "basalt")
+                )
+                && p.and_then(|p| p.get("models")).is_some()
             };
 
         let mut config: Self = serde_json::from_value(raw)
@@ -1024,6 +1034,7 @@ impl Config {
             ProviderSettings::OpenAI(s) => &s.url,
             ProviderSettings::LlamaCpp(s) => &s.url,
             ProviderSettings::RustingStrata(s) => &s.url,
+            ProviderSettings::Basalt(s) => &s.url,
         };
 
         if !autodetects {

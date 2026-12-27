@@ -110,7 +110,7 @@ pub async fn run() -> anyhow::Result<()> {
     tracing::info!("Config loaded");
 
     // Check endpoint (non-blocking, result shown as system message via oneshot).
-    // Autodetecting providers (`llamacpp`, `rustingstrata`) skip the ping: they
+    // Autodetecting providers (`llamacpp`, `rustingstrata`, `basalt`) skip the ping: they
     // can't run without a resolved model name, and the startup model fetch is
     // itself the reachability check (its failure is surfaced as a system
     // message by the main loop).

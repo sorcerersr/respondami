@@ -5,11 +5,14 @@
 //!
 //! Rust guideline compliant 2026-02-21
 
+mod basalt;
 mod llamacpp;
 mod openai;
 mod rustingstrata;
 mod sse;
 
+#[doc(inline)]
+pub use basalt::BasaltProvider;
 #[doc(inline)]
 pub use llamacpp::LlamaCppProvider;
 #[doc(inline)]
@@ -348,7 +351,8 @@ impl Provider {
     /// Construct a provider from config settings.
     ///
     /// Dispatches to the appropriate provider implementation based on the
-    /// `ProviderSettings` variant (`OpenAI`, `LlamaCpp`, or `RustingStrata`).
+    /// `ProviderSettings` variant (`OpenAI`, `LlamaCpp`, `RustingStrata`,
+    /// or `Basalt`).
     ///
     /// # Errors
     ///
@@ -364,6 +368,9 @@ impl Provider {
             }),
             ProviderSettings::RustingStrata(s) => Ok(Provider {
                 inner: Box::new(RustingStrataProvider::from_settings(s)),
+            }),
+            ProviderSettings::Basalt(s) => Ok(Provider {
+                inner: Box::new(BasaltProvider::from_settings(s)),
             }),
         }
     }
@@ -453,6 +460,8 @@ pub enum ProviderSettings {
     LlamaCpp(LlamaCppSettings),
     #[serde(rename = "rustingstrata")]
     RustingStrata(RustingStrataSettings),
+    #[serde(rename = "basalt")]
+    Basalt(BasaltSettings),
 }
 
 impl ProviderSettings {
@@ -464,7 +473,10 @@ impl ProviderSettings {
     /// through here, so adding a provider is a one-line change.
     #[must_use]
     pub fn autodetects_models(&self) -> bool {
-        matches!(self, Self::LlamaCpp(_) | Self::RustingStrata(_))
+        matches!(
+            self,
+            Self::LlamaCpp(_) | Self::RustingStrata(_) | Self::Basalt(_)
+        )
     }
 }
 
@@ -501,6 +513,18 @@ pub struct RustingStrataSettings {
     pub api_key: String,
     #[serde(default)]
     pub vision: bool,
+}
+
+/// Settings for the Basalt provider (autodetects models, context, and
+/// vision from the server's `/v1/models`). Basalt reports vision per model
+/// in that row, so — unlike `RustingStrata` — no `vision` fallback is
+/// needed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BasaltSettings {
+    #[serde(default = "default_url")]
+    pub url: String,
+    #[serde(default)]
+    pub api_key: String,
 }
 
 fn default_url() -> String {

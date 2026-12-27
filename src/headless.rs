@@ -36,8 +36,8 @@ use crate::config::{Config, ModelConfig, ProviderConfig};
 use crate::history_guard::HistoryGuard;
 use crate::hooks::{HookRegistry, HookSource, load_all_hooks, load_directory_hooks};
 use crate::provider::{
-    DiscoveredModel, LlamaCppSettings, OpenAISettings, ProviderError, ProviderSettings,
-    RustingStrataSettings, ThinkingLevel,
+    BasaltSettings, DiscoveredModel, LlamaCppSettings, OpenAISettings, ProviderError,
+    ProviderSettings, RustingStrataSettings, ThinkingLevel,
 };
 use crate::session::{
     AgentMessage, CompactionEngine, SessionStore, Usage, find_loop_cut_index,
@@ -135,6 +135,8 @@ pub enum ProviderKind {
     LlamaCpp,
     /// `RustingStrata` provider; models are discovered from the server.
     RustingStrata,
+    /// Basalt provider; models are discovered from the server.
+    Basalt,
 }
 
 impl ProviderKind {
@@ -145,6 +147,7 @@ impl ProviderKind {
             "openai" => Some(Self::OpenAI),
             "llamacpp" => Some(Self::LlamaCpp),
             "rustingstrata" => Some(Self::RustingStrata),
+            "basalt" => Some(Self::Basalt),
             _ => None,
         }
     }
@@ -156,13 +159,14 @@ impl ProviderKind {
             Self::OpenAI => "openai",
             Self::LlamaCpp => "llamacpp",
             Self::RustingStrata => "rustingstrata",
+            Self::Basalt => "basalt",
         }
     }
 
     /// Whether this provider discovers its models from the server.
     #[must_use]
     pub const fn autodetects_models(self) -> bool {
-        matches!(self, Self::LlamaCpp | Self::RustingStrata)
+        matches!(self, Self::LlamaCpp | Self::RustingStrata | Self::Basalt)
     }
 }
 
@@ -206,7 +210,7 @@ pub fn print_usage() {
            --task-file <PATH>      Read the task from a file\n  \
            --config <PATH>         Config file (default: the user config)\n  \
            --no-config             Start from built-in defaults; write no config file\n  \
-           --provider <NAME>       Provider: openai|llamacpp|rustingstrata\n  \
+           --provider <NAME>       Provider: openai|llamacpp|rustingstrata|basalt\n  \
            --base-url <URL>        Provider base URL override\n  \
            --thinking <LEVEL>      Thinking level: none|minimal|low|medium|high|xhigh|max\n  \
            --context-window <N>    Context window for the active model (openai only)\n  \
@@ -294,7 +298,7 @@ pub fn parse_run_args(argv: &[String]) -> Result<ParseOutcome, String> {
             "--provider" => {
                 let value = take_value(&mut iter, "--provider")?;
                 args.provider = Some(ProviderKind::parse(&value).ok_or_else(|| {
-                    format!("invalid --provider: {value} (expected openai|llamacpp|rustingstrata)")
+                    format!("invalid --provider: {value} (expected openai|llamacpp|rustingstrata|basalt)")
                 })?);
             }
             "--base-url" => {
@@ -634,6 +638,10 @@ fn provider_config(kind: ProviderKind, base_url: &str, args: &RunArgs) -> Provid
             api_key: String::new(),
             vision: false,
         }),
+        ProviderKind::Basalt => ProviderSettings::Basalt(BasaltSettings {
+            url: base_url.to_string(),
+            api_key: String::new(),
+        }),
     };
     if kind == ProviderKind::OpenAI {
         let name = args
@@ -672,6 +680,7 @@ fn current_provider_url(settings: &ProviderSettings) -> &str {
         ProviderSettings::OpenAI(settings) => &settings.url,
         ProviderSettings::LlamaCpp(settings) => &settings.url,
         ProviderSettings::RustingStrata(settings) => &settings.url,
+        ProviderSettings::Basalt(settings) => &settings.url,
     }
 }
 
@@ -681,6 +690,7 @@ fn set_provider_url(settings: &mut ProviderSettings, url: &str) {
         ProviderSettings::OpenAI(settings) => settings.url = url.to_string(),
         ProviderSettings::LlamaCpp(settings) => settings.url = url.to_string(),
         ProviderSettings::RustingStrata(settings) => settings.url = url.to_string(),
+        ProviderSettings::Basalt(settings) => settings.url = url.to_string(),
     }
 }
 
@@ -725,6 +735,7 @@ fn apply_api_key(config: &mut Config, key: &str) {
         ProviderSettings::OpenAI(settings) => settings.api_key = key.to_string(),
         ProviderSettings::LlamaCpp(settings) => settings.api_key = key.to_string(),
         ProviderSettings::RustingStrata(settings) => settings.api_key = key.to_string(),
+        ProviderSettings::Basalt(settings) => settings.api_key = key.to_string(),
     }
 }
 

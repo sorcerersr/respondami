@@ -501,6 +501,105 @@ fn config_validate_rustingstrata_bad_url_rejects() {
     assert!(config.validate().is_err());
 }
 
+#[test]
+fn provider_config_basalt_autodetect() {
+    // Bare `basalt` provider: no model block, no active_model, defaults for
+    // url and api_key.
+    let json = r#"{
+    "type": "basalt"
+}"#;
+    let config: ProviderConfig = serde_json::from_str(json).unwrap();
+    assert_eq!(config.provider_type(), "basalt");
+    assert!(config.models.is_empty(), "basalt has no configured models");
+    assert_eq!(
+        config.active_model, "",
+        "basalt active model resolved at startup"
+    );
+    assert!(config.settings.autodetects_models());
+    let ProviderSettings::Basalt(s) = &config.settings else {
+        panic!("expected Basalt settings");
+    };
+    assert_eq!(s.url, "http://localhost:8080");
+    assert_eq!(s.api_key, "");
+}
+
+#[test]
+fn provider_config_basalt_with_model_block_migrates() {
+    // Legacy `basalt` + model block migrates to `openai` (same rule as
+    // `llamacpp`).
+    let json = r#"{
+    "type": "basalt",
+    "url": "http://example.com:8080",
+    "models": [{"name": "my-model", "context_window": 4096}]
+}"#;
+    let config: ProviderConfig = serde_json::from_str(json).unwrap();
+    assert_eq!(config.provider_type(), "openai");
+    assert_eq!(config.active_model, "my-model");
+}
+
+#[test]
+fn provider_config_basalt_vision_key_migrates() {
+    // Unlike `rustingstrata`, `vision` is not a native `basalt` setting, so
+    // a `vision` key counts as a legacy model block and migrates to `openai`.
+    let json = r#"{
+    "type": "basalt",
+    "url": "http://localhost:8080",
+    "vision": true
+}"#;
+    let config: ProviderConfig = serde_json::from_str(json).unwrap();
+    assert_eq!(config.provider_type(), "openai");
+}
+
+#[test]
+fn provider_config_basalt_roundtrip_skips_models() {
+    // `basalt` serializes without active_model/models but persists url/api_key.
+    let config = ProviderConfig {
+        settings: ProviderSettings::Basalt(crate::provider::BasaltSettings {
+            url: "http://192.168.178.68:8080".to_string(),
+            api_key: "1234".to_string(),
+        }),
+        models: Vec::new(),
+        active_model: String::new(),
+        strip_images_after_view: false,
+    };
+    let json = serde_json::to_string(&config).unwrap();
+    assert!(json.contains("\"type\":\"basalt\""), "{json}");
+    assert!(
+        !json.contains("\"models\""),
+        "basalt must not serialize models: {json}"
+    );
+    assert!(
+        !json.contains("\"active_model\""),
+        "basalt must not serialize active_model: {json}"
+    );
+    let decoded: ProviderConfig = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded.provider_type(), "basalt");
+    assert_eq!(decoded.models.len(), 0);
+}
+
+#[test]
+fn config_validate_basalt_no_models_ok() {
+    // `basalt` requires only a valid URL; no models needed.
+    let mut config = Config::default();
+    config.provider.settings = ProviderSettings::Basalt(crate::provider::BasaltSettings {
+        url: "http://192.168.178.68:8080".to_string(),
+        api_key: "1234".to_string(),
+    });
+    config.provider.models.clear();
+    config.provider.active_model.clear();
+    config.validate().unwrap();
+}
+
+#[test]
+fn config_validate_basalt_bad_url_rejects() {
+    let mut config = Config::default();
+    config.provider.settings = ProviderSettings::Basalt(crate::provider::BasaltSettings {
+        url: "not-a-url".to_string(),
+        api_key: String::new(),
+    });
+    assert!(config.validate().is_err());
+}
+
 // ---------------------------------------------------------------------------
 // CompactionConfig defaults
 // ---------------------------------------------------------------------------

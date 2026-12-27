@@ -171,7 +171,7 @@ impl std::fmt::Debug for App {
 
 impl App {
     pub async fn new(config: Config, cwd: PathBuf) -> Self {
-        // The autodetecting providers (`llamacpp`, `rustingstrata`) resolve
+        // The autodetecting providers (`llamacpp`, `rustingstrata`, `basalt`) resolve
         // their model at startup (non-blocking, via the event loop). Until
         // then they show a `…` placeholder with the graceful defaults. The
         // `openai` provider reads its model synchronously from config.
@@ -851,7 +851,7 @@ impl App {
     ///
     /// `openai`: updates `config.provider.active_model` (persisted) and the
     /// context window from the configured model list. The autodetecting
-    /// providers (`llamacpp`, `rustingstrata`): update the live `ConfigState`
+    /// providers (`llamacpp`, `rustingstrata`, `basalt`): update the live `ConfigState`
     /// fields from `discovered_models` and persist nothing to config (the
     /// startup model is always the server's loaded model, not a remembered
     /// selection).

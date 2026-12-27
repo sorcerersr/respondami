@@ -39,15 +39,18 @@ const MODEL_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Which discovery source the inner provider should use for `reasoning_effort`.
 ///
-/// Set by the `LlamaCpp`/`RustingStrata` wrappers; the generic `OpenAI`
+/// Set by the `LlamaCpp`/`RustingStrata`/`Basalt` wrappers; the generic `OpenAI`
 /// provider sends blindly (no discovery source). The wire field itself is
-/// identical for all three.
+/// identical for all four.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ThinkingControl {
     /// llama.cpp: supported levels from `GET /props` `chat_template_caps`.
     LlamaCpp,
     /// `RustingStrata`: supported levels from the cached `/v1/models` body.
     RustingStrata,
+    /// Basalt: supported levels from `reasoning.supported_efforts` in the
+    /// cached `/v1/models` body.
+    Basalt,
     /// Generic OpenAI-compatible: no discovery, blind-send + downgrade-retry.
     #[default]
     OpenAI,
@@ -349,6 +352,13 @@ impl OpenAIProvider {
                 Ok(body) => parse_rustingstrata_efforts(&body, model),
                 Err(e) => {
                     tracing::debug!("RustingStrata /v1/models effort discovery failed: {e}");
+                    None
+                }
+            },
+            ThinkingControl::Basalt => match self.fetch_models_body().await {
+                Ok(body) => parse_basalt_efforts(&body, model),
+                Err(e) => {
+                    tracing::debug!("Basalt /v1/models effort discovery failed: {e}");
                     None
                 }
             },
@@ -762,6 +772,29 @@ pub(crate) fn parse_rustingstrata_efforts(body: &str, model: &str) -> Option<Vec
         .map(|level| vec![level.to_string()])
 }
 
+/// Parse the supported `reasoning_effort` levels for `model` from a Basalt
+/// `/v1/models` body: the matching entry's `reasoning.supported_efforts`
+/// array (listed highest first; `resolve_effort` is rank-based, so order
+/// does not matter). `None` when the model is absent, the field is
+/// missing/non-array, or the array is empty (the caller degrades to
+/// blind-send). Basalt's `/props` only reports a boolean
+/// `supports_reasoning_effort`, so the level set lives only here.
+#[must_use]
+pub(crate) fn parse_basalt_efforts(body: &str, model: &str) -> Option<Vec<String>> {
+    let entries = parse_model_entries(body)?;
+    let entry = entries
+        .iter()
+        .find(|entry| entry.get("id").and_then(serde_json::Value::as_str) == Some(model))?;
+    let levels: Vec<String> = entry
+        .get("reasoning")?
+        .get("supported_efforts")?
+        .as_array()?
+        .iter()
+        .filter_map(|level| level.as_str().map(str::to_string))
+        .collect();
+    (!levels.is_empty()).then_some(levels)
+}
+
 /// Minimal percent-encoding for a query parameter value: unreserved
 /// characters (`A–Z a–z 0–9 - . _ ~`) pass through, everything else becomes
 /// `%XX`.
@@ -825,13 +858,16 @@ pub(crate) fn parse_models_basic(body: &str) -> Vec<DiscoveredModel> {
 
 /// Parse a `/v1/models` response body into a list of [`DiscoveredModel`]s
 /// using the **rich** llama.cpp parser: name + context length + `loaded`
-/// (`status.value`) + `vision` (`architecture.input_modalities` contains
+/// (`status.value`, and `asleep: true` — Basalt's RAM-parked state — counts
+/// as not loaded) + `vision` (`architecture.input_modalities` contains
 /// `"image"`).
 ///
 /// Tolerant: a missing `status`/`architecture`/context field yields `None` for
-/// that attribute (the caller applies graceful defaults). Malformed entries
-/// (no `id`) are skipped. Returns an empty list on a non-array `data` or a
-/// non-JSON body.
+/// that attribute (the caller applies graceful defaults). A context value
+/// of `0` is an unknown-context sentinel (Basalt's startup placeholders emit
+/// `meta.n_ctx: 0`), treated as absent at every fallback step. Malformed
+/// entries (no `id`) are skipped. Returns an empty list on a non-array `data`
+/// or a non-JSON body.
 #[must_use]
 pub(crate) fn parse_models_rich(body: &str) -> Vec<DiscoveredModel> {
     let Some(data) = parse_model_entries(body) else {
@@ -843,27 +879,24 @@ pub(crate) fn parse_models_rich(body: &str) -> Vec<DiscoveredModel> {
             if name.is_empty() {
                 return None;
             }
+            let asleep = entry
+                .get("asleep")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
             let loaded = entry
                 .get("status")
                 .and_then(|s| s.get("value"))
                 .and_then(serde_json::Value::as_str)
-                .map(|v| v == "loaded");
+                .map(|v| v == "loaded" && !asleep);
             let vision = entry
                 .get("architecture")
                 .and_then(|a| a.get("input_modalities"))
                 .and_then(serde_json::Value::as_array)
                 .map(|mods| mods.iter().any(|m| m.as_str() == Some("image")));
-            let context_length = entry
-                .get("context_length")
-                .or_else(|| entry.get("max_context_length"))
-                .and_then(serde_json::Value::as_u64)
-                .or_else(|| {
-                    entry
-                        .get("meta")
-                        .and_then(|m| m.get("n_ctx"))
-                        .and_then(serde_json::Value::as_u64)
-                })
-                .or_else(|| ctx_size_from_args(entry))
+            let context_length = nonzero_u64(entry.get("context_length"))
+                .or_else(|| nonzero_u64(entry.get("max_context_length")))
+                .or_else(|| nonzero_u64(entry.get("meta").and_then(|m| m.get("n_ctx"))))
+                .or_else(|| ctx_size_from_args(entry).filter(|c| *c > 0))
                 .map(|c| u32::try_from(c).unwrap_or(u32::MAX));
             Some(DiscoveredModel {
                 name,
@@ -873,6 +906,13 @@ pub(crate) fn parse_models_rich(body: &str) -> Vec<DiscoveredModel> {
             })
         })
         .collect()
+}
+
+/// Read a context length from a JSON field, treating `0` as absent: engines
+/// report `0` when the window is unknown (e.g. Basalt's startup placeholders
+/// emit `meta.n_ctx: 0`), and no real context window is zero.
+fn nonzero_u64(value: Option<&serde_json::Value>) -> Option<u64> {
+    value.and_then(serde_json::Value::as_u64).filter(|c| *c > 0)
 }
 
 /// Extract the `--ctx-size` value from a model's `status.args` array (the
