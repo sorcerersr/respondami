@@ -3,7 +3,22 @@
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>Respondami — A privacy-first coding agent</title>
+        <title>Respondami — Built to survive long sessions with local LLMs</title>
+        <meta
+            name="description"
+            content="Privacy-first, one Rust binary, no telemetry — the only connection is your LLM. Respondami keeps long sessions with local models alive through spec-driven file memory, plan-enforcing hooks, deterministic compaction, and loop-guard recovery."
+        />
+        <meta property="og:title" content="Respondami — built to survive long sessions with local LLMs" />
+        <meta
+            property="og:description"
+            content="Privacy-first, one Rust binary, no telemetry — the only connection is your LLM. Spec-driven file memory, plan-enforcing hooks, deterministic compaction, and loop-guard recovery keep long local-LLM sessions alive."
+        />
+        <meta property="og:type" content="website" />
+        <meta property="og:url" content="https://sorcerersr.github.io/respondami/" />
+        <meta
+            property="og:image"
+            content="https://sorcerersr.github.io/respondami/screenshots/welcome.png"
+        />
         <link rel="stylesheet" href="styles.css" />
     </head>
     <body>
@@ -11,8 +26,8 @@
             <nav class="hero-nav">
                 <div class="logo">respondami</div>
                 <div class="nav-links">
+                    <a href="#why">Why</a>
                     <a href="#features">Features</a>
-                    <a href="#philosophy">Philosophy</a>
                     <a href="#screenshots">Screenshots</a>
                     <a href="#install">Install</a>
                     <a
@@ -26,13 +41,12 @@
             </nav>
             <div class="hero-content">
                 <h1>
-                    A privacy-first coding agent.<br />One binary, no telemetry,
-                    skills-driven.
+                    Built to survive long sessions<br />with local LLMs.
                 </h1>
                 <p class="tagline">
-                    A fast, private, single-binary AI coding companion built
-                    with Rust. No telemetry, no runtime dependencies, no
-                    compromises.
+                    Privacy-first, one Rust binary, no telemetry — the only
+                    connection is your LLM. No update checks, no model-database
+                    lookups, no phone home.
                 </p>
 
                 <div class="hero-actions">
@@ -44,6 +58,19 @@
                         class="btn btn-secondary"
                         >View on GitHub</a
                     >
+                </div>
+
+                <div class="proof-strip">
+                    <img
+                        src="long_session_screenshot.png"
+                        alt="Respondami status bar showing the context window and token usage after 20 million input tokens"
+                        width="405"
+                        height="43"
+                    />
+                    <p class="proof-caption">
+                        20M input tokens in a single session — the live
+                        context-window and token-usage readout.
+                    </p>
                 </div>
             </div>
         </header>
@@ -67,6 +94,64 @@
             </div>
         </section>
 
+        <section id="why" class="why">
+            <h2>Why long sessions work</h2>
+            <p class="why-intro">
+                Local models — especially quantized ones — tend to loop
+                endlessly or start outputting garbage after a few compaction
+                cycles, so long sessions with local LLMs usually fall apart.
+                Respondami is built around four mechanisms that keep them
+                alive:
+            </p>
+            <div class="mechanisms-grid">
+                <div class="mechanism-card">
+                    <h3>File-based memory (SDD)</h3>
+                    <p>
+                        Respondami defaults to spec-driven development,
+                        persisting the plan, findings, and progress as
+                        Markdown files the model re-reads after a compaction.
+                        State survives even when the conversation does not.
+                    </p>
+                </div>
+                <div class="mechanism-card">
+                    <h3>Hooks that enforce the plan</h3>
+                    <p>
+                        A blocking hook stops further tool calls until the
+                        model writes its progress down, attaching a short plan
+                        summary so it keeps its bearings. A pre-compaction
+                        hook appends the full plan to the compaction summary.
+                        Native and shell-script hooks, tuned to fire far less
+                        often than the original planning-with-files hooks.
+                    </p>
+                </div>
+                <div class="mechanism-card">
+                    <h3>Algorithmic compaction (VCC)</h3>
+                    <p>
+                        The default compaction is deterministic and LLM-free —
+                        an algorithm, not another model summary that can
+                        itself degrade. LLM summarization remains available
+                        as an option.
+                    </p>
+                </div>
+                <div class="mechanism-card">
+                    <h3>Loop Guard</h3>
+                    <p>
+                        When a reasoning or tool-call loop is detected, the
+                        conversation is cut back to just before the loop and
+                        resent with a hint that a loop occurred, recovering
+                        automatically from occasional loops.
+                    </p>
+                </div>
+            </div>
+            <p class="why-supporting">
+                Supporting these, the conversation history is
+                prefix-cache-stable so providers' prompt caching keeps
+                hitting, and <code>review</code> and <code>research</code>
+                subagents run in isolated contexts so their work does not
+                pollute the main conversation.
+            </p>
+        </section>
+
         <section id="features" class="features">
             <h2>Features</h2>
             <div class="features-grid">
@@ -74,92 +159,71 @@
                     <div class="feature-icon">🔒</div>
                     <h3>Zero telemetry</h3>
                     <p>
-                        No telemetry, no analytics, no version checks. It only
-                        talks to your LLM.
+                        The only outbound network connection is the configured
+                        LLM provider — no telemetry, no analytics, no version
+                        checks, no model-database lookups. Respondami is one
+                        Rust binary.
+                    </p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">🧩</div>
+                    <h3>Local providers</h3>
+                    <p>
+                        Generic OpenAI-compatible endpoints — including Ollama
+                        and vLLM — plus llama.cpp, RustingStrata, and Basalt
+                        with automatic discovery of models, context-window
+                        size, and vision support.
                     </p>
                 </div>
                 <div class="feature-card">
                     <div class="feature-icon">🧠</div>
-                    <h3>Agent skills & hooks</h3>
+                    <h3>Skills &amp; hooks</h3>
                     <p>
-                        Customizability through agent skills and hooks — no
-                        extension system, no plugin overhead. Just pure agent
-                        behavior.
+                        Markdown skills and native / shell-script hooks shape
+                        agent behavior — no plugin system, no extension
+                        registry. You customize what the agent does, not what
+                        the tool is.
                     </p>
                 </div>
                 <div class="feature-card">
-                    <div class="feature-icon">⚡</div>
-                    <h3>Rust-grade performance</h3>
+                    <div class="feature-icon">⌨️</div>
+                    <h3>Headless mode</h3>
                     <p>
-                        A single compiled binary. No Node.js, no V8, no garbage
-                        collection. Instant startup, minimal memory, smooth UI.
+                        <code>respondami run</code> executes a task without the
+                        TUI, optionally emitting JSONL events on stdout for
+                        automation and scripting.
                     </p>
                 </div>
                 <div class="feature-card">
                     <div class="feature-icon">🎨</div>
-                    <h3>Beautiful TUI</h3>
+                    <h3>Rust TUI</h3>
                     <p>
-                        Polished terminal UI with overlay popups, command
-                        palette, file autocomplete, and visual state indicators.
-                    </p>
-                </div>
-                <div class="feature-card">
-                    <div class="feature-icon">🗜️</div>
-                    <h3>Automatic compaction</h3>
-                    <p>
-                        Built-in configurable compaction triggers when tokens
-                        drop below a reserve. Long sessions without manual
-                        intervention.
+                        A polished terminal interface built with ratatui:
+                        overlay popups, a command palette, fuzzy file
+                        autocomplete, pinned scroll during streaming, and
+                        real-time token tracking.
                     </p>
                 </div>
                 <div class="feature-card">
                     <div class="feature-icon">⚠️</div>
-                    <h3>No Permission Gates</h3>
+                    <h3>No permission gates</h3>
                     <p>
                         Tool calls execute immediately without asking for
-                        approval. Full agent autonomy means you should sandbox
-                        Respondami (container, VM, bubblewrap) to protect your
-                        system.
+                        approval. Run Respondami inside a sandbox (container,
+                        VM, or bubblewrap) and review the final result — not
+                        every intermediate step.
                     </p>
                 </div>
             </div>
-        </section>
-
-        <section id="philosophy" class="philosophy">
-            <h2>Philosophy</h2>
-            <div class="philosophy-content">
-                <h3>Privacy-first</h3>
-                <p>
-                    Respondami doesn't phone home. There's no telemetry, no
-                    analytics, no version checks. The only network connection it
-                    makes is the one you configured — your LLM. That's it.
-                </p>
-
-                <h3>Customization — skills, not plugins</h3>
-                <p>
-                    Skills are markdown files that shape agent behavior, not
-                    plugins that change the tool. No extension registry, no
-                    plugin lifecycle. Hooks handle the few cases that need
-                    them. You customize what the agent does, not what the tool
-                    is.
-                </p>
-
-                <h3>Built in Rust</h3>
-                <p>
-                    Compiled to a single binary with Rust. No garbage
-                    collection, no JIT warmup, no virtual environments. It
-                    starts fast, uses little memory, and runs the same
-                    everywhere.
-                </p>
-
-                <h3>Terminal-native</h3>
-                <p>
-                    A polished terminal interface built with ratatui. Overlay
-                    popups, a command palette, fuzzy file autocomplete, pinned
-                    scroll during streaming, and real-time token tracking. All
-                    in your terminal.
-                </p>
-            </div>
+            <p class="features-note">
+                Full feature list and documentation on
+                <a
+                    href="https://github.com/sorcerersr/respondami"
+                    target="_blank"
+                    rel="noopener"
+                    >GitHub</a
+                >.
+            </p>
         </section>
 
         <section id="screenshots" class="screenshots">
@@ -233,13 +297,14 @@
                             (required for aws-lc-sys)
                         </li>
                         <li>
-                            A local LLM running via
+                            A local LLM server — an OpenAI-compatible
+                            endpoint such as
                             <a
-                                href="https://github.com/ggerganov/llama.cpp"
+                                href="https://github.com/ggml-org/llama.cpp"
                                 target="_blank"
                                 rel="noopener"
-                                >llama.cpp</a
-                            >
+                                >llama.cpp</a>, Ollama, or vLLM, or a
+                            RustingStrata / Basalt server
                         </li>
                     </ul>
                 </div>
@@ -256,9 +321,9 @@ cargo build --release</code></pre>
                 <div class="install-step">
                     <h3>Configuration</h3>
                     <p>
-                        Configuration is stored in
-                        <code>~/.config/respondami/config.json</code>. A sample
-                        config can be found in the repository.
+                        On first run, Respondami creates
+                        <code>~/.config/respondami/config.json</code> with
+                        defaults. Edit it to point to your LLM server.
                     </p>
                 </div>
             </div>
@@ -287,8 +352,8 @@ cargo build --release</code></pre>
                 <div class="footer-left">
                     <div class="logo">respondami</div>
                     <p>
-                        A privacy-first coding agent. One binary, no telemetry,
-                        skills-driven.
+                        Built to survive long sessions with local LLMs.
+                        Privacy-first, one Rust binary, no telemetry.
                     </p>
                 </div>
                 <div class="footer-right">
