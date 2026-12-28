@@ -50,7 +50,6 @@
                 </p>
 
                 <div class="hero-actions">
-                    <a href="#install" class="btn btn-primary">Get Started</a>
                     <a
                         href="https://github.com/sorcerersr/respondami"
                         target="_blank"
@@ -60,18 +59,6 @@
                     >
                 </div>
 
-                <div class="proof-strip">
-                    <img
-                        src="long_session_screenshot.png"
-                        alt="Respondami status bar showing the context window and token usage after 20 million input tokens"
-                        width="405"
-                        height="43"
-                    />
-                    <p class="proof-caption">
-                        20M input tokens in a single session — the live
-                        context-window and token-usage readout.
-                    </p>
-                </div>
             </div>
         </header>
 
@@ -103,6 +90,18 @@
                 Respondami is built around four mechanisms that keep them
                 alive:
             </p>
+            <div class="proof-strip">
+                <img
+                    src="long_session_screenshot.png"
+                    alt="Respondami status bar showing the context window and token usage after 20 million input tokens"
+                    width="405"
+                    height="43"
+                />
+                <p class="proof-caption">
+                    20M input tokens in a single session — the live
+                    context-window and token-usage readout.
+                </p>
+            </div>
             <div class="mechanisms-grid">
                 <div class="mechanism-card">
                     <h3>File-based memory (SDD)</h3>
@@ -120,8 +119,6 @@
                         model writes its progress down, attaching a short plan
                         summary so it keeps its bearings. A pre-compaction
                         hook appends the full plan to the compaction summary.
-                        Native and shell-script hooks, tuned to fire far less
-                        often than the original planning-with-files hooks.
                     </p>
                 </div>
                 <div class="mechanism-card">
