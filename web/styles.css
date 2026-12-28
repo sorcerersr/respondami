@@ -250,7 +250,8 @@ ul {
 
 /* ─── Proof Strip ─── */
 .proof-strip {
-    margin-top: var(--space-lg);
+    max-width: 560px;
+    margin: 0 auto var(--space-lg);
     padding: var(--space-md) var(--space-lg);
     border: 1px solid var(--border);
     border-radius: var(--border-radius);
