@@ -4,6 +4,12 @@
 
 ![Respondami demo](web/demo/demo.gif)
 
+### SDD demo
+
+Watch a full spec-driven development run — planning files and hooks —
+in the [web player](https://sorcerersr.github.io/respondami/#sdd)
+or [download the MP4](./web/demo/sdd_demo.mp4).
+
 
 
 Privacy and session robustness are the main goals of Respondami. The only outbound network connection is to the configured LLM provider — no update checks, no model-database lookups, no telemetry. Sessions like this are possible:
