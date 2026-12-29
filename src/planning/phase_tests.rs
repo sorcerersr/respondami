@@ -131,3 +131,87 @@ fn current_phase_defaults_to_one() {
         })
     );
 }
+
+#[test]
+fn current_phase_fix_in_progress_wins() {
+    let dir = TempDir::new().unwrap();
+    let content = "\
+## Current Phase
+Phase 1
+
+### Phase 1: A
+- **Status:** complete
+
+### Fix 1: Review — H-1
+- **Status:** in_progress
+
+### Phase 2: B
+- **Status:** pending
+";
+    let plan = plan_with(dir.path(), "2026-11-29-x", content);
+    assert_eq!(
+        current_phase(&plan),
+        Some(PhasePair {
+            current: 2,
+            total: 3
+        })
+    );
+}
+
+#[test]
+fn current_phase_fix_field_resolves_to_ordinal() {
+    let dir = TempDir::new().unwrap();
+    let content = "\
+## Current Phase
+Fix 1
+
+### Phase 1: A
+- **Status:** complete
+
+### Fix 1: Review — H-1
+- **Status:** pending
+
+### Phase 2: B
+- **Status:** complete
+";
+    let plan = plan_with(dir.path(), "2026-11-29-x", content);
+    assert_eq!(
+        current_phase(&plan),
+        Some(PhasePair {
+            current: 2,
+            total: 3
+        })
+    );
+}
+
+#[test]
+fn current_phase_field_skips_template_comment_block() {
+    // The verbatim template puts an HTML comment between `## Current Phase`
+    // and its value (review pass 2, M-1).
+    let dir = TempDir::new().unwrap();
+    let content = "\
+## Current Phase
+<!--
+  WHAT: Which phase you are currently working on.
+  WHY: Quick reference for where you are in the task. Update this as you progress.
+-->
+Phase 3
+
+### Phase 1: A
+- **Status:** complete
+
+### Phase 2: B
+- **Status:** complete
+
+### Phase 3: C
+- **Status:** pending
+";
+    let plan = plan_with(dir.path(), "2026-11-29-x", content);
+    assert_eq!(
+        current_phase(&plan),
+        Some(PhasePair {
+            current: 3,
+            total: 3
+        })
+    );
+}

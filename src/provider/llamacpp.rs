@@ -44,7 +44,8 @@ impl LlamaCppProvider {
             api_key: settings.api_key.clone(),
         };
         Self {
-            inner: OpenAIProvider::from_settings(&openai_settings),
+            inner: OpenAIProvider::from_settings(&openai_settings)
+                .with_thinking_control(super::openai::ThinkingControl::LlamaCpp),
         }
     }
 

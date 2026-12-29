@@ -4,6 +4,31 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
+### Highlights
+
+- **Basalt provider** — new provider; `/v1/models` discovery reports loaded, context-window, and vision state, and `reasoning.supported_efforts` feeds reasoning-effort clamping
+- **`reasoning_effort` control** — global `thinking_level` (default `high`), Ctrl+R cycling and status-bar segment; per-provider discovery clamps the level, downgrading on rejection
+- **Headless `respondami run`** — flag-only config overrides (`--provider`, `--base-url`, `--thinking`, `--context-window`, `--no-config`) applied in memory, so no `config.json` needs generating
+- **Guided `agents-md` skill** — replaces the one-shot `/init` prompt with a probe-first, one-question-at-a-time interview with an approval gate
+
+### Features
+
+- Prompt: responses lead with the direct answer
+- Web: project page redesigned around session robustness
+- Benchmarking: polyglot-bench moved out to its own repository, driving `respondami run` by flags
+
+### Bug Fixes
+
+- Loop: previews sanitize ANSI escapes
+- Headless: missing `RESPONDAMI_API_KEY` is hinted at on 401 discovery
+- Planning: stop gate counts Fix sections
+
+### Security
+
+- Dependencies: Dependabot updates (chrono, ignore, libc, similar, tokio, tracing-appender, tracing-subscriber, unicode-segmentation, uuid, walkdir)
+
 ## [0.5.0] - 2026-12-16
 
 ### Highlights

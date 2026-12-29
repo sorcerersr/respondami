@@ -65,6 +65,9 @@ impl KeyHandler for ModelSelectHandler {
                 TransitionAction::RunTurnWithInput(_) => {
                     unreachable!("ModelSelect never runs turn with input")
                 }
+                TransitionAction::StartAgentsMdInterview => {
+                    unreachable!("ModelSelect never starts the AGENTS.md interview")
+                }
                 TransitionAction::None => return Ok(false),
             }
         }

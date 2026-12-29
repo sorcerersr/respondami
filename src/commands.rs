@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::session::SessionStore;
 use crate::tui::{App, AppState};
 
-use super::turn::run_turn_with_input;
+use super::turn::start_agents_md_interview;
 
 /// Execute a command from the command palette (Ctrl+G).
 ///
@@ -184,16 +184,8 @@ where
             app.clear_chat();
         }
         "init" => {
-            // Guard before adding the user message — a blocked turn must
-            // not leave an orphaned chat message.
-            if app.compaction_task.is_some() {
-                app.notify_compaction_in_progress();
-            } else {
-                app.add_user_message(crate::agents_md::GENERATE_CHAT_MESSAGE);
-                let prompt = crate::agents_md::GENERATE_PROMPT.to_string();
-                return run_turn_with_input(app, prompt, None, app.active_skills.clone(), terminal)
-                    .await;
-            }
+            // Unified AGENTS.md interview entry (create or update).
+            return start_agents_md_interview(app, terminal).await;
         }
         // Toggle commands — act directly and persist
         "toggle_thinking" => {

@@ -856,3 +856,60 @@ fn autodetects_models_rustingstrata_is_true() {
     });
     assert!(settings.autodetects_models());
 }
+
+// ---------------------------------------------------------------------------
+// ThinkingLevel
+// ---------------------------------------------------------------------------
+
+#[test]
+fn thinking_level_next_cycles_all_seven_and_wraps() {
+    use super::ThinkingLevel;
+    let mut level = ThinkingLevel::None;
+    let mut seen = Vec::new();
+    for _ in 0..7 {
+        seen.push(level.label());
+        level = level.next();
+    }
+    assert_eq!(
+        seen,
+        ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+    );
+    assert_eq!(level, ThinkingLevel::None, "max must wrap to none");
+}
+
+#[test]
+fn thinking_level_default_is_high() {
+    use super::ThinkingLevel;
+    assert_eq!(ThinkingLevel::default(), ThinkingLevel::High);
+    assert_eq!(ThinkingLevel::High.label(), "high");
+}
+
+#[test]
+fn thinking_level_step_down() {
+    use super::ThinkingLevel;
+    assert_eq!(ThinkingLevel::Max.step_down(), Some(ThinkingLevel::XHigh));
+    assert_eq!(
+        ThinkingLevel::Minimal.step_down(),
+        Some(ThinkingLevel::None)
+    );
+    assert_eq!(ThinkingLevel::None.step_down(), None);
+}
+
+#[test]
+fn thinking_level_from_server_str_recognises_off_alias() {
+    use super::ThinkingLevel;
+    assert_eq!(
+        ThinkingLevel::from_server_str("off"),
+        Some(ThinkingLevel::None)
+    );
+    assert_eq!(
+        ThinkingLevel::from_server_str("none"),
+        Some(ThinkingLevel::None)
+    );
+    assert_eq!(
+        ThinkingLevel::from_server_str("xhigh"),
+        Some(ThinkingLevel::XHigh)
+    );
+    assert_eq!(ThinkingLevel::from_server_str("turbo"), None);
+    assert_eq!(ThinkingLevel::from_server_str(""), None);
+}

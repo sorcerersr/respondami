@@ -1,6 +1,6 @@
 //! Tests for the embedded workflow skills and the R-12 collision-suffix rule.
 //!
-//! Covers: the four embedded skills parse (name/description/hooks), templates
+//! Covers: the five embedded skills parse (name/description/hooks), templates
 //! are non-empty, and the collision rule (embedded keeps the canonical name,
 //! project→`-project`, user→`-user`, recursive suffix, no silent drops,
 //! user-vs-project keeps the user as `-user`).
@@ -14,14 +14,15 @@ use crate::skills::{DiagnosticLevel, SkillSource, embedded_skills, load_skills};
 // ---- embedded skills parse ----
 
 #[test]
-fn embedded_skills_are_four() {
+fn embedded_skills_are_five() {
     let skills = embedded_skills();
-    assert_eq!(skills.len(), 4);
+    assert_eq!(skills.len(), 5);
     let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
     assert!(names.contains(&"refine"));
     assert!(names.contains(&"implement"));
     assert!(names.contains(&"review"));
     assert!(names.contains(&"commit"));
+    assert!(names.contains(&"agents-md"));
 }
 
 #[test]
@@ -189,8 +190,8 @@ fn collision_no_silent_drops() {
 
     let (skills, _diagnostics) = load_skills(config_dir.path(), cwd.path());
 
-    // 4 embedded + 2 renamed = 6 total. No skill is dropped.
-    assert_eq!(skills.len(), 6);
+    // 5 embedded + 2 renamed = 7 total. No skill is dropped.
+    assert_eq!(skills.len(), 7);
     let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
     assert!(names.contains(&"refine")); // embedded
     assert!(names.contains(&"refine-project")); // project
@@ -430,5 +431,43 @@ fn expand_includes_leaves_unknown_marker_and_plain_content() {
     assert_eq!(
         crate::skills::expand_includes(plain, &[("T.md", "X")]),
         plain
+    );
+}
+
+#[test]
+fn embedded_template_fix_shape() {
+    let task = include_str!("planning/templates/task_plan.md");
+    assert!(
+        task.contains("### Fix N: <gate>"),
+        "template must prescribe the Fix heading shape"
+    );
+    assert!(
+        task.contains("directly after the owning phase"),
+        "template must state Fix placement"
+    );
+    assert!(
+        task.contains("sequentially") && task.contains("no reuse"),
+        "template must state sequential numbering"
+    );
+    assert!(
+        task.contains("exactly one") && task.contains("Status:**"),
+        "template must state one Status line"
+    );
+    assert!(
+        task.contains("`## Current Phase` field value"),
+        "template must name the Current Phase field"
+    );
+    let implement = embedded_skills()
+        .into_iter()
+        .find(|s| s.name == "implement")
+        .expect("implement skill");
+    let body = implement.body().expect("implement must have a body");
+    assert!(
+        body.contains("### Fix N: Acceptance"),
+        "Acceptance gate must reference Fix shape"
+    );
+    assert!(
+        body.contains("### Fix N: Review"),
+        "Review gate must reference Fix shape"
     );
 }

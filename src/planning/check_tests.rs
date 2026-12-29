@@ -128,7 +128,7 @@ fn status_summary_text() {
     };
     assert_eq!(
         status_summary(&counts),
-        "2 phases complete (1 in progress, 2 pending)"
+        "2 sections complete (1 in progress, 2 pending)"
     );
 }
 
@@ -160,6 +160,119 @@ fn check_complete_reads_file() {
         scoped: true,
     };
     let counts = check_complete(&plan);
+    assert_eq!(counts.total, 2);
+    assert_eq!(counts.complete, 1);
+    assert_eq!(counts.in_progress, 1);
+}
+
+// ---- Fix sections (AC-1, AC-2, AC-3, AC-8) ----
+
+#[test]
+fn parse_counts_fix_sections_complete_are_stoppable() {
+    // Regression for session cca1b423: 7 phases + 10 Fix sections all complete.
+    let mut content = String::new();
+    for n in 1..=7 {
+        content.push_str(&format!("### Phase {n}: P{n}\n- **Status:** complete\n\n"));
+    }
+    for n in 1..=10 {
+        content.push_str(&format!(
+            "### Fix {n}: Review — finding {n}\n- **Status:** complete\n\n"
+        ));
+    }
+    let counts = parse_status_counts(&content);
+    assert_eq!(counts.total, 17);
+    assert_eq!(counts.complete, 17);
+    assert_eq!(counts.in_progress, 0);
+    assert_eq!(counts.pending, 0);
+    assert!(counts.stoppable());
+}
+
+#[test]
+fn parse_counts_stray_and_duplicate_status() {
+    let content = "\
+- **Status:** complete
+
+### Phase 1: A
+- **Status:** pending
+- **Status:** complete
+
+## Key Questions
+- **Status:** pending
+";
+    let counts = parse_status_counts(content);
+    assert_eq!(counts.total, 1);
+    assert_eq!(counts.complete, 1);
+    assert_eq!(counts.pending, 0);
+    assert!(counts.stoppable());
+}
+
+#[test]
+fn parse_counts_status_after_level2_heading_does_not_leak() {
+    // A Status line under a `## ` heading after the last section must not
+    // overwrite that section's status (review pass 1, M-1).
+    let content = "\
+### Phase 1: A\n- **Status:** complete\n\n## Key Questions\n- **Status:** pending\n";
+    let counts = parse_status_counts(content);
+    assert_eq!(counts.total, 1);
+    assert_eq!(counts.complete, 1);
+    assert_eq!(counts.pending, 0);
+    assert!(counts.stoppable());
+}
+
+#[test]
+fn stoppable_fix_blocked_and_in_progress() {
+    let in_progress = "\
+### Phase 1: A
+- **Status:** complete
+
+### Fix 1: Review — H-1
+- **Status:** in_progress
+";
+    let counts = parse_status_counts(in_progress);
+    assert_eq!(counts.total, 2);
+    assert!(!counts.stoppable());
+
+    let pending = "\
+### Phase 1: A
+- **Status:** complete
+
+### Fix 1: Review — H-1
+- **Status:** pending
+";
+    assert!(!parse_status_counts(pending).stoppable());
+
+    let blocked = "\
+### Phase 1: A
+- **Status:** complete
+
+### Fix 1: Review — H-1
+- **Status:** blocked
+";
+    assert!(parse_status_counts(blocked).stoppable());
+}
+
+#[test]
+fn parse_counts_inline_fallback_scoped() {
+    let content = "\
+### Phase 1: A [complete]
+### Phase 2: B [pending]
+
+## Key Questions
+1. Some note [complete]
+";
+    let counts = parse_status_counts(content);
+    assert_eq!(counts.total, 2);
+    assert_eq!(counts.complete, 1);
+    assert_eq!(counts.pending, 1);
+}
+
+#[test]
+fn parse_counts_inline_fallback_on_fix_heading() {
+    let content = "\
+### Phase 1: A [complete]
+### Fix 1: Review — H-1 [in_progress]
+";
+    let counts = parse_status_counts(content);
     assert_eq!(counts.total, 2);
     assert_eq!(counts.complete, 1);
     assert_eq!(counts.in_progress, 1);

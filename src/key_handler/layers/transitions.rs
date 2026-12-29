@@ -18,6 +18,8 @@ pub enum TransitionAction {
     Send,
     /// Run a turn with a specific input string (requires terminal).
     RunTurnWithInput(String),
+    /// Start the guided AGENTS.md interview (requires terminal).
+    StartAgentsMdInterview,
     /// No special action needed, just handled a state transition.
     None,
 }

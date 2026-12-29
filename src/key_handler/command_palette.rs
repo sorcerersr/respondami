@@ -112,6 +112,9 @@ impl KeyHandler for CommandPaletteHandler {
                 TransitionAction::RunTurnWithInput(_) => {
                     unreachable!("CommandPalette never runs turn with input")
                 }
+                TransitionAction::StartAgentsMdInterview => {
+                    unreachable!("CommandPalette never starts the AGENTS.md interview")
+                }
                 TransitionAction::None => return Ok(false),
             }
         }

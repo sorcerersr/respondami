@@ -30,6 +30,7 @@ pub const PANEL_BORDER: border::Set = border::Set {
 };
 
 /// A generic overlay panel with title bar, borders, and content lines.
+#[derive(Debug)]
 pub struct PanelOverlay<'a> {
     /// Title text displayed in the title bar.
     title: &'a str,
@@ -51,6 +52,7 @@ pub struct PanelOverlay<'a> {
 
 impl<'a> PanelOverlay<'a> {
     /// Create a new `PanelOverlay` with the given title.
+    #[must_use]
     pub fn new(title: &'a str) -> Self {
         Self {
             title,
@@ -74,42 +76,49 @@ impl<'a> PanelOverlay<'a> {
     }
 
     /// Set the border style.
+    #[must_use]
     pub fn border_style(mut self, style: Style) -> Self {
         self.border_style = style;
         self
     }
 
     /// Set the title bar style.
+    #[must_use]
     pub fn title_style(mut self, style: Style) -> Self {
         self.title_style = style;
         self
     }
 
     /// Set the content lines.
+    #[must_use]
     pub fn content(mut self, content: Vec<Line<'a>>) -> Self {
         self.content = content;
         self
     }
 
     /// Set the content background color.
+    #[must_use]
     pub fn content_bg(mut self, color: ratatui::style::Color) -> Self {
         self.content_bg = color;
         self
     }
 
     /// Set the index of the selected item.
+    #[must_use]
     pub fn selected(mut self, index: usize) -> Self {
         self.selected = Some(index);
         self
     }
 
     /// Set the selected item style.
+    #[must_use]
     pub fn selected_style(mut self, style: Style) -> Self {
         self.selected_style = style;
         self
     }
 
     /// Set the non-selected content style.
+    #[must_use]
     pub fn content_style(mut self, style: Style) -> Self {
         self.content_style = style;
         self
@@ -168,7 +177,7 @@ impl<'a> PanelOverlay<'a> {
         let mut all_lines = styled_content;
         while all_lines.len() < total_needed {
             all_lines.push(Line::from(Span::styled(
-                "".to_string(),
+                String::new(),
                 Style::default().bg(self.content_bg),
             )));
         }
@@ -189,7 +198,7 @@ impl<'a> PanelOverlay<'a> {
     }
 }
 
-impl<'a> Widget for PanelOverlay<'a> {
+impl Widget for PanelOverlay<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         self.render_into(area, buf);
     }

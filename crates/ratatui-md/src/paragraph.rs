@@ -17,8 +17,6 @@ pub fn render(text: &Text<'static>, area: Rect, buf: &mut Buffer, theme: &dyn Md
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::buffer::Buffer;
-    use ratatui::layout::Rect;
     use ratatui::style::{Color, Modifier, Style};
 
     struct TestTheme;

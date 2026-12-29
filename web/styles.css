@@ -248,6 +248,30 @@ ul {
     color: var(--accent);
 }
 
+/* ─── Proof Strip ─── */
+.proof-strip {
+    max-width: 560px;
+    margin: 0 auto var(--space-lg);
+    padding: var(--space-md) var(--space-lg);
+    border: 1px solid var(--border);
+    border-radius: var(--border-radius);
+    background-color: var(--bg-dark);
+    text-align: center;
+}
+
+.proof-strip img {
+    display: block;
+    margin: 0 auto var(--space-sm);
+    max-width: 100%;
+    height: auto;
+}
+
+.proof-caption {
+    margin-bottom: 0;
+    font-size: 0.9rem;
+    color: var(--text-muted);
+}
+
 /* ─── Demo Section ─── */
 .demo-section {
     padding: var(--space-xl) var(--space-lg);
@@ -323,45 +347,56 @@ ul {
     line-height: 1.5;
 }
 
-/* ─── Philosophy ─── */
-.philosophy {
+/* ─── Why / Mechanisms ─── */
+.why {
     padding: var(--space-xxl) var(--space-lg);
     background-color: var(--bg-dark);
 }
 
-.philosophy-content {
+.why-intro {
     max-width: 700px;
-    margin: 0 auto;
+    margin: 0 auto var(--space-lg);
     text-align: center;
-}
-
-.philosophy-content > p {
     font-size: 1.1rem;
-    margin-bottom: var(--space-lg);
-}
-
-.philosophy-list {
-    text-align: left;
-    display: inline-block;
-    margin-bottom: var(--space-lg);
-}
-
-.philosophy-list li {
-    padding: var(--space-sm) 0;
-    border-bottom: 1px solid var(--border);
-    font-size: 1rem;
     color: var(--text-muted);
 }
 
-.philosophy-list li strong {
-    color: var(--text);
+.mechanisms-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: var(--space-md);
+    max-width: var(--max-width);
+    margin: 0 auto;
 }
 
-.philosophy-note {
-    font-size: 0.9rem;
-    color: var(--text-dim);
-    font-style: italic;
+.mechanism-card {
+    background-color: var(--bg-light);
+    border: 1px solid var(--border);
+    border-radius: var(--border-radius);
+    padding: var(--space-lg);
+}
+
+.mechanism-card h3 {
+    margin-bottom: var(--space-sm);
+}
+
+.mechanism-card p {
+    color: var(--text-muted);
+    font-size: 0.95rem;
+    line-height: 1.5;
+}
+
+.why-supporting {
+    max-width: 700px;
+    margin: var(--space-lg) auto 0;
+    text-align: center;
+    color: var(--text-muted);
+}
+
+.features-note {
     margin-top: var(--space-lg);
+    text-align: center;
+    color: var(--text-muted);
 }
 
 /* ─── Screenshots ─── */
@@ -605,6 +640,10 @@ ul {
         flex-direction: column;
         width: 100%;
         max-width: 300px;
+    }
+
+    .mechanisms-grid {
+        grid-template-columns: 1fr;
     }
 
     .btn {

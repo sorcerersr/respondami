@@ -165,7 +165,10 @@ fn parse_props_extracts_alias_and_path() {
     let body = r#"{"model_alias": "qwen4", "model_path": "Kvark-Sparkle-2.1-35B-A3B-Q4_K_M", "n_ctx": 156000}"#;
     assert_eq!(
         parse_props(body),
-        Some(("qwen4".to_string(), "Kvark-Sparkle-2.1-35B-A3B-Q4_K_M".to_string()))
+        Some((
+            "qwen4".to_string(),
+            "Kvark-Sparkle-2.1-35B-A3B-Q4_K_M".to_string()
+        ))
     );
 }
 

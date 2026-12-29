@@ -1,4 +1,4 @@
-//! Project-scoped AGENTS.md loading and generation.
+//! Project-scoped AGENTS.md loading and interview-target selection.
 //!
 //! Checks two locations in order:
 //! 1. `cwd/AGENTS.md` — project root
@@ -13,40 +13,25 @@ use std::path::{Path, PathBuf};
 
 const FILENAME: &str = "AGENTS.md";
 
-/// Prompt sent to the LLM to generate AGENTS.md.
-pub const GENERATE_PROMPT: &str = r"Analyze this codebase and create/update **AGENTS.md** with project-specific instructions for AI coding agents.
-
-AGENTS.md should include:
-
-## Architecture
-- Key technologies, frameworks, and patterns
-- How major components interact
-
-## Development
-- Build, test, and run commands
-- Code style and conventions
-- Pre-commit checks
-
-## Known Pitfalls
-- Common bugs, gotchas, and their fixes
-- Regression risks and how to avoid them
-
-## File Map
-- Table of important files with brief descriptions
-
-## Test Files
-- Table of test files with coverage notes
-
-Rules:
-- Keep it concise — agents skim, they don't read novels
-- Focus on decisions and gotchas, not obvious things
-- Use tables for file maps (File | Purpose)
-- Include actual commands that work (verify them)
-- If AGENTS.md already exists, update it with new findings while keeping existing good content
-- Output ONLY the AGENTS.md content, no wrapping text";
-
-/// Chat display message for the generation turn.
-pub const GENERATE_CHAT_MESSAGE: &str = "🤖 Generate AGENTS.md for this project";
+/// Decide where an `AGENTS.md` interview should write.
+///
+/// Returns `Ok(None)` for create mode (no file found; the caller targets
+/// `cwd/AGENTS.md`), `Ok(Some(path))` for update mode (the path
+/// [`load_agents_md`] actually loaded), and `Err` when a file exists but
+/// cannot be read — the caller must not treat that as absent.
+///
+/// # Errors
+///
+/// - I/O errors when reading an existing file (permissions, encoding).
+///
+/// # Examples
+///
+/// ```no_run
+/// let target = respondami::agents_md::agents_md_target(std::path::Path::new("."));
+/// ```
+pub fn agents_md_target(cwd: &Path) -> io::Result<Option<PathBuf>> {
+    Ok(load_agents_md(cwd)?.map(|(_, path)| path))
+}
 
 /// Load AGENTS.md content from the project.
 ///
@@ -62,6 +47,12 @@ pub const GENERATE_CHAT_MESSAGE: &str = "🤖 Generate AGENTS.md for this projec
 /// # Errors
 ///
 /// - I/O errors when reading the file (permissions, encoding, etc.).
+///
+/// # Examples
+///
+/// ```no_run
+/// let found = respondami::agents_md::load_agents_md(std::path::Path::new("."));
+/// ```
 pub fn load_agents_md(cwd: &Path) -> io::Result<Option<(String, PathBuf)>> {
     let candidates: Vec<PathBuf> = vec![cwd.join(FILENAME), cwd.join(".respondami").join(FILENAME)];
 

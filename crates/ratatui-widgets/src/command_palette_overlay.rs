@@ -12,6 +12,7 @@ use ratatui::widgets::{Block, Borders, Paragraph, Widget, Wrap};
 use super::panel_overlay::PANEL_BORDER;
 
 /// A command palette with search input and command list.
+#[derive(Debug)]
 pub struct CommandPaletteOverlay {
     /// Search query text.
     query: String,
@@ -47,6 +48,7 @@ impl Default for CommandPaletteOverlay {
 
 impl CommandPaletteOverlay {
     /// Create a new `CommandPaletteOverlay`.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             query: String::new(),
@@ -69,72 +71,84 @@ impl CommandPaletteOverlay {
     }
 
     /// Set the search query.
+    #[must_use]
     pub fn query(mut self, query: &str) -> Self {
         self.query = query.to_string();
         self
     }
 
     /// Set the commands.
+    #[must_use]
     pub fn commands(mut self, commands: Vec<(String, String)>) -> Self {
         self.commands = commands;
         self
     }
 
     /// Set the selected command index.
+    #[must_use]
     pub fn selected(mut self, selected: usize) -> Self {
         self.selected = selected;
         self
     }
 
     /// Set the input row prefix.
+    #[must_use]
     pub fn prefix(mut self, prefix: &str) -> Self {
         self.prefix = prefix.to_string();
         self
     }
 
     /// Set the border style.
+    #[must_use]
     pub fn border_style(mut self, style: Style) -> Self {
         self.border_style = style;
         self
     }
 
     /// Set the title style.
+    #[must_use]
     pub fn title_style(mut self, style: Style) -> Self {
         self.title_style = style;
         self
     }
 
     /// Set the content background color.
+    #[must_use]
     pub fn content_bg(mut self, color: ratatui::style::Color) -> Self {
         self.content_bg = color;
         self
     }
 
     /// Set the text color.
+    #[must_use]
     pub fn text_color(mut self, color: ratatui::style::Color) -> Self {
         self.text_color = color;
         self
     }
 
     /// Set the accent color.
+    #[must_use]
     pub fn accent_color(mut self, color: ratatui::style::Color) -> Self {
         self.accent_color = color;
         self
     }
 
     /// Set the title text.
+    #[must_use]
     pub fn title(mut self, title: &str) -> Self {
         self.title = title.to_string();
         self
     }
 
     /// Set the maximum visible commands.
+    #[must_use]
     pub fn max_visible(mut self, max: usize) -> Self {
         self.max_visible = max;
         self
     }
 
     /// Set the virtual scroll offset.
+    #[must_use]
     pub fn scroll_offset(mut self, offset: usize) -> Self {
         self.scroll_offset = offset;
         self
@@ -210,7 +224,7 @@ impl CommandPaletteOverlay {
         for (i, (name, desc)) in self.commands[offset..visible_end].iter().enumerate() {
             let is_selected = (offset + i) == self.selected;
             let padded_name = format!("{: <name_width$}", name, name_width = name_width as usize);
-            let display = format!("{}{}", padded_name, desc);
+            let display = format!("{padded_name}{desc}");
 
             let style = if is_selected {
                 Style::default()
@@ -227,7 +241,7 @@ impl CommandPaletteOverlay {
         let total_needed = (area.height - 3).max(1) as usize; // -3: top border + input + bottom border
         while lines.len() < total_needed {
             lines.push(Line::from(Span::styled(
-                "".to_string(),
+                String::new(),
                 Style::default().bg(self.content_bg),
             )));
         }
@@ -277,7 +291,7 @@ mod tests {
     fn height_counts_wrapped_commands() {
         // M-39 regression: a 25-cell command row wraps to 3 rows at inner
         // width 10 (leading padding trimmed by Wrap { trim: true }).
-        let palette = CommandPaletteOverlay::new().commands(vec![("".to_string(), "a".repeat(25))]);
+        let palette = CommandPaletteOverlay::new().commands(vec![(String::new(), "a".repeat(25))]);
         assert_eq!(palette.height(12), 6); // input (1) + 3 wrapped rows + 2 borders
     }
 

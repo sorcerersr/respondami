@@ -5,11 +5,14 @@
 //!
 //! Rust guideline compliant 2026-02-21
 
+mod basalt;
 mod llamacpp;
 mod openai;
 mod rustingstrata;
 mod sse;
 
+#[doc(inline)]
+pub use basalt::BasaltProvider;
 #[doc(inline)]
 pub use llamacpp::LlamaCppProvider;
 #[doc(inline)]
@@ -85,6 +88,151 @@ pub struct ChatRequest {
     pub tools: Vec<ToolDef>,
     pub stream: bool,
     pub max_tokens: Option<u32>,
+    /// Reasoning effort for streaming requests (`None` = omit the wire field,
+    /// byte-identical to the pre-effort behaviour). Filled from
+    /// `Config.thinking_level` by the streaming entry point; `complete()`
+    /// requests leave it `None` so compaction keeps the server default.
+    pub thinking_level: Option<ThinkingLevel>,
+}
+
+/// Reasoning-effort level for streaming requests.
+///
+/// Serialized lowercase into the config's `thinking_level` field (default
+/// `high`, mirroring `WorkMode`: an absent value defaults, an invalid one is
+/// a config error). Sent to the server as the top-level `reasoning_effort`
+/// after clamping against the loaded model's supported levels.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ThinkingLevel {
+    /// No reasoning.
+    None,
+    /// Minimal reasoning.
+    Minimal,
+    /// Low reasoning.
+    Low,
+    /// Medium reasoning.
+    Medium,
+    /// High reasoning (the default).
+    #[default]
+    High,
+    /// Extra-high reasoning.
+    XHigh,
+    /// Maximum reasoning.
+    Max,
+}
+
+impl ThinkingLevel {
+    /// Lowercase token used on the CLI and in generated configs.
+    #[must_use]
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    /// Parse a [`token`](Self::token) back into a level.
+    #[must_use]
+    pub fn from_token(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "minimal" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" => Some(Self::XHigh),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    /// Canonical order position (0 = `none` .. 6 = `max`), used for clamping
+    /// and step-down comparisons.
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Minimal => 1,
+            Self::Low => 2,
+            Self::Medium => 3,
+            Self::High => 4,
+            Self::XHigh => 5,
+            Self::Max => 6,
+        }
+    }
+
+    /// The wire value sent as `reasoning_effort`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    /// The next level in the cycle, wrapping `max` back to `none`.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::None => Self::Minimal,
+            Self::Minimal => Self::Low,
+            Self::Low => Self::Medium,
+            Self::Medium => Self::High,
+            Self::High => Self::XHigh,
+            Self::XHigh => Self::Max,
+            Self::Max => Self::None,
+        }
+    }
+
+    /// One step below this level, or `None` at the lowest level.
+    #[must_use]
+    pub const fn step_down(self) -> Option<Self> {
+        match self {
+            Self::None => None,
+            Self::Minimal => Some(Self::None),
+            Self::Low => Some(Self::Minimal),
+            Self::Medium => Some(Self::Low),
+            Self::High => Some(Self::Medium),
+            Self::XHigh => Some(Self::High),
+            Self::Max => Some(Self::XHigh),
+        }
+    }
+
+    /// Map a server-reported level string to a level.
+    ///
+    /// Recognises `off` as an alias for `none` (Qwen4's engine reports
+    /// `"off"`); unknown strings return `None`.
+    #[must_use]
+    pub fn from_server_str(raw: &str) -> Option<Self> {
+        match raw {
+            "none" | "off" => Some(Self::None),
+            "minimal" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" => Some(Self::XHigh),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ThinkingLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
 }
 
 /// Tool definition passed to a provider.
@@ -203,7 +351,8 @@ impl Provider {
     /// Construct a provider from config settings.
     ///
     /// Dispatches to the appropriate provider implementation based on the
-    /// `ProviderSettings` variant (`OpenAI`, `LlamaCpp`, or `RustingStrata`).
+    /// `ProviderSettings` variant (`OpenAI`, `LlamaCpp`, `RustingStrata`,
+    /// or `Basalt`).
     ///
     /// # Errors
     ///
@@ -219,6 +368,9 @@ impl Provider {
             }),
             ProviderSettings::RustingStrata(s) => Ok(Provider {
                 inner: Box::new(RustingStrataProvider::from_settings(s)),
+            }),
+            ProviderSettings::Basalt(s) => Ok(Provider {
+                inner: Box::new(BasaltProvider::from_settings(s)),
             }),
         }
     }
@@ -308,6 +460,8 @@ pub enum ProviderSettings {
     LlamaCpp(LlamaCppSettings),
     #[serde(rename = "rustingstrata")]
     RustingStrata(RustingStrataSettings),
+    #[serde(rename = "basalt")]
+    Basalt(BasaltSettings),
 }
 
 impl ProviderSettings {
@@ -319,7 +473,10 @@ impl ProviderSettings {
     /// through here, so adding a provider is a one-line change.
     #[must_use]
     pub fn autodetects_models(&self) -> bool {
-        matches!(self, Self::LlamaCpp(_) | Self::RustingStrata(_))
+        matches!(
+            self,
+            Self::LlamaCpp(_) | Self::RustingStrata(_) | Self::Basalt(_)
+        )
     }
 }
 
@@ -356,6 +513,18 @@ pub struct RustingStrataSettings {
     pub api_key: String,
     #[serde(default)]
     pub vision: bool,
+}
+
+/// Settings for the Basalt provider (autodetects models, context, and
+/// vision from the server's `/v1/models`). Basalt reports vision per model
+/// in that row, so — unlike `RustingStrata` — no `vision` fallback is
+/// needed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BasaltSettings {
+    #[serde(default = "default_url")]
+    pub url: String,
+    #[serde(default)]
+    pub api_key: String,
 }
 
 fn default_url() -> String {

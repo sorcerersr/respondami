@@ -22,6 +22,8 @@
 
 use serde_json::Value;
 
+use crate::tools::{sanitize_binary, strip_ansi};
+
 /// Default sliding-window size: how many recent tool calls to scan.
 ///
 /// A loop trips within ~`threshold` calls, so the window only needs to be a
@@ -145,7 +147,7 @@ pub struct LoopDetector {
 ///
 /// Long commands (multi-line bash) would dominate the TUI message; the
 /// preview is for human recognition, not fidelity.
-const ARGS_PREVIEW_MAX: usize = 80;
+pub(crate) const ARGS_PREVIEW_MAX: usize = 80;
 
 impl LoopDetector {
     /// Create a detector with the given window size and threshold.
@@ -573,17 +575,102 @@ pub fn canonical_args(args: &Value) -> String {
 
 /// A short, single-line preview of canonical arguments for display.
 ///
-/// Newlines are collapsed (multi-line bash commands) and the result is
-/// truncated to [`ARGS_PREVIEW_MAX`] chars with an ellipsis.
+/// Sanitized through a four-stage pipeline so escape sequences (JSON-escaped
+/// or raw) never leak into system messages, recovery prompts, or persisted
+/// markers:
+///
+/// 1. Decode JSON escapes in the control range only (`\uXXXX` for
+///    `0x00-0x1F` / `0x7F-0x9F`, plus `\n` `\r` `\t` `\b` `\f`). Printable
+///    escapes (`\"`, `\\`, `\u0041`) stay intact, and an escaped backslash
+///    (`\\`) is consumed as one backslash first, so `\\u001b` is not decoded
+///    into an ESC byte.
+/// 2. Strip ANSI escape sequences (`strip_ansi`).
+/// 3. Remove remaining control characters (`sanitize_binary`).
+/// 4. Collapse newlines/tabs to spaces and truncate to [`ARGS_PREVIEW_MAX`]
+///    chars with an ellipsis — truncation last, so invisible sequences
+///    never consume the budget or get cut mid-sequence.
 #[must_use]
 pub fn preview_args(canonical: &str) -> String {
-    let flat = canonical.replace(['\n', '\r'], " ");
+    let decoded = decode_json_control_escapes(canonical);
+    let stripped = strip_ansi(&decoded);
+    let cleaned = sanitize_binary(&stripped);
+    let flat = cleaned.replace(['\n', '\r', '\t'], " ");
     if flat.chars().count() <= ARGS_PREVIEW_MAX {
         flat
     } else {
         let truncated: String = flat.chars().take(ARGS_PREVIEW_MAX).collect();
         format!("{truncated}…")
     }
+}
+
+/// Decode JSON escape sequences only in the control range.
+///
+/// `\uXXXX` is decoded when the code point is a control character
+/// (`0x00-0x1F` or `0x7F-0x9F`); shorthand escapes `\n`, `\r`, `\t`, `\b`,
+/// `\f` become their control characters. A `\\` pair is consumed as an
+/// escaped backslash, so a following `u001b` stays literal. All other
+/// escapes and malformed `\u` sequences pass through unchanged.
+fn decode_json_control_escapes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            // Escaped backslash: emit one, do not decode what follows.
+            Some('\\') => out.push('\\'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('b') => out.push('\x08'),
+            Some('f') => out.push('\x0C'),
+            Some('u') => {
+                let mut hex = String::with_capacity(4);
+                for _ in 0..4 {
+                    match chars.next() {
+                        Some(c) if c.is_ascii_hexdigit() => hex.push(c),
+                        Some(c) => {
+                            // Malformed \u escape: pass through literally,
+                            // including the offending character.
+                            out.push('\\');
+                            out.push('u');
+                            out.push_str(&hex);
+                            out.push(c);
+                            break;
+                        }
+                        None => {
+                            // Truncated \u escape at end of input.
+                            out.push('\\');
+                            out.push('u');
+                            out.push_str(&hex);
+                            break;
+                        }
+                    }
+                }
+                if hex.len() == 4
+                    && let Ok(code) = u32::from_str_radix(&hex, 16)
+                    && (code <= 0x1F || (0x7F..=0x9F).contains(&code))
+                    && let Some(decoded) = char::from_u32(code)
+                {
+                    out.push(decoded);
+                } else if hex.len() == 4 {
+                    // Printable escape: keep byte-for-byte.
+                    out.push('\\');
+                    out.push('u');
+                    out.push_str(&hex);
+                }
+                // Short/malformed escapes were already emitted above.
+            }
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 /// Build the re-orienting recovery prompt injected as a user message after a

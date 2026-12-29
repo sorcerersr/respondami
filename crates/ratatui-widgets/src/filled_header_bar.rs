@@ -14,6 +14,7 @@ use unicode_width::UnicodeWidthChar;
 ///
 /// Supports expanded/collapsed display modes. In collapsed mode,
 /// the content is replaced with a single "▼ Output" line.
+#[derive(Debug)]
 pub struct FilledHeaderBar<'a> {
     /// Text for the header row.
     header_text: &'a str,
@@ -37,6 +38,7 @@ pub struct FilledHeaderBar<'a> {
 
 impl<'a> FilledHeaderBar<'a> {
     /// Create a new `FilledHeaderBar` with the given header text.
+    #[must_use]
     pub fn new(header_text: &'a str) -> Self {
         Self {
             header_text,
@@ -52,54 +54,63 @@ impl<'a> FilledHeaderBar<'a> {
     }
 
     /// Set the header background color.
+    #[must_use]
     pub fn header_color(mut self, color: ratatui::style::Color) -> Self {
         self.header_color = color;
         self
     }
 
     /// Set the border color.
+    #[must_use]
     pub fn border_color(mut self, color: ratatui::style::Color) -> Self {
         self.border_color = color;
         self
     }
 
     /// Set the content lines.
+    #[must_use]
     pub fn content(mut self, content: Vec<Line<'a>>) -> Self {
         self.content = content;
         self
     }
 
     /// Set whether the widget is in collapsed mode.
+    #[must_use]
     pub fn collapsed(mut self, collapsed: bool) -> Self {
         self.collapsed = collapsed;
         self
     }
 
     /// Set the background color of the content area.
+    #[must_use]
     pub fn content_bg(mut self, color: ratatui::style::Color) -> Self {
         self.content_bg = color;
         self
     }
 
     /// Set the text color of the content area.
+    #[must_use]
     pub fn content_fg(mut self, color: ratatui::style::Color) -> Self {
         self.content_fg = color;
         self
     }
 
     /// Set the collapsed indicator text.
+    #[must_use]
     pub fn collapsed_text(mut self, text: &'a str) -> Self {
         self.collapsed_text = text;
         self
     }
 
     /// Set the collapsed indicator style.
+    #[must_use]
     pub fn collapsed_style(mut self, style: Style) -> Self {
         self.collapsed_style = style;
         self
     }
 
     /// Calculate the height of the widget.
+    #[must_use]
     pub fn height(&self, width: usize) -> usize {
         if width == 0 {
             return 2;
@@ -215,7 +226,7 @@ impl<'a> FilledHeaderBar<'a> {
     }
 }
 
-impl<'a> Widget for FilledHeaderBar<'a> {
+impl Widget for FilledHeaderBar<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         self.render_into(area, buf);
     }
@@ -224,8 +235,6 @@ impl<'a> Widget for FilledHeaderBar<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::buffer::Buffer;
-    use ratatui::layout::Rect;
 
     #[test]
     fn height_expanded_empty_content() {
@@ -378,10 +387,7 @@ mod tests {
                 let sym = buf[(x, y)].symbol();
                 assert!(
                     sym != "\n" && sym != "\r",
-                    "Control character leaked into buffer at ({}, {}): {:?}",
-                    x,
-                    y,
-                    sym
+                    "Control character leaked into buffer at ({x}, {y}): {sym:?}"
                 );
             }
         }

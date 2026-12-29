@@ -176,6 +176,9 @@ impl KeyHandler for SessionSelectHandler {
                 TransitionAction::RunTurnWithInput(_) => {
                     unreachable!("SessionSelect never runs turn with input")
                 }
+                TransitionAction::StartAgentsMdInterview => {
+                    unreachable!("SessionSelect never starts the AGENTS.md interview")
+                }
                 TransitionAction::None => return Ok(false),
             }
         }

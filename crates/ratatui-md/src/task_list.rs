@@ -45,7 +45,7 @@ pub fn render(items: &[TaskListItem], area: Rect, buf: &mut Buffer, theme: &dyn 
         for (li, line) in item.text.lines.iter().enumerate() {
             if li == 0 {
                 let spans: Vec<Span> = vec![Span::styled(
-                    format!("{} ", checkbox),
+                    format!("{checkbox} "),
                     theme.list_bullet_style(),
                 )]
                 .into_iter()
@@ -62,7 +62,7 @@ pub fn render(items: &[TaskListItem], area: Rect, buf: &mut Buffer, theme: &dyn 
         }
         if lines.is_empty() {
             lines.push(Line::from(Span::styled(
-                format!("{} ", checkbox),
+                format!("{checkbox} "),
                 theme.list_bullet_style(),
             )));
         }

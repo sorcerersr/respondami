@@ -8,7 +8,10 @@
 
 use std::path::Path;
 
-use crate::planning::check::{StatusCounts, check_complete, extract_status};
+use crate::planning::check::{
+    PlanSection, SectionKind, StatusCounts, check_complete, current_phase_field, first_ordinal,
+    parse_sections,
+};
 use crate::planning::state::{ResolvedPlan, read_hook_state, resolve_plan_dir, write_hook_state};
 
 /// The outcome of a native hook.
@@ -230,7 +233,7 @@ pub fn gate_stop(cwd: &Path) -> HookOutcome {
         return HookOutcome::Allow;
     }
     let reason = format!(
-        "Plan incomplete: {}/{} phases complete ({} in progress, {} pending). Finish the current phase, update task_plan.md and progress.md, then stop. If you are waiting on the user's answer, mark the current phase blocked and stop.",
+        "Plan incomplete: {}/{} sections complete ({} in progress, {} pending). Finish the current phase, update task_plan.md and progress.md, then stop. If you are waiting on the user's answer, mark the current phase blocked and stop.",
         counts.complete, counts.total, counts.in_progress, counts.pending
     );
     let head = smart_head(cwd);
@@ -297,13 +300,8 @@ pub fn inject_plan(cwd: &Path, context: &str) -> HookOutcome {
 
 /// Build the smart head (pretool context) for a plan.
 fn build_smart_head(plan: &ResolvedPlan, content: &str) -> String {
-    if !content.lines().any(|l| {
-        l.trim_start().starts_with("### Phase ")
-            && l.trim_start()["### Phase ".len()..]
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_digit())
-    }) {
+    let sections = parse_sections(content);
+    if sections.is_empty() {
         // No parseable phases → legacy short head.
         let head: String = content.lines().take(30).collect::<Vec<_>>().join("\n");
         return format!(
@@ -325,7 +323,7 @@ fn build_smart_head(plan: &ResolvedPlan, content: &str) -> String {
 
     // Status rollup.
     let mut rollup = String::new();
-    for (i, phase) in phases(content).iter().enumerate() {
+    for (i, phase) in sections.iter().enumerate() {
         let st = if phase.status.is_empty() {
             "unknown"
         } else {
@@ -334,40 +332,34 @@ fn build_smart_head(plan: &ResolvedPlan, content: &str) -> String {
         if i > 0 {
             rollup.push_str(" | ");
         }
-        rollup.push_str(&format!("Phase {}: {st}", phase.num));
+        rollup.push_str(&format!("{} {}: {st}", phase.kind.label(), phase.num));
     }
     out.push_str("## Status\n");
     out.push_str(&rollup);
     out.push_str("\n\n");
 
     // Current phase selection.
-    let field_num = current_phase_field_num(content);
-    let first_ip = phases(content)
-        .iter()
-        .position(|p| p.status == "in_progress")
-        .map(|i| i + 1);
-    let first_bl = phases(content)
-        .iter()
-        .position(|p| p.status == "blocked")
-        .map(|i| i + 1);
-    let first_pd = phases(content)
-        .iter()
-        .position(|p| p.status == "pending")
-        .map(|i| i + 1);
-
-    let phase_list = phases(content);
-    let (sel, warn) = select_current_phase(field_num, &phase_list, first_ip, first_bl, first_pd);
+    let (sel, warn) = select_current_phase(
+        current_phase_field(content),
+        &sections,
+        first_ordinal(&sections, "in_progress"),
+        first_ordinal(&sections, "blocked"),
+        first_ordinal(&sections, "pending"),
+    );
 
     if let Some(w) = &warn {
         out.push_str(w);
         out.push_str("\n\n");
     }
     if let Some(sel) = sel
-        && let Some(phase) = phase_list.get(sel - 1)
+        && let Some(phase) = sections.get(sel - 1)
     {
         out.push_str(&format!(
-            "## Current Phase {}: {}\n{}",
-            phase.num, phase.title, phase.section
+            "## Current Phase {} {}: {}\n{}",
+            phase.kind.label(),
+            phase.num,
+            phase.title,
+            phase.section
         ));
     }
 
@@ -375,135 +367,74 @@ fn build_smart_head(plan: &ResolvedPlan, content: &str) -> String {
     out
 }
 
-/// A parsed phase (number, title, status, full section).
-struct Phase {
-    num: usize,
-    title: String,
-    status: String,
-    section: String,
-}
-
-/// Parse all `### Phase N` sections from the content.
-fn phases(content: &str) -> Vec<Phase> {
-    let mut result = Vec::new();
-    let mut current: Option<Phase> = None;
-    for line in content.lines() {
-        let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("### Phase ") {
-            if let Some(p) = current.take() {
-                result.push(p);
-            }
-            let num_str: String = rest
-                .trim_start()
-                .chars()
-                .take_while(char::is_ascii_digit)
-                .collect();
-            let num: usize = num_str.parse().unwrap_or(0);
-            let title = rest
-                .split(':')
-                .nth(1)
-                .map(|t| t.trim().to_string())
-                .unwrap_or_default();
-            current = Some(Phase {
-                num,
-                title,
-                status: String::new(),
-                section: String::new(),
-            });
-        }
-        if let Some(p) = current.as_mut() {
-            if let Some(s) = extract_status(line.trim()) {
-                p.status = s.to_string();
-            }
-            p.section.push_str(line);
-            p.section.push('\n');
-        }
-    }
-    if let Some(p) = current {
-        result.push(p);
-    }
-    result
-}
-
-/// The `## Current Phase` field number.
-fn current_phase_field_num(content: &str) -> Option<usize> {
-    let lines = content.lines().collect::<Vec<_>>();
-    for (i, line) in lines.iter().enumerate() {
-        if line.trim() == "## Current Phase" {
-            for next in &lines[(i + 1)..] {
-                let t = next.trim();
-                if t.is_empty() {
-                    continue;
-                }
-                if let Some(num) = t.strip_prefix("Phase") {
-                    let num_str: String = num
-                        .trim_start()
-                        .chars()
-                        .take_while(char::is_ascii_digit)
-                        .collect();
-                    return num_str.parse().ok();
-                }
-                break;
-            }
-        }
-    }
-    None
-}
-
-/// Select the current phase (mirrors the awk logic).
+/// Select the current section (ordinal, 1-based) and an optional warning.
 fn select_current_phase(
-    field_num: Option<usize>,
-    phase_list: &[Phase],
+    field: Option<(SectionKind, usize)>,
+    sections: &[PlanSection],
     first_ip: Option<usize>,
     first_bl: Option<usize>,
     first_pd: Option<usize>,
 ) -> (Option<usize>, Option<String>) {
-    // Map phase number → index (1-based).
-    let idx: std::collections::HashMap<usize, usize> = phase_list
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (p.num, i + 1))
-        .collect();
-
-    if let Some(fn_) = field_num
-        && let Some(&fi) = idx.get(&fn_)
-    {
-        let status = &phase_list[fi - 1].status;
-        if status == "in_progress" || status == "blocked" {
-            return (Some(fi), None);
-        }
-        if let Some(ip) = first_ip {
-            return (
+    let label = |ordinal: usize| {
+        let s = &sections[ordinal - 1];
+        format!("{} {}", s.kind.label(), s.num)
+    };
+    let field_ordinal = field.and_then(|(kind, num)| {
+        sections
+            .iter()
+            .position(|s| s.kind == kind && s.num == num)
+            .map(|i| i + 1)
+    });
+    // First in_progress wins over the field (matches `resolve_current_ordinal`).
+    if let Some(ip) = first_ip {
+        return match field_ordinal {
+            Some(fi) if fi == ip => (Some(ip), None),
+            Some(fi) => (
                 Some(ip),
                 Some(format!(
-                    "WARNING: Current Phase field says {fn_}, but Phase {} is in_progress — using {} . Update the field.",
-                    phase_list[ip - 1].num,
-                    phase_list[ip - 1].num
+                    "WARNING: Current Phase field says {}, but {} is in_progress — using {} . Update the field.",
+                    label(fi),
+                    label(ip),
+                    label(ip)
                 )),
-            );
+            ),
+            None => (
+                Some(ip),
+                Some(format!(
+                    "WARNING: Current Phase field is missing or invalid — using {} (in_progress).",
+                    label(ip)
+                )),
+            ),
+        };
+    }
+    if let Some(fi) = field_ordinal {
+        let status = &sections[fi - 1].status;
+        if status == "blocked" {
+            return (Some(fi), None);
         }
-        if status == "pending"
-            && let Some(pd) = first_pd
-        {
-            if pd != fi {
-                return (
+        if status == "pending" {
+            return match first_pd {
+                Some(pd) if pd == fi => (Some(pd), None),
+                Some(pd) => (
                     Some(pd),
                     Some(format!(
-                        "WARNING: Current Phase field says {fn_}, but first pending is Phase {} — using {} . Update the field.",
-                        phase_list[pd - 1].num,
-                        phase_list[pd - 1].num
+                        "WARNING: Current Phase field says {}, but first pending is {} — using {} . Update the field.",
+                        label(fi),
+                        label(pd),
+                        label(pd)
                     )),
-                );
-            }
-            return (Some(pd), None);
+                ),
+                None => (Some(fi), None),
+            };
         }
         if let Some(bl) = first_bl {
             return (
                 Some(bl),
                 Some(format!(
-                    "WARNING: Current Phase field says {fn_}, but Phase {} is {status} — using Phase {} (first blocked). Update the field.",
-                    phase_list[fi - 1].num,
-                    phase_list[bl - 1].num
+                    "WARNING: Current Phase field says {}, but {} is {status} — using {} (first blocked). Update the field.",
+                    label(fi),
+                    label(fi),
+                    label(bl)
                 )),
             );
         }
@@ -511,30 +442,22 @@ fn select_current_phase(
             return (
                 Some(pd),
                 Some(format!(
-                    "WARNING: Current Phase field says {fn_}, but Phase {} is {status} — using Phase {} (first pending). Update the field.",
-                    phase_list[fi - 1].num,
-                    phase_list[pd - 1].num
+                    "WARNING: Current Phase field says {}, but {} is {status} — using {} (first pending). Update the field.",
+                    label(fi),
+                    label(fi),
+                    label(pd)
                 )),
             );
         }
         return (Some(fi), None);
     }
     // Field missing/invalid.
-    if let Some(ip) = first_ip {
-        return (
-            Some(ip),
-            Some(format!(
-                "WARNING: Current Phase field is missing or invalid — using Phase {} (in_progress).",
-                phase_list[ip - 1].num
-            )),
-        );
-    }
     if let Some(bl) = first_bl {
         return (
             Some(bl),
             Some(format!(
-                "WARNING: Current Phase field is missing or invalid — using Phase {} (first blocked).",
-                phase_list[bl - 1].num
+                "WARNING: Current Phase field is missing or invalid — using {} (first blocked).",
+                label(bl)
             )),
         );
     }
@@ -542,8 +465,8 @@ fn select_current_phase(
         return (
             Some(pd),
             Some(format!(
-                "WARNING: Current Phase field is missing or invalid — using Phase {} (first pending).",
-                phase_list[pd - 1].num
+                "WARNING: Current Phase field is missing or invalid — using {} (first pending).",
+                label(pd)
             )),
         );
     }

@@ -75,6 +75,9 @@ impl KeyHandler for ThemeDialogHandler {
                 TransitionAction::RunTurnWithInput(_) => {
                     unreachable!("ThemeDialog never runs turn with input")
                 }
+                TransitionAction::StartAgentsMdInterview => {
+                    unreachable!("ThemeDialog never starts the AGENTS.md interview")
+                }
                 TransitionAction::None => return Ok(false),
             }
         }

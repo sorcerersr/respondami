@@ -81,8 +81,8 @@ impl HeightAware for ContentBlock {
 
 // ─── Rendering ───
 
-/// Render a single ContentBlock into a Rect area using a Buffer.
-/// Called by the chat renderer for each block in an AssistantMessage.
+/// Render a single `ContentBlock` into a Rect area using a Buffer.
+/// Called by the chat renderer for each block in an `AssistantMessage`.
 pub fn render_block(block: &ContentBlock, area: Rect, buf: &mut Buffer, theme: &dyn MdTheme) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -91,13 +91,13 @@ pub fn render_block(block: &ContentBlock, area: Rect, buf: &mut Buffer, theme: &
     match block {
         ContentBlock::Paragraph { text } => crate::paragraph::render(text, area, buf, theme),
         ContentBlock::Heading { level, text } => {
-            crate::heading::render(text, *level, area, buf, theme)
+            crate::heading::render(text, *level, area, buf, theme);
         }
         ContentBlock::CodeBlock { lang, content } => {
-            crate::code::render(lang, content, area, buf, theme)
+            crate::code::render(lang, content, area, buf, theme);
         }
         ContentBlock::Table { headers, rows } => {
-            crate::table::render(headers, rows, area, buf, theme)
+            crate::table::render(headers, rows, area, buf, theme);
         }
         ContentBlock::List {
             ordered,

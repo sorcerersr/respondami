@@ -2,23 +2,55 @@
 
 > Privacy-first coding agent. One binary, no telemetry, skills-driven.
 
-Changelog: [CHANGELOG.md](CHANGELOG.md)
-
-Built with [Ratatui] and [Crossterm].
-
-[Ratatui]: https://ratatui.rs
-[Crossterm]: https://crossterm.rs
-
 ![Respondami demo](web/demo/demo.gif)
 
-## Motivation / Goals
 
-Why another coding agent? Privacy concern where the starting point for me. Even many open source coding agents are having telemetry, update checks, queries to a model database or other remote connections besides the configured llm provider integrated. As someone who almost exclusivly uses a local llm for privacy reasons this is something i do not like. Eventually I started developing Respondami as a coding agent with no other remote connections beside the configured LLM and of course with local LLM engines as a first class provider (currently [llama.cpp](https://github.com/ggml-org/llama.cpp) and [RustingStrata](https://github.com/RustingStudio/RustingStrata)).
-So some goals are related to make work with local LLMs reliable. The SDD mode uses markdown files for planning files that are regularily updated by the LLM so after a compaction the llm can recover state from those files. Hooks help to enforce the update of those files and also automatically inject the planning files in the conversation on compaction. A looping guard mechanism detects a looping LLM and performs a recovery. A review subagent performs code review independent from the main conversation and catches bugs and helps to improve code quality. Even with a context window size of 156k i regularily have sessions with 1M to 5M tokenusage with the help of those mechanisms and the optimization towards local LLMs.
+
+Privacy and session robustness are the main goals of Respondami. The only outbound network connection is to the configured LLM provider — no update checks, no model-database lookups, no telemetry. Sessions like this are possible:
+
+![The context window and token usage stats of respondami with 20M input tokens](web/long_session_screenshot.png)
+
+Especially with local LLMs — and especially when quantization is used — models tend to loop endlessly or start outputting garbage after a few compaction cycles. Respondami combines several mechanisms to make sessions more robust and reduce the damage from compaction. None of these mechanisms is new in itself; what makes Respondami special is how they are integrated into a single package tuned for local LLMs.
+
+## What does Respondami do to make sessions robust?
+
+### Spec-driven development mode
+
+Respondami defaults to spec-driven development (SDD), based on the ideas of [planning-with-files](https://github.com/OthmanAdi/planning-with-files/). The implementation phase is a fork of the planning-with-files skill, extended and integrated into the SDD workflow. The key idea is using Markdown files as persistent memory. That file-based memory is also used in the design and review phases of the SDD workflow.
+
+### Hooks
+
+Hooks are part of the SDD workflow: they enforce updates to the planning files and inject planning context into the conversation. The original [planning-with-files](https://github.com/OthmanAdi/planning-with-files/) hooks do not work reliably with local LLMs and can even be counterproductive, because they fire too often and confuse the model. Respondami's hooks are optimized for local LLMs instead.
+
+One hook counts reads, writes, and shell calls separately, and blocks further calls once a limit is reached until the model writes its current progress to the planning files. The block message also includes a short summary of the current task, so the model is not flooded with status information on every call. This solves two problems: the model cannot ignore or postpone updating the planning files, and the conversation history stays cleaner.
+
+Another hook appends the full plan (plus the head of the findings file) to the compaction summary, so the model has a solid foundation to continue from after a compaction.
+
+### Algorithm-based compaction
+
+The default compaction mode, VCC, is inspired by [pi-vcc](https://github.com/sting8k/pi-vcc), an algorithm-based compaction mechanism. This makes compaction more deterministic than LLM-generated summaries.
+
+### Loop Guard
+
+Even mid-turn, a local LLM can start looping — for example, in a reasoning loop or a tool-call loop. Respondami's built-in loop guard detects this, cuts the conversation back to just before the loop started, and resends it with a hint that a loop occurred. This can automatically recover from occasional loops. It is not a fix for wrong sampling parameters on the provider side (such as `temperature` or `repeat_penalty`) — those still need to be tuned for the model.
+
+### Subagents
+
+Respondami has two built-in subagents: `review` and `research`. Each run gets its own isolated context, so two runs of the review subagent do not share state and can work independently. This keeps the main conversation clean, but the subagents are not a full-fledged orchestrator.
+
+### Prefix-cache-stable history
+
+Respondami's conversation history is prefix-cache-stable, so providers' prompt caching can be fully utilized — except when loop recovery or compaction rewrites the history.
+
+### How this all comes together
+
+Because the blocking hook keeps the planning files up to date, the pre-compaction hook injects state that has drifted only slightly from the real progress. That is close enough for the LLM to catch up and continue the task without relying on the rest of the conversation. The compaction summary itself then only needs to be a convenience — and because it is algorithmic, deterministic, and unit-testable rather than LLM-generated, it rarely degrades or confuses the model. Long, token-heavy sessions therefore stay usable, the loop guard with automatic recovery keeps sessions alive, and the subagents and cache-stable history keep the conversation focused on the task and the task plan.
 
 ## ⚠️ No Permission System
 
 Respondami has **no permission gates** — tool calls execute immediately without asking for approval. The agent has full autonomy to read, write, edit files, and run shell commands. **Run it inside a sandbox** (container, VM, or bubblewrap) to protect your system.
+
+When an agent can access all files and environment variables, and that access is gated only by a permission system, human error opens the door for mistakes: how easily can a malicious call be hidden inside a complex shell command that gets overlooked? A hardened sandbox containing only the project files — and no sensitive data — is far safer and more reliable. This can be inconvenient from time to time, but it removes much of the human-error risk. Human review should then happen on the final result, not on every intermediate step.
 
 ## Installation
 
@@ -49,14 +81,29 @@ For a detailed walkthrough, see [docs/quick-start.md](./docs/quick-start.md).
 
 ## Features
 
-- **Session management** — persist conversations as JSONL, resume across sessions
-- **Two modes normal and SDD** — with the Spec Driven Development mode as the default
-- **Loop Guard** — detect looping LLM and recover fom the loop
-- **Automatic compaction** — keeps conversations within the context window. Default is VCC (algorithmic, LLM-free, instant); LLM summarization is available via `compaction.mode`
-- **Skills** — self-contained capability packages (open standard, [agentskills.io](https://agentskills.io))
-- **Hooks** — shell scripts at lifecycle points to inject context, block actions, or run side effects
-- **RTK integration** — automatic command rewriting for safer shell execution
+### Session & robustness
+
+- **Session management** — conversations persisted as JSONL and resumable across sessions
+- **Normal and SDD modes** — spec-driven development (SDD) is the default
+- **Automatic compaction** — keeps conversations within the context window; default is VCC (algorithmic, LLM-free), with LLM summarization available via `compaction.mode`
+- **Loop Guard** — detects looping models and recovers from the loop
+- **Prefix-cache-stable history** — outgoing requests stay byte-identical until compaction or loop recovery rewrites them
+- **Subagents** — built-in `review` and `research` subagents, each run in an isolated context
+
+### Extensibility
+
+- **Skills** — self-contained capability packages (open standard, [agentskills.io](https://agentskills.io)), built-in or loaded from disk
+- **Hooks** — native and shell-script hooks at lifecycle points to inject context, block actions, or run side effects
 - **Project instructions** — `AGENTS.md` loaded into the system prompt on every turn
+- **RTK integration** — rewrites shell commands before execution, replacing dangerous or inefficient commands with safer alternatives
+
+### Providers & interface
+
+- **Providers** — generic OpenAI-compatible endpoints (including Ollama and vLLM), plus llama.cpp, RustingStrata, and Basalt with automatic discovery of models, context-window size, and vision support
+- **Image input** — images read with the `read` tool are sent to vision-capable models
+- **Headless mode** — `respondami run` executes a task without the TUI and can emit JSONL events
+- **Retry** — automatic retry on transient provider errors
+- **Themes** — built-in themes plus custom JSON themes
 
 ## Documentation
 

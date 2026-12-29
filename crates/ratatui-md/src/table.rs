@@ -77,7 +77,7 @@ pub fn render(
 
     let num_cols = headers
         .len()
-        .max(rows.iter().map(|r| r.len()).max().unwrap_or(0));
+        .max(rows.iter().map(std::vec::Vec::len).max().unwrap_or(0));
     if num_cols == 0 {
         return;
     }
@@ -142,7 +142,7 @@ pub fn render(
         .collect();
     let header_height = header_wrapped
         .iter()
-        .map(|l| l.len())
+        .map(std::vec::Vec::len)
         .max()
         .unwrap_or(1)
         .max(1);
@@ -176,7 +176,7 @@ pub fn render(
             .collect();
         let row_height = cell_wrapped
             .iter()
-            .map(|l| l.len())
+            .map(std::vec::Vec::len)
             .max()
             .unwrap_or(1)
             .max(1);
@@ -221,7 +221,7 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::{Color, Modifier, Style};
+    use ratatui::style::{Color, Modifier};
 
     struct TestTheme;
     impl crate::theme::MdTheme for TestTheme {
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn wrap_text_empty_string() {
         let lines = wrap_text("", 10);
-        assert_eq!(lines, vec!["".to_string()]);
+        assert_eq!(lines, vec![String::new()]);
     }
 
     #[test]
@@ -332,9 +332,9 @@ mod tests {
             .iter()
             .map(|c| c.symbol().chars().next().unwrap_or(' '))
             .collect();
-        assert!(got.contains("A"), "Should contain header A");
-        assert!(got.contains("B"), "Should contain header B");
-        assert!(got.contains("1"), "Should contain data 1");
+        assert!(got.contains('A'), "Should contain header A");
+        assert!(got.contains('B'), "Should contain header B");
+        assert!(got.contains('1'), "Should contain data 1");
     }
 
     #[test]
@@ -406,7 +406,7 @@ mod tests {
             .iter()
             .map(|c| c.symbol().chars().next().unwrap_or(' '))
             .collect();
-        assert!(got.contains("A"));
+        assert!(got.contains('A'));
         assert!(got.contains('┌'), "Should have top border");
         assert!(got.contains('└'), "Should have bottom border");
     }

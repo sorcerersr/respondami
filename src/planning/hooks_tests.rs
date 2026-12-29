@@ -249,7 +249,7 @@ fn inject_plan_pretool_fallback_picks_in_progress() {
         panic!("expected Inject");
     };
     assert!(
-        context.contains("## Current Phase 2: B"),
+        context.contains("## Current Phase Phase 2: B"),
         "missing current phase: {context}"
     );
 }
@@ -298,5 +298,118 @@ fn hook_outcome_accessors() {
         }
         .stderr(),
         "m"
+    );
+}
+
+#[test]
+fn smart_head_includes_fix_sections() {
+    let dir = TempDir::new().unwrap();
+    let content = "\
+## Goal
+Do the thing.
+
+### Phase 1: A
+- **Status:** complete
+
+### Fix 1: Review — H-1
+- **Status:** complete
+
+### Phase 2: B
+- **Status:** pending
+";
+    make_active_plan(dir.path(), "2026-11-29-x", content);
+    let o = inject_plan(dir.path(), "pretool");
+    let HookOutcome::Inject { context } = o else {
+        panic!("expected Inject");
+    };
+    let p1 = context.find("Phase 1: complete").expect("Phase 1 rollup");
+    let fx = context.find("Fix 1: complete").expect("Fix 1 rollup");
+    let p2 = context.find("Phase 2: pending").expect("Phase 2 rollup");
+    assert!(p1 < fx && fx < p2, "rollup not in file order: {context}");
+}
+
+#[test]
+fn gate_stop_fix_sections() {
+    let dir = TempDir::new().unwrap();
+    let mut complete = String::new();
+    for n in 1..=7 {
+        complete.push_str(&format!("### Phase {n}: P{n}\n- **Status:** complete\n\n"));
+    }
+    for n in 1..=10 {
+        complete.push_str(&format!(
+            "### Fix {n}: Review — finding {n}\n- **Status:** complete\n\n"
+        ));
+    }
+    make_active_plan(dir.path(), "2026-11-29-x", &complete);
+    assert!(matches!(gate_stop(dir.path()), HookOutcome::Allow));
+
+    let pending_fix = "\
+### Phase 1: A
+- **Status:** complete
+
+### Fix 1: Review — H-1
+- **Status:** pending
+";
+    make_active_plan(dir.path(), "2026-11-29-x", pending_fix);
+    assert!(matches!(gate_stop(dir.path()), HookOutcome::Block { .. }));
+}
+
+#[test]
+fn inject_plan_pretool_selects_fix_in_progress() {
+    let dir = TempDir::new().unwrap();
+    let content = "\
+## Goal
+Do the thing.
+
+### Phase 1: A
+- **Status:** complete
+
+### Fix 1: Review — H-1
+- **Status:** in_progress
+
+### Phase 2: B
+- **Status:** pending
+";
+    make_active_plan(dir.path(), "2026-11-29-x", content);
+    let o = inject_plan(dir.path(), "pretool");
+    let HookOutcome::Inject { context } = o else {
+        panic!("expected Inject");
+    };
+    assert!(
+        context.contains("## Current Phase Fix 1: Review — H-1"),
+        "missing current Fix: {context}"
+    );
+}
+
+#[test]
+fn inject_plan_pretool_in_progress_beats_blocked_field() {
+    // Field names a blocked section while another is in_progress: first
+    // in_progress wins (review pass 3, M-1).
+    let dir = TempDir::new().unwrap();
+    let content = "\
+## Goal
+Do the thing.
+
+## Current Phase
+Phase 2
+
+### Phase 1: A
+- **Status:** in_progress
+
+### Phase 2: B
+- **Status:** blocked
+";
+    make_active_plan(dir.path(), "2026-11-29-x", content);
+    let o = inject_plan(dir.path(), "pretool");
+    let HookOutcome::Inject { context } = o else {
+        panic!("expected Inject");
+    };
+    assert!(
+        context.contains("## Current Phase Phase 1: A"),
+        "expected in_progress Phase 1: {context}"
+    );
+    assert!(
+        context.contains("in_progress — using Phase 1"),
+        "expected warning: {context}"
     );
 }

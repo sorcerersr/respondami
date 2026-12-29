@@ -9,6 +9,7 @@
 //! - `Ctrl+O` / `Ctrl+/` — toggle thinking/reasoning display
 //! - `Ctrl+T` — toggle tool output expand/collapse
 //! - `Ctrl+M` — toggle work mode (sdd ⇄ normal)
+//! - `Ctrl+R` — cycle reasoning effort (none → … → max → none)
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -66,6 +67,19 @@ pub fn handle_ui_shortcuts(app: &mut App, key: &KeyEvent) -> anyhow::Result<bool
         key.code == KeyCode::Char('m') && key.modifiers.contains(KeyModifiers::CONTROL);
     if is_mode_toggle {
         app.toggle_mode();
+        return Ok(true);
+    }
+
+    // Ctrl+R: cycle the reasoning-effort level. Applies to future requests
+    // only (the next request picks the new level up); a persistence failure
+    // is logged and the in-memory change is kept.
+    let is_thinking_cycle =
+        key.code == KeyCode::Char('r') && key.modifiers.contains(KeyModifiers::CONTROL);
+    if is_thinking_cycle {
+        app.config.config.thinking_level = app.config.config.thinking_level.next();
+        if let Err(e) = app.save_config() {
+            tracing::warn!("Failed to persist thinking level: {e}");
+        }
         return Ok(true);
     }
 

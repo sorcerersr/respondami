@@ -191,6 +191,7 @@ pub async fn stream_response_from_messages(
         tools,
         stream: true,
         max_tokens: None,
+        thinking_level: Some(config.thinking_level),
     };
 
     // Spawn the provider streaming task with error propagation via oneshot.

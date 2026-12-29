@@ -20,7 +20,7 @@ use async_openai::types::chat::{
 
 use super::{
     ChatChunk, ChatRequest, CompletionResponse, DiscoveredModel, Message, OpenAISettings,
-    ProviderError, ProviderTrait, is_context_overflow,
+    ProviderError, ProviderTrait, ThinkingLevel, is_context_overflow,
 };
 use crate::session::Usage;
 use std::sync::Mutex;
@@ -37,6 +37,54 @@ const USER_AGENT: &str = concat!("Respondami/", env!("CARGO_PKG_VERSION"));
 static MODEL_CACHE: Mutex<Option<(String, Instant, String)>> = Mutex::new(None);
 const MODEL_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Which discovery source the inner provider should use for `reasoning_effort`.
+///
+/// Set by the `LlamaCpp`/`RustingStrata`/`Basalt` wrappers; the generic `OpenAI`
+/// provider sends blindly (no discovery source). The wire field itself is
+/// identical for all four.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ThinkingControl {
+    /// llama.cpp: supported levels from `GET /props` `chat_template_caps`.
+    LlamaCpp,
+    /// `RustingStrata`: supported levels from the cached `/v1/models` body.
+    RustingStrata,
+    /// Basalt: supported levels from `reasoning.supported_efforts` in the
+    /// cached `/v1/models` body.
+    Basalt,
+    /// Generic OpenAI-compatible: no discovery, blind-send + downgrade-retry.
+    #[default]
+    OpenAI,
+}
+
+/// One cached discovery result: the raw server-reported level strings for a
+/// `(url, model, control)` triple, or `None` when discovery was unavailable
+/// (probe failed / field absent). `None` is cached too, so a dead `/props`
+/// is not re-probed on every request within the TTL. The control is part of
+/// the key: switching provider type at the same URL+model must not reuse
+/// another engine's supported-level set.
+#[derive(Debug, Clone)]
+struct EffortCacheEntry {
+    url: String,
+    model: String,
+    thinking: ThinkingControl,
+    supported: Option<Vec<String>>,
+    at: Instant,
+}
+
+/// 30s cache for discovered `reasoning_effort` levels, keyed by
+/// `(url, model, control)`. Mirrors `MODEL_CACHE`; a static so it survives
+/// `clone_provider()` rebuilds.
+static EFFORT_CACHE: Mutex<Option<EffortCacheEntry>> = Mutex::new(None);
+const EFFORT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Timeout for best-effort effort-discovery probes (mirrors the models-list
+/// fetch cap): a slow `/props` must not stall a turn.
+const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Maximum downgrade retries after a 400 that carried `reasoning_effort`
+/// before the field is dropped and the server default used.
+const MAX_EFFORT_DOWNGRADE_ATTEMPTS: u8 = 2;
+
 /// Provider for OpenAI-compatible endpoints (llama.cpp, Ollama, vLLM, `OpenAI`).
 ///
 /// `url`/`api_key` duplicate data held inside `client`'s `OpenAIConfig`, but
@@ -48,6 +96,9 @@ pub struct OpenAIProvider {
     api_key: String,
     client: Client<OpenAIConfig>,
     http_client: reqwest::Client,
+    /// Discovery source for `reasoning_effort`; wrappers set this after
+    /// `from_settings`.
+    thinking: ThinkingControl,
 }
 
 impl std::fmt::Debug for OpenAIProvider {
@@ -95,7 +146,16 @@ impl OpenAIProvider {
                 .user_agent(USER_AGENT)
                 .build()
                 .expect("reqwest client build"),
+            thinking: ThinkingControl::default(),
         }
+    }
+
+    /// Tag this provider with a discovery source (set by the `LlamaCpp` /
+    /// `RustingStrata` wrappers; `from_settings` defaults to `OpenAI`).
+    #[must_use]
+    pub(crate) fn with_thinking_control(mut self, thinking: ThinkingControl) -> Self {
+        self.thinking = thinking;
+        self
     }
 
     /// Clone the provider (rebuilds internal client from settings).
@@ -106,6 +166,7 @@ impl OpenAIProvider {
             api_key: self.api_key.clone(),
             client: self.client.clone(),
             http_client: self.http_client.clone(),
+            thinking: self.thinking,
         }
     }
 
@@ -128,47 +189,83 @@ impl OpenAIProvider {
         cancel_rx: watch::Receiver<bool>,
     ) -> Result<(), ProviderError> {
         let openai_req = build_openai_request(req, true);
-        let request_json =
-            serde_json::to_value(&openai_req).map_err(ProviderError::Serialization)?;
+        let base_json = serde_json::to_value(&openai_req).map_err(ProviderError::Serialization)?;
 
-        // Inject reasoning_content into assistant messages.
-        // async-openai doesn't support this field, so we post-process the JSON.
-        let request_json = inject_reasoning_content(request_json, &req.messages);
-        let request_body =
-            serde_json::to_string(&request_json).map_err(ProviderError::Serialization)?;
-
-        // Write request to turn capture if active
-        if let Some(capture) = crate::sse_debug::current_turn() {
-            capture.write_request(&request_body);
-        }
-
-        // Debug logging: request details for tracing empty response issues
-        tracing::debug!(
-            messages = req.messages.len(),
-            body_bytes = request_body.len(),
-            model = %req.model,
-            "Sending chat completion request"
-        );
+        // Resolve the wire `reasoning_effort` once, against what the loaded
+        // model supports (cached discovery; blind-send when unknown). A
+        // `None` thinking_level leaves the request byte-identical to before.
+        // `supported` is kept for the downgrade path, which steps through
+        // the discovered set instead of guessing canonical neighbours.
+        let mut supported: Option<Vec<String>> = None;
+        let mut current: Option<(ThinkingLevel, String)> = match req.thinking_level {
+            Some(desired) => {
+                supported = self.discover_supported(&req.model).await;
+                let wire = resolve_effort(desired, supported.as_deref());
+                if wire.as_deref() != Some(desired.label()) {
+                    tracing::debug!(
+                        configured = desired.label(),
+                        sent = wire.as_deref().unwrap_or("<dropped>"),
+                        "reasoning_effort clamped by discovery"
+                    );
+                }
+                wire.and_then(|w| ThinkingLevel::from_server_str(&w).map(|level| (level, w)))
+            }
+            None => None,
+        };
 
         let url = format!("{}/chat/completions", self.url);
+        let mut downgrades: u8 = 0;
+        let mut dropped = false;
 
-        let mut req_builder = self
-            .http_client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-            .body(request_body);
+        loop {
+            let mut request_json = inject_reasoning_content(base_json.clone(), &req.messages);
+            if let Some((_, wire)) = &current {
+                request_json["reasoning_effort"] = serde_json::Value::String(wire.clone());
+            }
+            let request_body =
+                serde_json::to_string(&request_json).map_err(ProviderError::Serialization)?;
 
-        if !self.api_key.is_empty() {
-            req_builder = req_builder.header("Authorization", format!("Bearer {}", self.api_key));
-        }
+            // Write request to turn capture if active
+            if let Some(capture) = crate::sse_debug::current_turn() {
+                capture.write_request(&request_body);
+            }
 
-        let response = req_builder
-            .send()
-            .await
-            .map_err(|e| ProviderError::Network(std::io::Error::other(e)))?;
+            // Debug logging: request details for tracing empty response issues
+            tracing::debug!(
+                messages = req.messages.len(),
+                body_bytes = request_body.len(),
+                model = %req.model,
+                reasoning_effort = current.as_ref().map(|(_, w)| w.as_str()),
+                "Sending chat completion request"
+            );
 
-        if !response.status().is_success() {
+            let mut req_builder = self
+                .http_client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream")
+                .body(request_body);
+
+            if !self.api_key.is_empty() {
+                req_builder =
+                    req_builder.header("Authorization", format!("Bearer {}", self.api_key));
+            }
+
+            let response = req_builder
+                .send()
+                .await
+                .map_err(|e| ProviderError::Network(std::io::Error::other(e)))?;
+
+            if response.status().is_success() {
+                return super::sse::parse_sse_stream(
+                    response,
+                    tx,
+                    cancel_rx,
+                    crate::sse_debug::current_turn().as_ref(),
+                )
+                .await;
+            }
+
             let status = response.status().as_u16();
 
             // Extract Retry-After header for rate limit responses
@@ -194,20 +291,138 @@ impl OpenAIProvider {
                     detail: format!("HTTP {}: {}", status, body.trim()),
                 });
             }
+            // 400 with `reasoning_effort` present *and* named in the error
+            // body: the server rejected the level (discovery wrong/stale,
+            // or blind-send guessed too high). Step one level down and
+            // retry, at most twice; then drop the field and use the server
+            // default. Never exceeds the configured level — downgrades only
+            // move down. A 400 that does not mention `reasoning_effort`
+            // (bad model, bad tool schema, …) is returned as-is rather than
+            // re-uploading the full context for no reason.
+            if !dropped && should_downgrade(status, current.is_some(), &body) {
+                if downgrades < MAX_EFFORT_DOWNGRADE_ATTEMPTS {
+                    downgrades += 1;
+                    self.invalidate_effort_cache(&req.model);
+                    current = current.and_then(|(level, _)| {
+                        next_supported_below(supported.as_deref(), level).or_else(|| {
+                            level
+                                .step_down()
+                                .map(|next| (next, next.label().to_string()))
+                        })
+                    });
+                    if current.is_none() {
+                        dropped = true;
+                    }
+                    continue;
+                }
+                dropped = true;
+                current = None;
+                self.invalidate_effort_cache(&req.model);
+                continue;
+            }
             return Err(ProviderError::Http {
                 status,
                 body,
                 retry_after,
             });
         }
+    }
 
-        super::sse::parse_sse_stream(
-            response,
-            tx,
-            cancel_rx,
-            crate::sse_debug::current_turn().as_ref(),
-        )
-        .await
+    /// Discover the supported `reasoning_effort` levels for `model`.
+    ///
+    /// Lazily probes the control-specific source on first use for a
+    /// `(url, model, control)` triple and caches the result (including
+    /// `None` = unavailable) for [`EFFORT_CACHE_TTL`]. Discovery never
+    /// fails a turn: any probe error degrades to `None` (blind-send).
+    async fn discover_supported(&self, model: &str) -> Option<Vec<String>> {
+        {
+            let guard = EFFORT_CACHE.lock().unwrap();
+            if let Some(entry) = guard.as_ref()
+                && entry.url == self.url
+                && entry.model == model
+                && entry.thinking == self.thinking
+                && entry.at.elapsed() < EFFORT_CACHE_TTL
+            {
+                return entry.supported.clone();
+            }
+        }
+        let supported = match self.thinking {
+            ThinkingControl::OpenAI => None,
+            ThinkingControl::RustingStrata => match self.fetch_models_body().await {
+                Ok(body) => parse_rustingstrata_efforts(&body, model),
+                Err(e) => {
+                    tracing::debug!("RustingStrata /v1/models effort discovery failed: {e}");
+                    None
+                }
+            },
+            ThinkingControl::Basalt => match self.fetch_models_body().await {
+                Ok(body) => parse_basalt_efforts(&body, model),
+                Err(e) => {
+                    tracing::debug!("Basalt /v1/models effort discovery failed: {e}");
+                    None
+                }
+            },
+            ThinkingControl::LlamaCpp => self.fetch_llamacpp_props(model).await,
+        };
+        let mut guard = EFFORT_CACHE.lock().unwrap();
+        *guard = Some(EffortCacheEntry {
+            url: self.url.clone(),
+            model: model.to_string(),
+            thinking: self.thinking,
+            supported: supported.clone(),
+            at: Instant::now(),
+        });
+        supported
+    }
+
+    /// Drop the cached discovery entry for `model` (a 400 means it was
+    /// wrong or stale).
+    fn invalidate_effort_cache(&self, model: &str) {
+        let mut guard = EFFORT_CACHE.lock().unwrap();
+        if let Some(entry) = guard.as_ref()
+            && entry.url == self.url
+            && entry.model == model
+            && entry.thinking == self.thinking
+        {
+            *guard = None;
+        }
+    }
+
+    /// Best-effort `GET /props?model=…` for llama.cpp effort discovery.
+    ///
+    /// `None` on any non-success response, network error, or unparseable
+    /// body — the caller degrades to blind-send.
+    async fn fetch_llamacpp_props(&self, model: &str) -> Option<Vec<String>> {
+        let url = format!(
+            "{}/props?model={}",
+            server_root(&self.url),
+            percent_encode(model)
+        );
+        let mut req = self.http_client.get(&url).timeout(DISCOVERY_TIMEOUT);
+        if !self.api_key.is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", self.api_key));
+        }
+        let response = match req.send().await {
+            Ok(response) => response,
+            Err(e) => {
+                tracing::debug!("llama.cpp /props discovery fetch failed: {e}");
+                return None;
+            }
+        };
+        if !response.status().is_success() {
+            tracing::debug!(
+                status = %response.status(),
+                "llama.cpp /props discovery returned non-success"
+            );
+            return None;
+        }
+        match response.text().await {
+            Ok(body) => parse_llamacpp_efforts(&body),
+            Err(e) => {
+                tracing::debug!("llama.cpp /props body unreadable: {e}");
+                None
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -409,6 +624,27 @@ pub(crate) fn canonical_base(base_url: &str) -> String {
     }
 }
 
+/// Server root (without a version segment) for endpoints outside the API
+/// path (`/props`): strips a trailing `v<alnum>` segment such as `/v1` or
+/// `/v4`, mirroring [`canonical_base`]'s version detection. A base with no
+/// version segment is returned unchanged.
+#[must_use]
+pub(crate) fn server_root(base_url: &str) -> String {
+    let trimmed = base_url.trim_end_matches('/');
+    let last_segment = trimmed.rsplit('/').next().unwrap_or("");
+    let is_versioned = last_segment.len() >= 2
+        && last_segment.starts_with('v')
+        && last_segment[1..].bytes().all(|b| b.is_ascii_alphanumeric());
+    if is_versioned {
+        trimmed
+            .rsplit_once('/')
+            .map_or(trimmed, |(root, _)| root)
+            .to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Build the `/v1/models` endpoint URL from the base URL.
 ///
 /// Handles base URLs with or without a trailing `/v1` and with or without a
@@ -419,6 +655,160 @@ pub(crate) fn canonical_base(base_url: &str) -> String {
 #[must_use]
 pub(crate) fn models_endpoint_url(base_url: &str) -> String {
     format!("{}/models", canonical_base(base_url))
+}
+
+/// Resolve the wire `reasoning_effort` string for a configured level.
+///
+/// With known supported levels, returns the server's own raw string for the
+/// highest supported level at or below `desired` (flooring at the lowest
+/// supported level when all are above `desired` — the one case where the
+/// sent level exceeds `desired`, deliberate per R-5 so a `none` request on a
+/// reasoning-only engine still reasons at its minimum), so `off` is sent
+/// back as `"off"` rather than normalised. With no usable discovery
+/// (`None`, empty, or unrecognisable levels) sends `desired` blindly.
+#[must_use]
+pub(crate) fn resolve_effort(
+    desired: ThinkingLevel,
+    supported: Option<&[String]>,
+) -> Option<String> {
+    let Some(levels) = supported else {
+        return Some(desired.label().to_string());
+    };
+    let parsed: Vec<(u8, &String)> = levels
+        .iter()
+        .filter_map(|raw| ThinkingLevel::from_server_str(raw).map(|level| (level.rank(), raw)))
+        .collect();
+    if parsed.is_empty() {
+        return Some(desired.label().to_string());
+    }
+    let at_or_below = parsed
+        .iter()
+        .filter(|(rank, _)| *rank <= desired.rank())
+        .max_by_key(|(rank, _)| *rank);
+    let chosen = at_or_below.or_else(|| parsed.iter().min_by_key(|(rank, _)| *rank))?;
+    Some(chosen.1.clone())
+}
+
+/// Whether a non-success chat response qualifies for the effort downgrade
+/// retry: an HTTP 400 on a request that carried `reasoning_effort`, with
+/// the error body naming the field — either as the wire name
+/// (`reasoning_effort`) or in the space form template rejections use
+/// (`reasoning effort`). Unrelated 400s (bad model, bad tool schema) are
+/// excluded so they are not retried with a re-uploaded context.
+#[must_use]
+pub(crate) fn should_downgrade(status: u16, carried_effort: bool, body: &str) -> bool {
+    if status != 400 || !carried_effort {
+        return false;
+    }
+    let lowered = body.to_ascii_lowercase();
+    lowered.contains("reasoning_effort") || lowered.contains("reasoning effort")
+}
+
+/// The next `(level, wire string)` strictly below `current` from the
+/// discovered supported set, preferring the server's own raw spelling.
+///
+/// `None` when discovery was unavailable or no supported level sits below
+/// `current` — the caller then falls back to a canonical `step_down`.
+#[must_use]
+pub(crate) fn next_supported_below(
+    supported: Option<&[String]>,
+    current: ThinkingLevel,
+) -> Option<(ThinkingLevel, String)> {
+    let levels = supported?;
+    levels
+        .iter()
+        .filter_map(|raw| ThinkingLevel::from_server_str(raw).map(|level| (level, raw.clone())))
+        .filter(|(level, _)| level.rank() < current.rank())
+        .max_by_key(|(level, _)| level.rank())
+}
+
+/// Parse the supported `reasoning_effort` levels from a llama.cpp `/props`
+/// body: `chat_template_caps.reasoning_effort_levels`.
+///
+/// Tolerant: `None` on a non-JSON body, a missing `chat_template_caps`, a
+/// missing/non-array `reasoning_effort_levels`, or an empty array (older
+/// servers, or a template that does not support effort — the caller
+/// degrades to blind-send).
+#[must_use]
+pub(crate) fn parse_llamacpp_efforts(body: &str) -> Option<Vec<String>> {
+    let value = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    let levels: Vec<String> = value
+        .get("chat_template_caps")?
+        .get("reasoning_effort_levels")?
+        .as_array()?
+        .iter()
+        .filter_map(|level| level.as_str().map(str::to_string))
+        .collect();
+    (!levels.is_empty()).then_some(levels)
+}
+
+/// Parse the supported `reasoning_effort` levels for `model` from a
+/// `RustingStrata` `/v1/models` body.
+///
+/// Prefers the top-level `data[].reasoning_efforts` array (v1.8.8+),
+/// falling back to the single `data[].meta.reasoning_effort` string (older
+/// servers). Only the entry whose `id` matches `model` is read — `RustingStrata`
+/// reports the loaded model's levels only. `None` when the model is absent
+/// or neither field is present (the caller degrades to blind-send).
+#[must_use]
+pub(crate) fn parse_rustingstrata_efforts(body: &str, model: &str) -> Option<Vec<String>> {
+    let entries = parse_model_entries(body)?;
+    let entry = entries
+        .iter()
+        .find(|entry| entry.get("id").and_then(serde_json::Value::as_str) == Some(model))?;
+    if let Some(levels) = entry.get("reasoning_efforts").and_then(|v| v.as_array()) {
+        let collected: Vec<String> = levels
+            .iter()
+            .filter_map(|level| level.as_str().map(str::to_string))
+            .collect();
+        if !collected.is_empty() {
+            return Some(collected);
+        }
+    }
+    entry
+        .get("meta")?
+        .get("reasoning_effort")?
+        .as_str()
+        .map(|level| vec![level.to_string()])
+}
+
+/// Parse the supported `reasoning_effort` levels for `model` from a Basalt
+/// `/v1/models` body: the matching entry's `reasoning.supported_efforts`
+/// array (listed highest first; `resolve_effort` is rank-based, so order
+/// does not matter). `None` when the model is absent, the field is
+/// missing/non-array, or the array is empty (the caller degrades to
+/// blind-send). Basalt's `/props` only reports a boolean
+/// `supports_reasoning_effort`, so the level set lives only here.
+#[must_use]
+pub(crate) fn parse_basalt_efforts(body: &str, model: &str) -> Option<Vec<String>> {
+    let entries = parse_model_entries(body)?;
+    let entry = entries
+        .iter()
+        .find(|entry| entry.get("id").and_then(serde_json::Value::as_str) == Some(model))?;
+    let levels: Vec<String> = entry
+        .get("reasoning")?
+        .get("supported_efforts")?
+        .as_array()?
+        .iter()
+        .filter_map(|level| level.as_str().map(str::to_string))
+        .collect();
+    (!levels.is_empty()).then_some(levels)
+}
+
+/// Minimal percent-encoding for a query parameter value: unreserved
+/// characters (`A–Z a–z 0–9 - . _ ~`) pass through, everything else becomes
+/// `%XX`.
+#[must_use]
+pub(crate) fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// Shared entry-extraction scaffolding for the `/v1/models` parsers (L-13).
@@ -468,13 +858,16 @@ pub(crate) fn parse_models_basic(body: &str) -> Vec<DiscoveredModel> {
 
 /// Parse a `/v1/models` response body into a list of [`DiscoveredModel`]s
 /// using the **rich** llama.cpp parser: name + context length + `loaded`
-/// (`status.value`) + `vision` (`architecture.input_modalities` contains
+/// (`status.value`, and `asleep: true` — Basalt's RAM-parked state — counts
+/// as not loaded) + `vision` (`architecture.input_modalities` contains
 /// `"image"`).
 ///
 /// Tolerant: a missing `status`/`architecture`/context field yields `None` for
-/// that attribute (the caller applies graceful defaults). Malformed entries
-/// (no `id`) are skipped. Returns an empty list on a non-array `data` or a
-/// non-JSON body.
+/// that attribute (the caller applies graceful defaults). A context value
+/// of `0` is an unknown-context sentinel (Basalt's startup placeholders emit
+/// `meta.n_ctx: 0`), treated as absent at every fallback step. Malformed
+/// entries (no `id`) are skipped. Returns an empty list on a non-array `data`
+/// or a non-JSON body.
 #[must_use]
 pub(crate) fn parse_models_rich(body: &str) -> Vec<DiscoveredModel> {
     let Some(data) = parse_model_entries(body) else {
@@ -486,27 +879,24 @@ pub(crate) fn parse_models_rich(body: &str) -> Vec<DiscoveredModel> {
             if name.is_empty() {
                 return None;
             }
+            let asleep = entry
+                .get("asleep")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
             let loaded = entry
                 .get("status")
                 .and_then(|s| s.get("value"))
                 .and_then(serde_json::Value::as_str)
-                .map(|v| v == "loaded");
+                .map(|v| v == "loaded" && !asleep);
             let vision = entry
                 .get("architecture")
                 .and_then(|a| a.get("input_modalities"))
                 .and_then(serde_json::Value::as_array)
                 .map(|mods| mods.iter().any(|m| m.as_str() == Some("image")));
-            let context_length = entry
-                .get("context_length")
-                .or_else(|| entry.get("max_context_length"))
-                .and_then(serde_json::Value::as_u64)
-                .or_else(|| {
-                    entry
-                        .get("meta")
-                        .and_then(|m| m.get("n_ctx"))
-                        .and_then(serde_json::Value::as_u64)
-                })
-                .or_else(|| ctx_size_from_args(entry))
+            let context_length = nonzero_u64(entry.get("context_length"))
+                .or_else(|| nonzero_u64(entry.get("max_context_length")))
+                .or_else(|| nonzero_u64(entry.get("meta").and_then(|m| m.get("n_ctx"))))
+                .or_else(|| ctx_size_from_args(entry).filter(|c| *c > 0))
                 .map(|c| u32::try_from(c).unwrap_or(u32::MAX));
             Some(DiscoveredModel {
                 name,
@@ -516,6 +906,13 @@ pub(crate) fn parse_models_rich(body: &str) -> Vec<DiscoveredModel> {
             })
         })
         .collect()
+}
+
+/// Read a context length from a JSON field, treating `0` as absent: engines
+/// report `0` when the window is unknown (e.g. Basalt's startup placeholders
+/// emit `meta.n_ctx: 0`), and no real context window is zero.
+fn nonzero_u64(value: Option<&serde_json::Value>) -> Option<u64> {
+    value.and_then(serde_json::Value::as_u64).filter(|c| *c > 0)
 }
 
 /// Extract the `--ctx-size` value from a model's `status.args` array (the
@@ -630,7 +1027,7 @@ fn build_openai_request(req: &ChatRequest, stream: bool) -> CreateChatCompletion
 /// `ChatCompletionRequestAssistantMessage`, so we build the request normally
 /// and then post-process the JSON to add the field where needed.
 /// Modeled on pi-coding-agent's approach (openai-completions.js).
-fn inject_reasoning_content(
+pub(crate) fn inject_reasoning_content(
     request_json: serde_json::Value,
     original_messages: &[Message],
 ) -> serde_json::Value {

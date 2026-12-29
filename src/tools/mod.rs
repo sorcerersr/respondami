@@ -56,6 +56,8 @@ mod read;
 pub mod rtk;
 mod write;
 
+pub(crate) use bash::sanitize_binary;
+pub(crate) use bash::strip_ansi;
 pub(crate) use bash::truncate_to_bytes;
 
 #[cfg(test)]
