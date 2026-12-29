@@ -75,6 +75,8 @@ design first.
 
 **API Verification:** A `## API Verification` section in the design doc: a table of API, version, what the design relies on, evidence (doc link, signature, probe output), and status. Each claim is verified with the appropriate tool as the design section that depends on it is presented; the row is added before the section is approved. Status is `verified` (evidence present) or `unverified (accepted)` (user explicitly signed off on the risk). A claim that cannot be verified and is not accepted is a design smell — resolve it during the design, not at implementation time. The section is presented and approved like the others; it sits before Acceptance Criteria.
 
+The table is written for the TUI renderer, so keep cells short: one claim per row, with character caps on the cell text as written (code fences excluded) — API ≤ 40, Version ≤ 20, Reliance ≤ 80, Evidence ≤ 100. Version is a short form only: a bare version, `same` when a row shares the previous row's version, or `in-repo` — never a sentence. Evidence is locators, not prose: `path:line-range`, a doc link, or a probe command with a short outcome, separated by `;` when several; a claim that needs more than 100 characters becomes a second row for the same API rather than a longer cell. `\|` is used only for a literal pipe in the evidence itself, never as a line-break substitute, and `<br>` is not used in cells (table-cell breaks are dropped by the parser and render as literal text). The table presented in chat for approval is the table written to the draft, verbatim (byte-for-byte).
+
 **Acceptance Criteria (presented last):** The final section is the verifiable contract between design and implementation:
 - Numbered `AC-1`, `AC-2`, … — the ids are the handle the Acceptance Gate cites in fix phases.
 - Each AC states the observable outcome *and* the check that proves it: a test command, a command with expected output, a file state, or an observable behavior. If no mechanical check exists, the AC states the best observable proxy.
@@ -88,7 +90,7 @@ design first.
 
 - On completion (all sections approved), rename the draft to `docs/plans/YYYY-MM-DD-<topic>-design.md` and clear `docs/plans/.active_draft`.
 - Before renaming, the completion gate has two checks:
-  1. **API check** — every API claim in the design has a row in `## API Verification` with evidence and a status. If any claim is unverified, the gate fails — verify it, or run the flag-and-alternatives flow.
+  1. **API check** — every API claim in the design has a row in `## API Verification` with evidence and a status. If any claim is unverified, the gate fails — verify it, or run the flag-and-alternatives flow. The same read-back also scans the table: every data row has exactly five columns, every cell is within its cap (API ≤ 40, Version ≤ 20, Reliance ≤ 80, Evidence ≤ 100 characters), no cell contains `<br>`, and every status is `verified` or `unverified (accepted)`; fix violations before renaming.
   2. **Structure check** — read the draft back in full and verify every required heading from the design template (`DESIGN_TEMPLATE.md` below) is present, in order: `## Summary`, `## Requirements`, the design sections, `## API Verification`, `## Acceptance Criteria`. If a section was approved in chat but is missing from the draft (most commonly Acceptance Criteria), write it to the draft **before** renaming. The gate fails until the draft matches the template.
 - The spec is not complete until the gate passes.
 

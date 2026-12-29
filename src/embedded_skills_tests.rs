@@ -394,6 +394,54 @@ fn refine_body_contains_design_template() {
 }
 
 #[test]
+fn refine_body_contains_api_verification_cell_rules() {
+    // The API Verification cell rules (caps, one claim per row, pipe/<br>
+    // ban) must survive edits to the skill and the design template: the
+    // expanded refine body carries both.
+    let refine = embedded_skills()
+        .into_iter()
+        .find(|s| s.name == "refine")
+        .expect("refine skill");
+    let body = refine.body().expect("embedded skill must have a body");
+    for rule in [
+        "one claim per row",
+        "API ≤ 40",
+        "Version ≤ 20",
+        "Reliance ≤ 80",
+        "Evidence ≤ 100",
+        "never as a line-break substitute",
+        "`<br>` is not used in cells",
+        "exactly five columns",
+    ] {
+        assert!(
+            body.contains(rule),
+            "refine body must contain API Verification rule {rule:?}"
+        );
+    }
+}
+
+#[test]
+fn refine_api_verification_rules_present_in_skill_and_template_separately() {
+    // The merged-body test cannot tell whether a rule was deleted from
+    // `SKILL.md` alone or from `DESIGN_TEMPLATE.md` alone; check each file.
+    let skill = include_str!("embedded_skills/refine/SKILL.md");
+    let template = include_str!("embedded_skills/refine/DESIGN_TEMPLATE.md");
+    for rule in ["API ≤ 40", "Version ≤ 20", "Reliance ≤ 80", "Evidence ≤ 100"] {
+        assert!(skill.contains(rule), "SKILL.md must contain {rule:?}");
+        assert!(template.contains(rule), "DESIGN_TEMPLATE.md must contain {rule:?}");
+    }
+    assert!(skill.contains("one claim per row"), "SKILL.md must require one claim per row");
+    assert!(
+        template.contains("One claim per row"),
+        "DESIGN_TEMPLATE.md must require one claim per row"
+    );
+    assert!(skill.contains("exactly five columns"), "SKILL.md gate must require five columns");
+    assert!(skill.contains("verbatim (byte-for-byte)"), "SKILL.md must require chat/draft identity");
+    assert!(template.contains("literal pipe"), "template must restrict `\\|` to literal pipes");
+    assert!(template.contains("<br>"), "template must ban `<br>` in cells");
+}
+
+#[test]
 fn non_refine_skills_are_not_expanded() {
     // Skills without the marker must not gain template content (no bloat).
     for skill in embedded_skills() {

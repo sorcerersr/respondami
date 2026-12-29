@@ -7,62 +7,8 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Widget, Wrap};
 use unicode_width::UnicodeWidthStr;
 
-use crate::height::compute_col_widths;
+use crate::height::{compute_col_widths, wrap_cell_text};
 use crate::theme::MdTheme;
-
-/// Wrap text into lines that fit within the given width.
-///
-/// Chunking is display-width based (review M-31): CJK characters are 2 cells
-/// wide, so a char-count chunk would overflow the column. A wide char that
-/// does not fit starts a new line.
-fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
-    if max_width == 0 {
-        return vec![String::new()];
-    }
-    if text.width() <= max_width {
-        return vec![text.to_string()];
-    }
-
-    let mut lines = Vec::new();
-    let mut current = String::new();
-    for word in text.split_whitespace() {
-        let word_len = word.width();
-        if current.is_empty() {
-            // Word longer than max_width — break it by display width.
-            if word_len > max_width {
-                let mut chunk = String::new();
-                let mut chunk_w = 0;
-                for ch in word.chars() {
-                    let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-                    if chunk_w + w > max_width {
-                        lines.push(std::mem::take(&mut chunk));
-                        chunk_w = 0;
-                    }
-                    chunk.push(ch);
-                    chunk_w += w;
-                }
-                if !chunk.is_empty() {
-                    lines.push(chunk);
-                }
-                continue;
-            }
-            current = word.to_string();
-        } else if current.width() + 1 + word_len <= max_width {
-            current.push(' ');
-            current.push_str(word);
-        } else {
-            lines.push(current);
-            current = word.to_string();
-        }
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
-    lines
-}
 
 pub fn render(
     headers: &[String],
@@ -137,7 +83,7 @@ pub fn render(
         .map(|ci| {
             let text = headers.get(ci).map(String::as_str).unwrap_or("");
             let w = col_widths.get(ci).copied().unwrap_or(1);
-            wrap_text(text, w)
+            wrap_cell_text(text, w)
         })
         .collect();
     let header_height = header_wrapped
@@ -171,7 +117,7 @@ pub fn render(
         let cell_wrapped: Vec<Vec<String>> = (0..num_cols)
             .map(|ci| {
                 let text = row.get(ci).cloned().unwrap_or_default();
-                wrap_text(&text, col_widths[ci])
+                wrap_cell_text(&text, col_widths[ci])
             })
             .collect();
         let row_height = cell_wrapped
@@ -254,68 +200,35 @@ mod tests {
         }
     }
 
-    // ─── wrap_text ───
-
     #[test]
-    fn wrap_text_fits() {
-        assert_eq!(wrap_text("hello", 10), vec!["hello".to_string()]);
-    }
-
-    #[test]
-    fn wrap_text_exact_fit() {
-        assert_eq!(wrap_text("hello", 5), vec!["hello".to_string()]);
-    }
-
-    #[test]
-    fn wrap_text_wraps() {
-        let lines = wrap_text("hello world", 5);
-        assert_eq!(lines, vec!["hello", "world"]);
-    }
-
-    #[test]
-    fn wrap_text_word_longer_than_width() {
-        let lines = wrap_text("supercalifragilistic", 5);
-        assert_eq!(lines.len(), 4); // ceil(18/5) = 4
-        assert_eq!(lines[0], "super");
-        assert_eq!(lines[1], "calif");
-    }
-
-    #[test]
-    fn wrap_text_empty_string() {
-        let lines = wrap_text("", 10);
-        assert_eq!(lines, vec![String::new()]);
-    }
-
-    #[test]
-    fn wrap_text_zero_width() {
-        let lines = wrap_text("hello", 0);
-        assert_eq!(lines, vec![String::new()]);
-    }
-
-    #[test]
-    fn wrap_text_single_word() {
-        let lines = wrap_text("single", 20);
-        assert_eq!(lines, vec!["single".to_string()]);
-    }
-
-    #[test]
-    fn wrap_text_unicode() {
-        // Review M-31: CJK chars are 2 cells wide — "日本语" (6 cells) at
-        // width 2 chunks into 3 lines of one char each.
-        let lines = wrap_text("日本语", 2);
-        assert_eq!(
-            lines,
-            vec!["日".to_string(), "本".to_string(), "语".to_string()]
-        );
-    }
-
-    #[test]
-    fn m1_wrap_text_cjk_uses_display_width() {
-        // "ab 日本語" = 2 + 6 = 8 display cells, 5 chars. At width 5, a char
-        // count (5) says the whole thing fits on one line; display width (8)
-        // forces the CJK word onto its own line. M-1.
-        let lines = wrap_text("ab 日本語", 5);
-        assert_eq!(lines, vec!["ab".to_string(), "日本語".to_string()]);
+    fn render_screenshot_shaped_table_keeps_identifiers_intact() {
+        // The screenshot fixture: identifiers and paths must not be split
+        // mid-token, and borders must survive the shrink allocation.
+        let headers = vec![
+            "API".into(),
+            "Version".into(),
+            "What the design relies on".into(),
+            "Evidence".into(),
+            "Status".into(),
+        ];
+        let rows = vec![vec![
+            "scifi::{pack_editor_style, scifi_combo, screen_heading}".into(),
+            "in-repo".into(),
+            "Pack palette for dense controls, dropdowns, headings".into(),
+            "Read src/ui/scifi.rs in full".into(),
+            "verified".into(),
+        ]];
+        let area = Rect::new(0, 0, 140, 30);
+        let mut buf = Buffer::empty(area);
+        render(&headers, &rows, area, &mut buf, &TestTheme);
+        let got: String = buf
+            .content
+            .iter()
+            .map(|c| c.symbol().chars().next().unwrap_or(' '))
+            .collect();
+        assert!(got.contains("pack_editor_style,"), "identifier intact: {got}");
+        assert!(got.contains("src/ui/scifi.rs"), "path intact: {got}");
+        assert!(got.contains('┌') && got.contains('└'), "borders present");
     }
 
     // ─── render ───
