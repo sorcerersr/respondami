@@ -305,6 +305,30 @@ ul {
     display: block;
 }
 
+/* ─── SDD Demo Section ─── */
+.sdd-demo {
+    padding: var(--space-xl) var(--space-lg);
+    max-width: var(--max-width);
+    margin: 0 auto;
+}
+
+.sdd-demo-content {
+    max-width: 900px;
+    margin: 0 auto;
+}
+
+.sdd-demo-desc {
+    color: var(--text-muted);
+    margin-bottom: var(--space-md);
+}
+
+.sdd-video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+}
+
 /* ─── Features ─── */
 .features {
     padding: var(--space-xxl) var(--space-lg);
