@@ -49,11 +49,20 @@ fn built_ins_have_non_empty_prompts_and_toolsets() {
 #[test]
 fn toolsets_match_design() {
     let research = find_subagent("research").unwrap();
-    assert_eq!(research.toolset, ["read", "bash"]);
+    assert_eq!(research.toolset, ["read", "bash", "grep", "find", "ls"]);
     let review = find_subagent("review").unwrap();
     assert_eq!(
         review.toolset,
-        ["read", "bash", "write", "edit", "activate_skill"]
+        [
+            "read",
+            "bash",
+            "write",
+            "edit",
+            "activate_skill",
+            "grep",
+            "find",
+            "ls"
+        ]
     );
 }
 
@@ -150,7 +159,7 @@ fn filtered_registry_contains_only_allowed_tools() {
     let research = find_subagent("research").unwrap();
     let reg = build_filtered_registry(&full, research);
     let names: Vec<&str> = reg.definitions.iter().map(|d| d.name.as_str()).collect();
-    assert_eq!(names, vec!["read", "bash"]);
+    assert_eq!(names, vec!["read", "bash", "grep", "find", "ls"]);
     assert!(reg.tools.contains_key("read"));
     assert!(reg.tools.contains_key("bash"));
     assert!(!reg.tools.contains_key("write"));
@@ -165,7 +174,7 @@ fn filtered_registry_review_exposes_skill_activation() {
     assert!(reg.tools.contains_key("activate_skill"));
     assert!(reg.tools.contains_key("write"));
     assert!(reg.tools.contains_key("edit"));
-    assert_eq!(reg.definitions.len(), 5);
+    assert_eq!(reg.definitions.len(), 8);
 }
 
 #[test]

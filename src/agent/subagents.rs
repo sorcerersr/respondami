@@ -63,7 +63,7 @@ pub const BUILT_IN_SUBAGENTS: &[Subagent] = &[
     Subagent {
         name: "review",
         description: "Systematic code review; writes a report to the path the task names",
-        toolset: &["read", "bash", "write", "edit", "activate_skill"],
+        toolset: &["read", "bash", "write", "edit", "activate_skill", "grep", "find", "ls"],
         system_prompt: "You are a code review agent. Activate the `review` skill and run \
                         it for the scope in the task, following its process exactly. Write \
                         only to the report file the task names (the review skill resolves \
@@ -75,7 +75,7 @@ pub const BUILT_IN_SUBAGENTS: &[Subagent] = &[
     Subagent {
         name: "research",
         description: "Third-party API verification and codebase how/where questions",
-        toolset: &["read", "bash"],
+        toolset: &["read", "bash", "grep", "find", "ls"],
         system_prompt: "You are a dependency-research agent. Verify third-party API \
                         questions by reading the actual source: package registry caches and \
                         local repos (e.g. the cargo registry `src` cache, the Maven `.m2` \
