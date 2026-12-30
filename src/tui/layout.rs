@@ -6,20 +6,67 @@
 //! Rust guideline compliant 2026-02-21
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::Style;
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Clear;
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{Block, Borders, Cell, Clear, HighlightSpacing, Row, Table, TableState};
 use tachyonfx::{EffectTimer, Interpolation, fx};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::App;
 use super::editor::FileMatch;
 use super::mode::PopupType;
-use ratatui_widgets::{AutocompletePopup, CommandPaletteOverlay, PanelOverlay};
+use ratatui_widgets::{AutocompletePopup, CommandPaletteOverlay, PANEL_BORDER, PanelOverlay};
 
 /// Main layout renderer.
 #[derive(Debug, Default)]
 pub struct LayoutRenderer;
+
+/// Formats an RFC 3339 timestamp with `format`, or `unknown` when unparseable.
+fn format_session_timestamp(ts: &str, format: &str) -> String {
+    use chrono::DateTime;
+
+    DateTime::parse_from_rfc3339(ts).map_or_else(
+        |_| "unknown".to_string(),
+        |dt| dt.format(format).to_string(),
+    )
+}
+
+/// Collapses whitespace and truncates a first-message preview to `width` cells.
+///
+/// Empty input renders as `—`. When truncating, `…` is appended inside the
+/// width budget and wide characters count as two cells.
+pub(crate) fn truncate_first_message_preview(first_message: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let collapsed = first_message
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.is_empty() {
+        return "\u{2014}".to_string();
+    }
+    if UnicodeWidthStr::width(collapsed.as_str()) <= width {
+        return collapsed;
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    let mut cut = false;
+    for ch in collapsed.chars() {
+        let char_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + char_width + 1 > width {
+            cut = true;
+            break;
+        }
+        out.push(ch);
+        used += char_width;
+    }
+    if cut {
+        out.push('\u{2026}');
+    }
+    out
+}
 
 impl LayoutRenderer {
     /// Maximum text rows visible in the input area.
@@ -330,9 +377,7 @@ impl LayoutRenderer {
     /// Render the session selector popup as a large centered overlay.
     ///
     /// Fills the chat area with 4-char padding on all sides.
-    fn render_session_select_popup(frame: &mut Frame, area: Rect, app: &mut App) {
-        use chrono::DateTime;
-
+    pub(crate) fn render_session_select_popup(frame: &mut Frame, area: Rect, app: &mut App) {
         if app.modal.session_select_matches.is_empty() {
             return;
         }
@@ -350,52 +395,84 @@ impl LayoutRenderer {
             height: area.height - padding * 2,
         };
 
-        // Add sweep animation on first render (before borrowing sessions)
-        Self::maybe_add_popup_fade_effect(app, PopupType::SessionSelect, popup_area);
-        let theme = &app.theme;
-
-        let sessions = &app.modal.session_select_matches;
-
-        let format_timestamp = |ts: &str| -> String {
-            DateTime::parse_from_rfc3339(ts).map_or_else(
-                |_| "unknown".into(),
-                |dt| dt.format("%Y-%m-%d %H:%M").to_string(),
-            )
+        // Fixed columns: Last activity 16, Created 10, Messages at least 8,
+        // 2-space gaps. First message takes the remainder, floored at 8.
+        let width_plan = {
+            let sessions = &app.modal.session_select_matches;
+            let messages_width = sessions
+                .iter()
+                .map(|s| s.message_count.to_string().len())
+                .max()
+                .unwrap_or(0)
+                .max(8);
+            let inner_width = usize::from(popup_area.width.saturating_sub(2));
+            let fixed_width = 16 + 10 + 8 + messages_width + 3 * 2;
+            (inner_width >= fixed_width).then_some((
+                messages_width,
+                inner_width - (16 + 10 + messages_width + 3 * 2),
+            ))
+        };
+        let Some((messages_width, first_message_width)) = width_plan else {
+            return;
         };
 
-        let text: Vec<ratatui::text::Line> = sessions
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let prefix = if i == app.modal.session_select_index {
-                    "↑ "
-                } else {
-                    "  "
-                };
-                let date = format_timestamp(&s.timestamp);
-                let msg_preview = s.first_message.chars().take(40).collect::<String>();
-                let label = format!(
-                    "{}{} · \"{}\" · {} messages",
-                    prefix, date, msg_preview, s.message_count
-                );
-                ratatui::text::Line::from(ratatui::text::Span::styled(
-                    label,
-                    theme.panel_content_style(),
-                ))
-            })
-            .collect();
+        // Add sweep animation on first render, once the popup is known visible.
+        Self::maybe_add_popup_fade_effect(app, PopupType::SessionSelect, popup_area);
+        let theme = &app.theme;
+        let sessions = &app.modal.session_select_matches;
 
-        let overlay = PanelOverlay::new(" Resume Session ")
+        let header = Row::new(vec![
+            Cell::from("Last activity"),
+            Cell::from("Created"),
+            Cell::from("First message"),
+            Cell::from("Messages"),
+        ])
+        .style(Style::default().fg(theme.text_dim).bg(theme.bg_light));
+
+        let rows = sessions
+            .iter()
+            .map(|s| {
+                Row::new(vec![
+                    Cell::from(format_session_timestamp(&s.last_activity, "%Y-%m-%d %H:%M")),
+                    Cell::from(format_session_timestamp(&s.timestamp, "%Y-%m-%d")),
+                    Cell::from(truncate_first_message_preview(
+                        &s.first_message,
+                        first_message_width,
+                    )),
+                    Cell::from(Text::from(s.message_count.to_string()).alignment(Alignment::Right)),
+                ])
+            })
+            .collect::<Vec<_>>();
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_set(PANEL_BORDER)
             .border_style(theme.panel_border_style())
-            .title_style(theme.panel_title_style())
-            .content(text)
-            .content_bg(theme.bg_light)
-            .selected(app.modal.session_select_index)
-            .content_style(theme.panel_content_style())
-            .selected_style(theme.panel_selected_style());
+            .title(Span::styled(" Resume Session ", theme.panel_title_style()));
+
+        let table = Table::new(
+            rows,
+            [
+                Constraint::Length(16),
+                Constraint::Length(10),
+                Constraint::Min(8),
+                Constraint::Length(u16::try_from(messages_width).unwrap_or(u16::MAX)),
+            ],
+        )
+        .header(header)
+        .block(block)
+        .column_spacing(2)
+        .row_highlight_style(theme.panel_selected_style())
+        .highlight_spacing(HighlightSpacing::Never)
+        .style(Style::default().bg(theme.bg_light));
+
+        let mut state = TableState::default();
+        if app.modal.session_select_index < sessions.len() {
+            state.select(Some(app.modal.session_select_index));
+        }
 
         frame.render_widget(Clear, popup_area);
-        frame.render_widget(overlay, popup_area);
+        frame.render_stateful_widget(table, popup_area, &mut state);
     }
 
     /// Render the file autocomplete popup as a centered overlay.
@@ -990,10 +1067,7 @@ impl LayoutRenderer {
     pub(crate) fn render_model_select_popup(frame: &mut Frame, area: Rect, app: &mut App) {
         use super::editor::FILE_POPUP_PAGE_SIZE;
         use ratatui::style::Modifier;
-        use ratatui::text::Text;
-        use ratatui::widgets::{Block, Borders, Paragraph};
-        use ratatui_widgets::PANEL_BORDER;
-        use unicode_width::UnicodeWidthStr;
+        use ratatui::widgets::Paragraph;
 
         let models = app.modal.model_select_models.clone();
         if models.is_empty() {
@@ -1200,10 +1274,7 @@ impl LayoutRenderer {
     /// selected row uses `panel_selected_style`.
     pub(crate) fn render_theme_dialog_popup(frame: &mut Frame, area: Rect, app: &mut App) {
         use super::editor::FILE_POPUP_PAGE_SIZE;
-        use ratatui::text::Text;
-        use ratatui::widgets::{Block, Borders, Paragraph};
-        use ratatui_widgets::PANEL_BORDER;
-        use unicode_width::UnicodeWidthStr;
+        use ratatui::widgets::Paragraph;
 
         if app.modal.theme_entries.is_empty() {
             return;
@@ -1429,7 +1500,6 @@ impl LayoutRenderer {
     fn render_chat_area(frame: &mut Frame, area: Rect, app: &mut App) {
         let theme = &app.theme;
         use super::messages::ChatRenderer;
-        use ratatui::widgets::Block;
         frame.render_widget(Clear, area);
         // Fill full area with chat bg — Block reliably fills all cells
         let bg = Block::new().style(Style::default().bg(theme.bg));
@@ -1449,7 +1519,6 @@ impl LayoutRenderer {
     fn render_input_area(frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
         use super::editor::EditorRenderer;
-        use ratatui::widgets::Block;
         frame.render_widget(Clear, area);
         // Fill with bg_light to visually distinguish input area
         let bg = Block::new().style(Style::default().bg(theme.bg_light));

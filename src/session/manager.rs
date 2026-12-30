@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use chrono::{DateTime, FixedOffset};
 
 use super::entry::{
     AgentMessage, ContentBlock, DisplayKind, SESSION_FORMAT_VERSION, SessionEntry, TokenRateEntry,
@@ -52,6 +53,9 @@ pub enum SessionLoadError {
 pub struct SessionMeta {
     pub id: String,
     pub timestamp: String,
+    /// Newest `Message` timestamp, or the header `timestamp` when the
+    /// session has no messages. Always present; see [`SessionStore::list_sessions`].
+    pub last_activity: String,
     pub cwd: String,
     pub model: String,
     pub context_window: u32,
@@ -450,6 +454,36 @@ pub fn build_context_from_entries(entries: &[SessionEntry]) -> Vec<AgentMessage>
     }
 
     messages
+}
+
+/// Extracts the user's initial prompt from a persisted first user message.
+///
+/// Skill activations persist the model input, not the chat display text:
+/// `header`, blank line, `Skill: <name>`, the skill body, then — when the
+/// user typed arguments — a final `\n\nUser: <prompt>` section. The text
+/// after the last such marker is the initial prompt. Without a marker but
+/// with a `The <name> skill is now active.` first line, the preview is
+/// `/<name>` (a no-arg activation). Anything else is returned unchanged.
+/// The result is capped at 256 chars.
+pub(crate) fn extract_first_message(content: &str) -> String {
+    let extracted = content.rfind("\n\nUser: ").and_then(|idx| {
+        let rest = content[idx + "\n\nUser: ".len()..].trim();
+        (!rest.is_empty()).then_some(rest)
+    });
+    let preview = match extracted {
+        Some(prompt) => prompt.to_string(),
+        None => skill_activation_preview(content).unwrap_or_else(|| content.to_string()),
+    };
+    preview.chars().take(256).collect()
+}
+
+/// Returns `/<name>` when the first line starts with `The <name> skill is now active.`.
+fn skill_activation_preview(content: &str) -> Option<String> {
+    let first_line = content.lines().next()?;
+    let rest = first_line.strip_prefix("The ")?;
+    let marker = " skill is now active.";
+    let name = rest.split(marker).next().unwrap_or_default();
+    (rest.contains(marker) && !name.is_empty()).then(|| format!("/{name}"))
 }
 
 impl SessionStore {
@@ -1099,7 +1133,8 @@ impl SessionStore {
         (input, output)
     }
 
-    /// List all sessions in the sessions directory, sorted by mtime (newest first).
+    /// List all sessions in the sessions directory, sorted by last activity
+    /// (newest first), then by header timestamp descending.
     ///
     /// # Errors
     ///
@@ -1111,21 +1146,11 @@ impl SessionStore {
             return Ok(sessions);
         }
 
-        let mut entries: Vec<fs::DirEntry> = fs::read_dir(&self.sessions_dir)
+        let entries: Vec<fs::DirEntry> = fs::read_dir(&self.sessions_dir)
             .context("Failed to read sessions dir")?
             .filter_map(std::result::Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "jsonl"))
             .collect();
-
-        // Sort by mtime descending
-        entries.sort_by_key(|e| {
-            e.metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .map(|t| t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default())
-                .unwrap_or_default()
-        });
-        entries.reverse();
 
         for dir_entry in entries {
             let path = dir_entry.path();
@@ -1141,38 +1166,44 @@ impl SessionStore {
                 Some(l) => l,
                 None => continue,
             };
-            let header: SessionEntry = match serde_json::from_str(header_line) {
-                Ok(SessionEntry::Session {
-                    version,
-                    id,
-                    timestamp,
-                    cwd,
-                    model,
-                    context_window,
-                    activated_skills,
-                }) => SessionEntry::Session {
-                    version,
-                    id,
-                    timestamp,
-                    cwd,
-                    model,
-                    context_window,
-                    activated_skills,
-                },
-                _ => continue,
-            };
+            let (id, header_timestamp, cwd, model, context_window) =
+                match serde_json::from_str::<SessionEntry>(header_line) {
+                    Ok(SessionEntry::Session {
+                        id,
+                        timestamp,
+                        cwd,
+                        model,
+                        context_window,
+                        ..
+                    }) => (id, timestamp, cwd, model, context_window),
+                    _ => continue,
+                };
 
-            // Find first message and count messages
+            // Find first message, count messages, and track last activity
+            // (the maximum `Message` timestamp, any role).
             let mut first_message = String::new();
+            let mut first_message_captured = false;
             let mut message_count = 0u32;
+            let mut last_activity: Option<(DateTime<FixedOffset>, String)> = None;
             for line in lines {
                 match serde_json::from_str::<SessionEntry>(line.trim()) {
-                    Ok(SessionEntry::Message { message, .. }) => {
+                    Ok(SessionEntry::Message {
+                        timestamp, message, ..
+                    }) => {
                         message_count += 1;
-                        if first_message.is_empty()
+                        if !first_message_captured
                             && let AgentMessage::User { content, .. } = &message
                         {
-                            first_message = content.chars().take(50).collect();
+                            first_message = extract_first_message(content);
+                            first_message_captured = true;
+                        }
+                        if let Ok(parsed) = DateTime::parse_from_rfc3339(&timestamp) {
+                            let is_newest = last_activity
+                                .as_ref()
+                                .is_none_or(|(best, _)| parsed > *best);
+                            if is_newest {
+                                last_activity = Some((parsed, timestamp.clone()));
+                            }
                         }
                     }
                     Ok(_) => {}
@@ -1181,31 +1212,26 @@ impl SessionStore {
             }
 
             sessions.push(SessionMeta {
-                id: match &header {
-                    SessionEntry::Session { id, .. } => id.clone(),
-                    _ => continue,
-                },
-                timestamp: match &header {
-                    SessionEntry::Session { timestamp, .. } => timestamp.clone(),
-                    _ => continue,
-                },
-                cwd: match &header {
-                    SessionEntry::Session { cwd, .. } => cwd.clone(),
-                    _ => continue,
-                },
-                model: match &header {
-                    SessionEntry::Session { model, .. } => model.clone(),
-                    _ => continue,
-                },
-                context_window: match &header {
-                    SessionEntry::Session { context_window, .. } => *context_window,
-                    _ => continue,
-                },
+                id,
+                timestamp: header_timestamp.clone(),
+                last_activity: last_activity
+                    .map(|(_, timestamp)| timestamp)
+                    .unwrap_or(header_timestamp),
+                cwd,
+                model,
+                context_window,
                 first_message,
                 message_count,
                 path,
             });
         }
+
+        sessions.sort_by(|a, b| {
+            b.last_activity
+                .cmp(&a.last_activity)
+                .then_with(|| b.timestamp.cmp(&a.timestamp))
+                .then_with(|| b.id.cmp(&a.id))
+        });
 
         Ok(sessions)
     }

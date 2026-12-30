@@ -553,3 +553,247 @@ async fn theme_dialog_errored_entry_shows_error_icon() {
         "parse error shown: {joined}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Session select popup (fixed-column table)
+// ---------------------------------------------------------------------------
+
+use crate::session::SessionMeta;
+use ratatui::buffer::Buffer;
+
+fn session_meta(
+    id: &str,
+    last_activity: &str,
+    timestamp: &str,
+    first_message: &str,
+    message_count: u32,
+) -> SessionMeta {
+    SessionMeta {
+        id: id.to_string(),
+        timestamp: timestamp.to_string(),
+        last_activity: last_activity.to_string(),
+        cwd: "/".to_string(),
+        model: "test-model".to_string(),
+        context_window: 32768,
+        first_message: first_message.to_string(),
+        message_count,
+        path: std::path::PathBuf::from(format!("/sessions/{id}.jsonl")),
+    }
+}
+
+async fn session_app(sessions: Vec<SessionMeta>, index: usize) -> App {
+    let mut app = App::new(Config::default(), std::path::PathBuf::from(".")).await;
+    app.modal.session_select_matches = sessions;
+    app.modal.session_select_index = index;
+    app
+}
+
+/// Render the session select popup and return row strings plus the buffer.
+fn render_session_popup(app: &mut App, width: u16, height: u16) -> (Vec<String>, Buffer) {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    terminal
+        .draw(|frame| {
+            LayoutRenderer::render_session_select_popup(frame, Rect::new(0, 0, width, height), app);
+        })
+        .expect("render");
+    let buffer = terminal.backend().buffer().clone();
+    let grid = (0..height)
+        .map(|y| {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect::<String>()
+        })
+        .collect();
+    (grid, buffer)
+}
+
+#[test]
+fn truncate_first_message_preview_collapses_whitespace() {
+    assert_eq!(
+        super::layout::truncate_first_message_preview("hello\n\n world\t!", 20),
+        "hello world !"
+    );
+}
+
+#[test]
+fn truncate_first_message_preview_empty_is_dash() {
+    assert_eq!(
+        super::layout::truncate_first_message_preview("  \n ", 10),
+        "—"
+    );
+    assert_eq!(super::layout::truncate_first_message_preview("", 10), "—");
+}
+
+#[test]
+fn truncate_first_message_preview_ellipsis_within_budget() {
+    assert_eq!(
+        super::layout::truncate_first_message_preview("abcdefghij", 5),
+        "abcd…"
+    );
+    assert_eq!(super::layout::truncate_first_message_preview("abc", 1), "…");
+    assert_eq!(super::layout::truncate_first_message_preview("abc", 0), "");
+    assert_eq!(
+        super::layout::truncate_first_message_preview("short", 10),
+        "short"
+    );
+}
+
+#[test]
+fn truncate_first_message_preview_counts_wide_chars_as_two() {
+    // 你好 = 4 cells; a third wide char plus `…` would exceed width 5.
+    assert_eq!(
+        super::layout::truncate_first_message_preview("你好世界abc", 5),
+        "你好…"
+    );
+}
+
+#[tokio::test]
+async fn session_select_table_columns_header_and_selected_bg() {
+    let sessions = vec![
+        session_meta(
+            "old",
+            "2025-01-02T12:30:00Z",
+            "2025-01-02T08:00:00Z",
+            "fix the resume dialog",
+            42,
+        ),
+        session_meta(
+            "new",
+            "2025-01-03T09:15:00Z",
+            "2025-01-03T07:00:00Z",
+            "initial prompt two",
+            7,
+        ),
+    ];
+    let mut app = session_app(sessions, 1).await;
+    let (grid, buffer) = render_session_popup(&mut app, 100, 20);
+    assert!(
+        grid[4].contains("Resume Session"),
+        "title row: {:?}",
+        grid[4]
+    );
+    // Popup inset 4 + border 1: first cell column starts at cell x=5.
+    // `str::find`/slices below use byte offsets (+2: the `▏` border is 3 bytes).
+    let header = &grid[5];
+    assert_eq!(header.find("Last activity"), Some(7), "header: {header}");
+    assert_eq!(header.find("Created"), Some(25), "header: {header}");
+    assert_eq!(header.find("First message"), Some(37), "header: {header}");
+    assert_eq!(header.find("Messages"), Some(89), "header: {header}");
+    let first_row = &grid[6];
+    assert_eq!(
+        first_row[7..23].to_string(),
+        "2025-01-02 12:30",
+        "last activity: {first_row}"
+    );
+    assert_eq!(
+        first_row[25..35].to_string(),
+        "2025-01-02",
+        "created: {first_row}"
+    );
+    assert!(
+        first_row[37..].starts_with("fix the resume dialog"),
+        "first message: {first_row}"
+    );
+    // Messages column is 8 wide at cells x=87..95; 42 is right-aligned.
+    assert_eq!(first_row[95..97].to_string(), "42", "messages: {first_row}");
+    assert_eq!(
+        buffer[(5, 5)].fg,
+        app.theme.text_dim,
+        "header row must use the dim foreground"
+    );
+    let expected_bg = app.theme.panel_selected_style().bg.unwrap_or_default();
+    assert_eq!(
+        buffer[(5, 7)].bg,
+        expected_bg,
+        "selected row must use the panel selected background"
+    );
+    assert_eq!(
+        buffer[(21, 7)].bg,
+        expected_bg,
+        "highlight must cover the gap between columns on the selected row"
+    );
+}
+
+#[tokio::test]
+async fn session_select_popup_hidden_below_minimum_width() {
+    let sessions = vec![session_meta(
+        "s",
+        "2025-01-02T12:30:00Z",
+        "2025-01-02T08:00:00Z",
+        "prompt",
+        3,
+    )];
+    let mut app = session_app(sessions, 0).await;
+    let (narrow, _) = render_session_popup(&mut app, 57, 20);
+    assert!(
+        !narrow.iter().any(|row| row.contains("Last activity")),
+        "inner width 47 must hide the popup: {narrow:?}"
+    );
+    let (minimum, _) = render_session_popup(&mut app, 58, 20);
+    assert!(
+        minimum.iter().any(|row| row.contains("Last activity")),
+        "inner width 48 must show the popup"
+    );
+}
+
+#[tokio::test]
+async fn session_select_popup_scrolls_to_selected_row() {
+    let sessions: Vec<SessionMeta> = (0..6)
+        .map(|i| {
+            session_meta(
+                &format!("s{i}"),
+                "2025-01-02T12:30:00Z",
+                "2025-01-02T08:00:00Z",
+                &format!("prompt number {i}"),
+                i,
+            )
+        })
+        .collect();
+    let mut app = session_app(sessions, 5).await;
+    let (grid, _) = render_session_popup(&mut app, 100, 14);
+    assert!(
+        grid.iter().any(|row| row.contains("prompt number 5")),
+        "selected last row must be scrolled into view: {grid:?}"
+    );
+}
+
+#[tokio::test]
+async fn session_select_popup_empty_list_renders_nothing() {
+    let mut app = session_app(vec![], 0).await;
+    let (grid, _) = render_session_popup(&mut app, 100, 20);
+    assert!(!grid.iter().any(|row| row.contains("Resume Session")));
+}
+
+#[tokio::test]
+async fn session_select_messages_column_widens_for_long_counts() {
+    let sessions = vec![session_meta(
+        "big",
+        "2025-01-02T12:30:00Z",
+        "2025-01-02T08:00:00Z",
+        "prompt",
+        123_456_789,
+    )];
+    let mut app = session_app(sessions, 0).await;
+    // Guard grows with messages_width: inner 48 (width 58) hides, inner 49 (width 59) shows.
+    let (hidden, _) = render_session_popup(&mut app, 58, 20);
+    assert!(
+        !hidden.iter().any(|row| row.contains("Last activity")),
+        "inner width 48 must hide the popup when messages_width is 9"
+    );
+    let (grid, _) = render_session_popup(&mut app, 59, 20);
+    assert!(
+        grid.iter().any(|row| row.contains("Last activity")),
+        "inner width 49 must show the popup when messages_width is 9"
+    );
+    let (wide, _) = render_session_popup(&mut app, 100, 20);
+    // messages_width grows from 8 to 9, shifting the header one cell right.
+    assert_eq!(wide[5].find("Messages"), Some(88), "header: {:?}", wide[5]);
+    let grid = wide;
+    assert_eq!(
+        grid[6][88..97].to_string(),
+        "123456789",
+        "row: {:?}",
+        grid[6]
+    );
+}
