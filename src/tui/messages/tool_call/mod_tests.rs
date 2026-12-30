@@ -2,8 +2,9 @@
 //! decomposition, heights, header colors, and the pending-card tail.
 
 use super::{
-    BashToolCall, BashToolCall as BashTC, EditToolCall, MAX_CONTENT_LINES, ReadToolCall,
-    ToolCallMessage, ToolCallRender, ToolCallVariant, WriteToolCall,
+    BashToolCall, BashToolCall as BashTC, EditToolCall, MAX_CONTENT_LINES, NestedToolCall,
+    ReadToolCall, ToolCallMessage, ToolCallRender, ToolCallVariant, WriteToolCall,
+    build_tool_call_variant, header_row,
 };
 use crate::tui::theme::Theme;
 use ratatui_md::HeightAware;
@@ -345,7 +346,8 @@ fn extract_pending_target_write() {
 fn extract_pending_target_unknown_tool() {
     let args = serde_json::json!({"foo": "bar"});
     let target = ToolCallMessage::extract_pending_target("custom_tool", &args);
-    assert_eq!(target, "unknown");
+    // Non-file tools have no target: the header renders the bare name.
+    assert_eq!(target, "");
 }
 
 #[test]
@@ -353,6 +355,162 @@ fn extract_pending_target_missing_field() {
     let args = serde_json::json!({});
     let target = ToolCallMessage::extract_pending_target("bash", &args);
     assert_eq!(target, "unknown");
+}
+
+// --- Bare-name fallback for generic tools (R-2) ---
+
+#[test]
+fn completed_fallback_card_renders_bare_tool_name() {
+    let msg = ToolCallMessage {
+        variant: build_tool_call_variant(
+            "custom_tool",
+            "some output",
+            false,
+            false,
+            Some(serde_json::json!({"foo": "bar"})),
+            None,
+            false,
+        ),
+    };
+    let header = header_row(&msg, 80);
+    assert!(header.contains("custom_tool"), "header: {header:?}");
+    assert!(!header.contains("unknown"), "header: {header:?}");
+    // Bare name: no colon form, which the pre-change `unknown: <name>`
+    // header also satisfies via the name alone.
+    assert!(!header.contains("custom_tool:"), "header: {header:?}");
+}
+
+#[test]
+fn pending_fallback_card_renders_bare_tool_name() {
+    let msg = ToolCallMessage {
+        variant: ToolCallVariant::Pending {
+            tool_name: "custom_tool".to_string(),
+            tool_args: serde_json::json!({}),
+            output: String::new(),
+            animation_start: None,
+            effect_added: false,
+        },
+    };
+    let header = header_row(&msg, 80);
+    assert!(header.contains("custom_tool"), "header: {header:?}");
+    assert!(!header.contains("unknown"), "header: {header:?}");
+    assert!(!header.contains("custom_tool:"), "header: {header:?}");
+}
+
+#[test]
+fn extract_pending_target_empty_string_is_unknown() {
+    assert_eq!(
+        ToolCallMessage::extract_pending_target("bash", &serde_json::json!({"command": ""})),
+        "unknown"
+    );
+    assert_eq!(
+        ToolCallMessage::extract_pending_target("read", &serde_json::json!({"path": ""})),
+        "unknown"
+    );
+    assert_eq!(
+        ToolCallMessage::extract_pending_target("write", &serde_json::json!({"path": ""})),
+        "unknown"
+    );
+    assert_eq!(
+        ToolCallMessage::extract_pending_target("edit", &serde_json::json!({"path": ""})),
+        "unknown"
+    );
+}
+
+#[test]
+fn from_args_empty_path_or_command_is_unknown() {
+    assert_eq!(
+        BashToolCall::from_args(
+            "out",
+            false,
+            false,
+            Some(&serde_json::json!({"command": ""})),
+            None,
+            false
+        )
+        .command,
+        "unknown"
+    );
+    assert_eq!(
+        ReadToolCall::from_args(
+            "out",
+            false,
+            false,
+            Some(&serde_json::json!({"path": ""})),
+            false
+        )
+        .path,
+        "unknown"
+    );
+    assert_eq!(
+        WriteToolCall::from_args(
+            "out",
+            false,
+            false,
+            Some(&serde_json::json!({"path": ""})),
+            false
+        )
+        .path,
+        "unknown"
+    );
+    assert_eq!(
+        EditToolCall::from_args(
+            "out",
+            false,
+            false,
+            Some(&serde_json::json!({"path": ""})),
+            false
+        )
+        .path,
+        "unknown"
+    );
+    // Error branches extract the same way.
+    assert_eq!(
+        ReadToolCall::from_args(
+            "err",
+            true,
+            false,
+            Some(&serde_json::json!({"path": ""})),
+            false
+        )
+        .path,
+        "unknown"
+    );
+    assert_eq!(
+        WriteToolCall::from_args(
+            "err",
+            true,
+            false,
+            Some(&serde_json::json!({"path": ""})),
+            false
+        )
+        .path,
+        "unknown"
+    );
+    assert_eq!(
+        EditToolCall::from_args(
+            "err",
+            true,
+            false,
+            Some(&serde_json::json!({"path": ""})),
+            false
+        )
+        .path,
+        "unknown"
+    );
+    // Nested transcript rows extract the same way.
+    assert_eq!(
+        NestedToolCall::from_args("id", "bash", &serde_json::json!({"command": ""})).target,
+        "unknown"
+    );
+    assert_eq!(
+        NestedToolCall::from_args("id", "read", &serde_json::json!({"path": ""})).target,
+        "unknown"
+    );
+    assert_eq!(
+        NestedToolCall::from_args("id", "activate_skill", &serde_json::json!({"name": ""})).target,
+        "unknown"
+    );
 }
 
 // --- Tail rendering tests (now using FilledHeaderBar) ---

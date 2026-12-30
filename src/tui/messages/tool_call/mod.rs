@@ -499,7 +499,7 @@ impl ToolCallMessage {
             };
 
             let header_text = compose_header(
-                &format!("{tool_name}: "),
+                &tool_header_prefix(tool_name, !target.is_empty(), false),
                 &target,
                 &pending_header_suffix(tool_name, tool_args),
                 area.width as usize,
@@ -567,14 +567,17 @@ impl ToolCallMessage {
                     msg.is_expanded(),
                 )
             }
-            ToolCallVariant::Unknown(msg) => (
-                "unknown",
-                msg.tool_name.clone(),
-                None,
-                msg.has_error,
-                msg.cancelled,
-                msg.is_expanded(),
-            ),
+            ToolCallVariant::Unknown(msg) => {
+                let name = msg.tool_name.as_str();
+                (
+                    name,
+                    String::new(),
+                    None,
+                    msg.has_error,
+                    msg.cancelled,
+                    msg.is_expanded(),
+                )
+            }
             ToolCallVariant::Subagent(_) => unreachable!("subagent handled above"),
             ToolCallVariant::Pending { .. } => unreachable!(),
         };
@@ -589,11 +592,7 @@ impl ToolCallMessage {
             ToolCallVariant::Pending { .. } => unreachable!(),
         };
 
-        let prefix = if cancelled {
-            format!("⚠ cancelled: {tool_name}: ")
-        } else {
-            format!("{tool_name}: ")
-        };
+        let prefix = tool_header_prefix(tool_name, !target.is_empty(), cancelled);
         let (suffix, cut) = match &self.variant {
             ToolCallVariant::Read(msg) => (
                 // The result's own header is authoritative: `read` caps at 2000
@@ -632,15 +631,29 @@ impl ToolCallMessage {
             "bash" => tool_args
                 .get("command")
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
                 .unwrap_or("unknown")
                 .to_string(),
             "read" | "write" | "edit" => tool_args
                 .get("path")
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
                 .unwrap_or("unknown")
                 .to_string(),
-            _ => "unknown".to_string(),
+            _ => String::new(),
         }
+    }
+}
+
+/// Header prefix for a tool card: `<name>: ` when a target follows, the bare
+/// `<name>` when it does not, with the cancelled marker leading either form.
+#[must_use]
+fn tool_header_prefix(tool_name: &str, has_target: bool, cancelled: bool) -> String {
+    let marker = if cancelled { "⚠ cancelled: " } else { "" };
+    if has_target {
+        format!("{marker}{tool_name}: ")
+    } else {
+        format!("{marker}{tool_name}")
     }
 }
 
@@ -659,6 +672,22 @@ fn pending_header_suffix(tool_name: &str, tool_args: &serde_json::Value) -> Stri
 pub trait ToolCallRender {
     fn content_lines(&self) -> Vec<String>;
     fn is_expanded(&self) -> bool;
+}
+
+/// Read the card's header row (row 0 of the buffer) as a string.
+/// Shared by the `tool_call` test modules.
+#[cfg(test)]
+fn header_row(msg: &ToolCallMessage, width: u16) -> String {
+    let area = Rect::new(0, 0, width, 6);
+    let mut buf = Buffer::empty(area);
+    msg.render_into(
+        area,
+        &mut buf,
+        &Theme::gh_dark(),
+        false,
+        &TokenEstimator::heuristic(),
+    );
+    (0..width).map(|x| buf[(x, 0)].symbol()).collect()
 }
 
 /// Build a `ToolCallVariant` from tool name, result, and args.

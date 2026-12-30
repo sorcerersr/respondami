@@ -30,6 +30,7 @@ impl BashToolCall {
         let command = tool_args
             .and_then(|a| a.get("command"))
             .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
             .unwrap_or("unknown")
             .to_string();
 

@@ -37,6 +37,7 @@ impl EditToolCall {
             return Self {
                 path: tool_args
                     .and_then(|a| a.get("path").and_then(|v| v.as_str()))
+                    .filter(|s| !s.is_empty())
                     .unwrap_or("unknown")
                     .to_string(),
                 edits: Vec::new(),
@@ -49,6 +50,7 @@ impl EditToolCall {
 
         let path = tool_args
             .and_then(|a| a.get("path").and_then(|v| v.as_str()))
+            .filter(|s| !s.is_empty())
             .unwrap_or("unknown")
             .to_string();
         let edits = tool_args

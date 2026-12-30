@@ -276,7 +276,14 @@ fn subagent_card_shows_real_name_task_and_status() {
             None,
             AgentMessage::assistant("the answer".to_string(), String::new(), Vec::new(), None),
         ),
-        tool_entry_with_id("call-1", "agent", "the answer", false, false),
+        tool_entry_with_args(
+            "call-1",
+            "agent",
+            serde_json::json!({"agent": "review", "task": "review the diff"}),
+            "the answer",
+            false,
+            false,
+        ),
     ];
 
     let messages = adapter.build_messages(&entries);
@@ -309,9 +316,10 @@ fn cancelled_subagent_reloads_as_cancelled() {
             None,
             AgentMessage::user("subtask".to_string()),
         ),
-        tool_entry_with_id(
+        tool_entry_with_args(
             "call-1",
             "agent",
+            serde_json::json!({"agent": "review", "task": "review the diff"}),
             "Subagent cancelled by user.",
             false,
             true,
@@ -338,7 +346,14 @@ fn errored_subagent_reloads_as_error() {
             None,
             AgentMessage::user("subtask".to_string()),
         ),
-        tool_entry_with_id("call-1", "agent", "provider exploded", true, false),
+        tool_entry_with_args(
+            "call-1",
+            "agent",
+            serde_json::json!({"agent": "review", "task": "review the diff"}),
+            "provider exploded",
+            true,
+            false,
+        ),
     ];
 
     let messages = adapter.build_messages(&entries);
@@ -465,14 +480,15 @@ fn subagent_without_parent_entry_degrades_gracefully() {
     assert_eq!(sub.result, None);
 }
 
-/// An `agent` call that failed before spawning (no tagged entries) still
-/// renders as a normal tool card with its error flag (R-1 exception).
+/// An `agent` call that failed before spawning (no tagged entries) rebuilds
+/// as a Subagent card from the parent entry alone (R-4).
 #[test]
-fn failed_agent_call_without_subagent_block_renders_as_tool_card() {
+fn unspawned_agent_call_rebuilds_as_subagent_card() {
     let adapter = SessionDisplayAdapter::new(false);
-    let entries = vec![tool_entry_with_id(
+    let entries = vec![tool_entry_with_args(
         "call-9",
         "agent",
+        serde_json::json!({"agent": "review", "task": "review the diff"}),
         "Error: unknown agent 'nope'.",
         true,
         false,
@@ -484,10 +500,141 @@ fn failed_agent_call_without_subagent_block_renders_as_tool_card() {
     let ChatMessage::ToolCall(card) = &messages[0] else {
         panic!("expected a tool call card");
     };
-    assert!(
-        !matches!(card.variant, ToolCallVariant::Subagent(_)),
-        "must render as a normal tool card, not a subagent card"
-    );
+    let ToolCallVariant::Subagent(sub) = &card.variant else {
+        panic!("expected a subagent card");
+    };
+    assert_eq!(sub.id, "call-9");
+    assert_eq!(sub.name, "review");
+    assert_eq!(sub.task, "review the diff");
+    assert_eq!(sub.status, SubagentStatus::Error);
+    assert_eq!(sub.result.as_deref(), Some("Error: unknown agent 'nope'."));
+    assert!(sub.transcript.is_empty());
+}
+
+#[test]
+fn unspawned_agent_call_cancelled_status() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![tool_entry_with_args(
+        "call-10",
+        "agent",
+        serde_json::json!({"agent": "research", "task": "find docs"}),
+        "cancelled",
+        false,
+        true,
+    )];
+
+    let messages = adapter.build_messages(&entries);
+    let ChatMessage::ToolCall(card) = &messages[0] else {
+        panic!("expected a tool call card");
+    };
+    let ToolCallVariant::Subagent(sub) = &card.variant else {
+        panic!("expected a subagent card");
+    };
+    assert_eq!(sub.name, "research");
+    assert_eq!(sub.task, "find docs");
+    assert_eq!(sub.status, SubagentStatus::Cancelled);
+    assert_eq!(sub.result.as_deref(), Some("cancelled"));
+}
+
+#[test]
+fn unspawned_agent_call_missing_args_degrades() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![tool_entry_with_args(
+        "call-11",
+        "agent",
+        serde_json::json!({}),
+        "done",
+        false,
+        false,
+    )];
+
+    let messages = adapter.build_messages(&entries);
+    let ChatMessage::ToolCall(card) = &messages[0] else {
+        panic!("expected a tool call card");
+    };
+    let ToolCallVariant::Subagent(sub) = &card.variant else {
+        panic!("expected a subagent card");
+    };
+    assert_eq!(sub.name, "unknown");
+    assert_eq!(sub.task, "");
+    assert_eq!(sub.status, SubagentStatus::Done);
+    assert_eq!(sub.result.as_deref(), Some("done"));
+}
+
+#[test]
+fn unspawned_agent_call_empty_args_mirror_live_extraction() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![tool_entry_with_args(
+        "call-12",
+        "agent",
+        serde_json::json!({"agent": "", "task": ""}),
+        "",
+        false,
+        false,
+    )];
+
+    let messages = adapter.build_messages(&entries);
+    let ChatMessage::ToolCall(card) = &messages[0] else {
+        panic!("expected a tool call card");
+    };
+    let ToolCallVariant::Subagent(sub) = &card.variant else {
+        panic!("expected a subagent card");
+    };
+    // Live `ToolCallStart` extraction keeps empty strings as-is.
+    assert_eq!(sub.name, "");
+    assert_eq!(sub.task, "");
+    assert_eq!(sub.result.as_deref(), Some(""));
+}
+
+/// Intercepted tools are persisted for alternation only: resume shows no
+/// card for any of them (R-1).
+#[test]
+fn intercepted_tool_entries_produce_no_card() {
+    let adapter = SessionDisplayAdapter::new(false);
+    for name in [
+        "plan_init",
+        "plan_resolve",
+        "plan_check",
+        "plan_attest",
+        "plan_set_active",
+        "activate_skill",
+    ] {
+        let entries = vec![tool_entry_with_args(
+            "call-x",
+            name,
+            serde_json::json!({}),
+            "result",
+            false,
+            false,
+        )];
+        assert!(
+            adapter.build_messages(&entries).is_empty(),
+            "{name} must produce no card"
+        );
+    }
+}
+
+fn tool_entry_with_args(
+    tool_call_id: &str,
+    tool_name: &str,
+    tool_arguments: serde_json::Value,
+    result: &str,
+    has_error: bool,
+    cancelled: bool,
+) -> SessionEntry {
+    SessionEntry::new_message(
+        None,
+        AgentMessage::tool_with_flags(
+            tool_call_id.to_string(),
+            tool_name.to_string(),
+            tool_arguments,
+            result.to_string(),
+            Vec::new(),
+            has_error,
+            cancelled,
+            None,
+        ),
+    )
 }
 
 /// The finished body is the full result, unbounded: one wrapped line plus
@@ -506,26 +653,4 @@ fn subagent_card_height_is_header_plus_result() {
         panic!("expected a tool call card");
     };
     assert_eq!(card.height(80, &Theme::gh_dark()), 3);
-}
-
-fn tool_entry_with_id(
-    tool_call_id: &str,
-    tool_name: &str,
-    result: &str,
-    has_error: bool,
-    cancelled: bool,
-) -> SessionEntry {
-    SessionEntry::new_message(
-        None,
-        AgentMessage::tool_with_flags(
-            tool_call_id.to_string(),
-            tool_name.to_string(),
-            serde_json::json!({"agent": "review", "task": "review the diff"}),
-            result.to_string(),
-            Vec::new(),
-            has_error,
-            cancelled,
-            None,
-        ),
-    )
 }

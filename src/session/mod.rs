@@ -31,6 +31,8 @@ pub use manager::{
 #[cfg(test)]
 mod compaction_tests;
 #[cfg(test)]
+mod display_adapter_parity_tests;
+#[cfg(test)]
 mod display_adapter_tests;
 #[cfg(test)]
 mod entry_tests;

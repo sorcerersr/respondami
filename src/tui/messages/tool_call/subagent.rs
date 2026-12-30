@@ -114,16 +114,19 @@ impl NestedToolCall {
             "bash" => args
                 .get("command")
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
                 .unwrap_or("unknown")
                 .to_string(),
             "read" | "write" | "edit" => args
                 .get("path")
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
                 .unwrap_or("unknown")
                 .to_string(),
             "activate_skill" => args
                 .get("name")
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
                 .unwrap_or("unknown")
                 .to_string(),
             _ => "unknown".to_string(),

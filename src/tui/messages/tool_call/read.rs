@@ -87,6 +87,7 @@ impl ReadToolCall {
             return Self {
                 path: tool_args
                     .and_then(|a| a.get("path").and_then(|v| v.as_str()))
+                    .filter(|s| !s.is_empty())
                     .unwrap_or("unknown")
                     .to_string(),
                 offset: tool_args.and_then(|a| a.get("offset").and_then(serde_json::Value::as_u64)),
@@ -101,6 +102,7 @@ impl ReadToolCall {
 
         let path = tool_args
             .and_then(|a| a.get("path").and_then(|v| v.as_str()))
+            .filter(|s| !s.is_empty())
             .unwrap_or("unknown")
             .to_string();
         let offset = tool_args.and_then(|a| a.get("offset").and_then(serde_json::Value::as_u64));
