@@ -1647,7 +1647,9 @@ fn build_context_from_entries_skips_subagent_entries() {
     let (_, manager) = store_with_main_and_subagent();
     let context = build_context_from_entries(manager.entries());
     assert_eq!(context.len(), 2);
-    assert!(matches!(&context[0], AgentMessage::User { content } if content == "main question"));
+    assert!(
+        matches!(&context[0], AgentMessage::User { content, .. } if content == "main question")
+    );
 }
 
 #[test]
@@ -2514,4 +2516,416 @@ fn extract_first_message_plain_and_cap() {
         super::manager::extract_first_message(&"x".repeat(300)).len(),
         256
     );
+}
+
+// ---------------------------------------------------------------------------
+// Resume after compaction: history preservation, last-compaction context,
+// live-window accounting, and first-genuine-prompt listing
+// ---------------------------------------------------------------------------
+
+fn assistant_with_usage(text: &str) -> AgentMessage {
+    AgentMessage::assistant_with_blocks(
+        vec![ContentBlock::Text {
+            text: text.to_string(),
+        }],
+        Some(Usage {
+            prompt_tokens: 900,
+            completion_tokens: 10,
+            total_tokens: 910,
+        }),
+    )
+}
+
+fn session_with_history(dir: &Path) -> SessionStore {
+    let mut manager = SessionStore::new(dir);
+    manager
+        .create_session("llama3.2".to_string(), 32768, "/".to_string())
+        .unwrap();
+    manager
+        .append_message(None, AgentMessage::user("initial prompt".to_string()))
+        .unwrap();
+    manager
+        .append_message(None, assistant_with_usage("first reply"))
+        .unwrap();
+    manager
+        .append_message(None, AgentMessage::user("second prompt".to_string()))
+        .unwrap();
+    manager
+        .append_message(None, assistant_with_usage("second reply"))
+        .unwrap();
+    manager
+        .append_message(None, AgentMessage::user("kept prompt".to_string()))
+        .unwrap();
+    manager
+}
+
+#[test]
+fn apply_compaction_preserves_pre_cut_entries() {
+    let dir = temp_dir();
+    let mut manager = session_with_history(&dir);
+    let ids_before: Vec<String> = manager.entries().iter().map(SessionEntry::id).collect();
+    let kept_id = manager.entries().last().unwrap().id();
+    let cut = manager.entries().len() - 1; // the "kept prompt" entry
+    let session_id = manager.session_id().unwrap().to_string();
+
+    manager
+        .apply_compaction("summary of the first two turns".to_string(), cut, 1000)
+        .unwrap();
+
+    // Every pre-existing entry survives, in order, with the compaction
+    // inserted exactly at the cut.
+    assert_eq!(manager.entries().len(), ids_before.len() + 1);
+    let compaction_pos = manager
+        .entries()
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                SessionEntry::Compaction {
+                    subagent_id: None,
+                    ..
+                }
+            )
+        })
+        .expect("compaction entry present");
+    assert_eq!(compaction_pos, cut);
+    let (first_kept, messages_removed) = match &manager.entries()[compaction_pos] {
+        SessionEntry::Compaction {
+            first_kept_entry_id,
+            messages_removed,
+            ..
+        } => (first_kept_entry_id.clone(), *messages_removed),
+        _ => unreachable!(),
+    };
+    assert_eq!(first_kept, kept_id);
+    assert_eq!(
+        messages_removed, 4,
+        "two user + two assistant messages compacted"
+    );
+    let ids_after: Vec<String> = manager
+        .entries()
+        .iter()
+        .filter(|e| {
+            !matches!(
+                e,
+                SessionEntry::Compaction {
+                    subagent_id: None,
+                    ..
+                }
+            )
+        })
+        .map(SessionEntry::id)
+        .collect();
+    assert_eq!(ids_after, ids_before);
+
+    // The rewritten file round-trips with the same shape.
+    let mut reloaded = SessionStore::new(&dir);
+    let path = reloaded.sessions_dir().join(format!("{session_id}.jsonl"));
+    let entries = reloaded.load_session(&path).unwrap();
+    assert_eq!(entries.len(), ids_before.len() + 1);
+    assert!(matches!(
+        &entries[compaction_pos],
+        SessionEntry::Compaction {
+            subagent_id: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn apply_compaction_clamps_cut_index() {
+    let dir = temp_dir();
+    let mut manager = session_with_history(&dir);
+    let first_message_id = manager.entries()[1].id();
+
+    // cut_index 0 clamps to 1: header stays first and unique, the
+    // compaction lands before the first message, first_kept is that
+    // message's id.
+    manager
+        .apply_compaction("summary at zero cut".to_string(), 0, 100)
+        .unwrap();
+    assert!(matches!(
+        manager.entries().first(),
+        Some(SessionEntry::Session { .. })
+    ));
+    assert_eq!(
+        manager
+            .entries()
+            .iter()
+            .filter(|e| matches!(e, SessionEntry::Session { .. }))
+            .count(),
+        1,
+        "header must appear exactly once"
+    );
+    assert!(matches!(
+        &manager.entries()[1],
+        SessionEntry::Compaction {
+            first_kept_entry_id,
+            ..
+        } if first_kept_entry_id == &first_message_id
+    ));
+
+    // A past-end cut is compact-all: first_kept is the "" sentinel and
+    // the compaction is appended after the preserved history.
+    manager
+        .apply_compaction(
+            "summary past end".to_string(),
+            manager.entries().len() + 5,
+            100,
+        )
+        .unwrap();
+    let last = manager.entries().last().unwrap();
+    assert!(matches!(
+        last,
+        SessionEntry::Compaction {
+            first_kept_entry_id,
+            ..
+        } if first_kept_entry_id.is_empty()
+    ));
+}
+
+#[test]
+fn build_context_last_compaction_only() {
+    let header = SessionEntry::new_session(
+        "session_1".to_string(),
+        "2024-01-01T00:00:00Z".to_string(),
+        "/cwd".to_string(),
+        "model".to_string(),
+        32768,
+    );
+    // Single compaction: summary injected, entries before first_kept skipped.
+    let mut single = vec![
+        header.clone(),
+        SessionEntry::new_message(None, AgentMessage::user("before cut".to_string())),
+    ];
+    let after_cut = SessionEntry::new_message(None, AgentMessage::user("after cut".to_string()));
+    let after_id = after_cut.id();
+    single.push(SessionEntry::new_compaction(
+        None,
+        "only summary".to_string(),
+        after_id,
+        100,
+    ));
+    single.push(after_cut);
+    let context = build_context_from_entries(&single);
+    assert_eq!(context.len(), 2, "summary + after-cut only: {context:?}");
+    assert!(context[0].content().contains("only summary"));
+    assert_eq!(context[1].content(), "after cut");
+
+    // Two compactions: only the last summary is injected and only its
+    // first_kept window is kept; earlier history and summaries vanish.
+    let mut two = vec![
+        header.clone(),
+        SessionEntry::new_message(None, AgentMessage::user("old question".to_string())),
+    ];
+    let mid_question =
+        SessionEntry::new_message(None, AgentMessage::user("mid question".to_string()));
+    two.push(SessionEntry::new_compaction(
+        None,
+        "summary one".to_string(),
+        mid_question.id(),
+        100,
+    ));
+    two.push(mid_question);
+    two.push(SessionEntry::new_message(
+        None,
+        AgentMessage::assistant("mid reply".to_string(), String::new(), Vec::new(), None),
+    ));
+    let new_question =
+        SessionEntry::new_message(None, AgentMessage::user("new question".to_string()));
+    two.push(SessionEntry::new_compaction(
+        None,
+        "summary two".to_string(),
+        new_question.id(),
+        100,
+    ));
+    two.push(new_question);
+    // A flagged re-prompt after the first-kept entry is context, not
+    // display-only: build_context must include it (display hides it).
+    two.push(SessionEntry::new_message(
+        None,
+        AgentMessage::user_reprompt(
+            "Continue the current task from where you left off.".to_string(),
+        ),
+    ));
+    let context = build_context_from_entries(&two);
+    assert_eq!(
+        context.len(),
+        3,
+        "last summary + new question + re-prompt: {context:?}"
+    );
+    assert!(context[0].content().contains("summary two"));
+    assert_eq!(context[1].content(), "new question");
+    assert!(context[2].content().contains("Continue the current task"));
+
+    // Orphaned first_kept (target dropped, e.g. by a loop cut): the
+    // post-compaction tail is emitted anyway, mirroring find_live_start.
+    let orphan = vec![
+        header.clone(),
+        SessionEntry::new_message(None, AgentMessage::user("before cut".to_string())),
+        SessionEntry::new_compaction(
+            None,
+            "orphan summary".to_string(),
+            "dropped-id".to_string(),
+            100,
+        ),
+        SessionEntry::new_message(None, AgentMessage::user("surviving prompt".to_string())),
+        SessionEntry::new_message(
+            None,
+            AgentMessage::assistant(
+                "surviving reply".to_string(),
+                String::new(),
+                Vec::new(),
+                None,
+            ),
+        ),
+    ];
+    let context = build_context_from_entries(&orphan);
+    assert_eq!(
+        context.len(),
+        3,
+        "orphan fallback keeps the tail: {context:?}"
+    );
+    assert!(context[0].content().contains("orphan summary"));
+    assert_eq!(context[1].content(), "surviving prompt");
+    assert_eq!(context[2].content(), "surviving reply");
+
+    // Compact-all last compaction: "" first_kept keeps only what follows it.
+    let compact_all = vec![
+        header.clone(),
+        SessionEntry::new_message(None, AgentMessage::user("old question".to_string())),
+        SessionEntry::new_compaction(None, "summary one".to_string(), String::new(), 100),
+        SessionEntry::new_message(None, AgentMessage::user("mid question".to_string())),
+        SessionEntry::new_compaction(None, "summary two".to_string(), String::new(), 100),
+        SessionEntry::new_message(None, AgentMessage::user("post-compaction turn".to_string())),
+    ];
+    let context = build_context_from_entries(&compact_all);
+    assert_eq!(
+        context.len(),
+        2,
+        "last summary + post-compaction turn only: {context:?}"
+    );
+    assert!(context[0].content().contains("summary two"));
+    assert_eq!(context[1].content(), "post-compaction turn");
+}
+
+#[test]
+fn apply_compaction_second_compaction_accounting() {
+    let dir = temp_dir();
+    let mut manager = session_with_history(&dir);
+    // First compaction: compact the first two turns, keep "kept prompt".
+    let cut = manager.entries().len() - 1;
+    let (tb1, ta1, mr1) = manager
+        .apply_compaction("summary one".to_string(), cut, 1000)
+        .unwrap();
+    assert_eq!(mr1, 4);
+    let compaction = manager
+        .entries()
+        .iter()
+        .find(|e| {
+            matches!(
+                e,
+                SessionEntry::Compaction {
+                    subagent_id: None,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    if let SessionEntry::Compaction { tokens_saved, .. } = compaction {
+        assert_eq!(*tokens_saved, tb1.saturating_sub(ta1));
+    } else {
+        unreachable!()
+    }
+
+    // A subagent assistant keeps its usage across compactions.
+    manager
+        .append_subagent_message("call-sub", None, assistant_with_usage("subagent reply"))
+        .unwrap();
+    manager
+        .append_message(None, AgentMessage::user("fourth prompt".to_string()))
+        .unwrap();
+    manager
+        .append_message(None, assistant_with_usage("fourth reply"))
+        .unwrap();
+
+    // Second compaction: only the live window (kept prompt + fourth turn)
+    // is summarized — already-compacted history is not recounted.
+    let cut = manager.entries().len() - 2; // the "fourth prompt" entry
+    let (_, _, mr2) = manager
+        .apply_compaction("summary two".to_string(), cut, 2000)
+        .unwrap();
+    assert_eq!(
+        mr2, 2,
+        "live window only: kept prompt + subagent message, not the first two turns"
+    );
+
+    for entry in manager.entries() {
+        if let SessionEntry::Message {
+            message: AgentMessage::Assistant { usage, .. },
+            subagent_id,
+            ..
+        } = entry
+        {
+            if subagent_id.is_some() {
+                assert!(usage.is_some(), "subagent usage must survive compaction");
+            } else {
+                assert!(usage.is_none(), "main assistant usage must be cleared");
+            }
+        }
+    }
+}
+
+#[test]
+fn list_sessions_first_genuine_prompt_after_compaction() {
+    let dir = temp_dir();
+    let mut manager = session_with_history(&dir);
+    // Compact everything, then persist a re-prompt as the next user entry.
+    manager
+        .apply_compaction("summary".to_string(), manager.entries().len(), 100)
+        .unwrap();
+    manager
+        .append_message(
+            None,
+            AgentMessage::user_reprompt(
+                "Continue the current task from where you left off.".to_string(),
+            ),
+        )
+        .unwrap();
+
+    let listed = SessionStore::new(&dir).list_sessions().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].first_message, "initial prompt",
+        "dialog preview must be the initial prompt, not the re-prompt"
+    );
+}
+
+#[test]
+fn list_sessions_skips_reprompt_first_user() {
+    let dir = temp_dir();
+    let reprompt = serde_json::json!({
+        "type": "message",
+        "id": "m1",
+        "parent_id": null,
+        "subagent_id": null,
+        "timestamp": "2025-01-02T09:00:00Z",
+        "message": {
+            "role": "user",
+            "content": "Continue the current task from where you left off.",
+            "reprompt": true,
+        },
+    })
+    .to_string();
+    write_raw_session(
+        &dir,
+        "reprompt-first",
+        "2025-01-02T08:00:00Z",
+        &[
+            reprompt,
+            user_msg_json("m2", "2025-01-02T10:00:00Z", "the real first prompt"),
+        ],
+    );
+    let listed = SessionStore::new(&dir).list_sessions().unwrap();
+    assert_eq!(listed[0].first_message, "the real first prompt");
 }

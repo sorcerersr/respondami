@@ -401,3 +401,38 @@ fn subagent_id_accessor_all_variants() {
     );
     assert_eq!(sub_comp.subagent_id(), Some("call-1"));
 }
+
+#[test]
+fn user_reprompt_roundtrip_and_omitted_when_false() {
+    let reprompt = AgentMessage::user_reprompt("continue".to_string());
+    let entry = SessionEntry::new_message(None, reprompt);
+    let json = serde_json::to_string(&entry).unwrap();
+    assert!(json.contains("\"reprompt\":true"), "json: {json}");
+    let decoded: SessionEntry = serde_json::from_str(&json).unwrap();
+    assert!(matches!(
+        &decoded,
+        SessionEntry::Message {
+            message: AgentMessage::User { reprompt: true, .. },
+            ..
+        }
+    ));
+
+    let plain = AgentMessage::user("hello".to_string());
+    let json = serde_json::to_string(&SessionEntry::new_message(None, plain)).unwrap();
+    assert!(!json.contains("reprompt"), "false flag omitted: {json}");
+
+    // Pre-flag JSONL (no `reprompt` field) deserializes as unflagged.
+    let legacy = r#"{"type":"message","id":"m1","parent_id":null,"subagent_id":null,"timestamp":"2025-01-01T00:00:00Z","message":{"role":"user","content":"old"}}"#;
+    let decoded: SessionEntry = serde_json::from_str(legacy).unwrap();
+    assert!(matches!(
+        &decoded,
+        SessionEntry::Message {
+            message: AgentMessage::User {
+                content,
+                reprompt: false,
+                ..
+            },
+            ..
+        } if content == "old"
+    ));
+}

@@ -654,3 +654,50 @@ fn subagent_card_height_is_header_plus_result() {
     };
     assert_eq!(card.height(80, &Theme::gh_dark()), 3);
 }
+
+#[test]
+fn display_adapter_reprompt_hidden_and_history_preserved() {
+    let adapter = SessionDisplayAdapter::new(false);
+    let entries = vec![
+        user_entry("initial prompt"),
+        SessionEntry::new_compaction(None, "summary one".to_string(), "kept-id".to_string(), 100),
+        SessionEntry::new_message(
+            None,
+            AgentMessage::user_reprompt(
+                "Continue the current task from where you left off.".to_string(),
+            ),
+        ),
+        SessionEntry::new_message(None, AgentMessage::user("kept prompt".to_string())),
+        SessionEntry::new_compaction(None, "summary two".to_string(), "post-id".to_string(), 100),
+        SessionEntry::new_message(
+            None,
+            AgentMessage::user_reprompt("loop recovery prompt".to_string()),
+        ),
+        SessionEntry::new_message(
+            None,
+            AgentMessage::user("post-compaction prompt".to_string()),
+        ),
+    ];
+
+    let messages = adapter.build_messages(&entries);
+    let user_texts: Vec<&str> = messages
+        .iter()
+        .filter_map(|m| match m {
+            ChatMessage::User(u) => Some(u.content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        user_texts,
+        vec!["initial prompt", "kept prompt", "post-compaction prompt"],
+        "re-prompts hidden, genuine history shown in order: {user_texts:?}"
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| matches!(m, ChatMessage::Compaction(_)))
+            .count(),
+        2,
+        "one compaction notice per compaction entry"
+    );
+}

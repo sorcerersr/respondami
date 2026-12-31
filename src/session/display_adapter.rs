@@ -163,10 +163,18 @@ impl SessionDisplayAdapter {
 
             if let SessionEntry::Message { message, .. } = entry {
                 match message {
-                    AgentMessage::User { content, .. } => {
-                        messages.push(ChatMessage::User(UserMessage {
-                            content: content.clone(),
-                        }));
+                    AgentMessage::User {
+                        content, reprompt, ..
+                    } => {
+                        // Re-prompts (compaction continuation, Stop-hook and
+                        // loop-recovery restarts) are behind-the-scenes: the
+                        // live view never showed a bubble for them, so resume
+                        // hides them too. They stay in history and context.
+                        if !reprompt {
+                            messages.push(ChatMessage::User(UserMessage {
+                                content: content.clone(),
+                            }));
+                        }
                     }
                     AgentMessage::Assistant {
                         content: blocks, ..
@@ -310,7 +318,7 @@ impl SessionDisplayAdapter {
         for entry in &entries[start..end] {
             if let SessionEntry::Message { message, .. } = entry {
                 match message {
-                    AgentMessage::User { content } if task.is_empty() => {
+                    AgentMessage::User { content, .. } if task.is_empty() => {
                         task = content.clone();
                     }
                     AgentMessage::Assistant {

@@ -1648,7 +1648,7 @@ fn context_too_small_to_compact(current_context: &[AgentMessage]) -> bool {
     // its presence shifts the live-window start by one, raising the floor.
     let prior_summary = matches!(
         current_context.get(1),
-        Some(AgentMessage::User { content })
+        Some(AgentMessage::User { content, .. })
             if content.starts_with("[Previous conversation summary]\n")
     );
     if prior_summary {
@@ -1743,7 +1743,7 @@ async fn compact_in_place(
     // (group[0]), so the offset is 1.
     let mut prior_summary = false;
     for msg in current_context.iter().skip(1) {
-        if let AgentMessage::User { content } = msg
+        if let AgentMessage::User { content, .. } = msg
             && let Some(prev_summary) = content.strip_prefix("[Previous conversation summary]\n")
         {
             // Prior in-place compaction: emit a Compaction entry so VCC

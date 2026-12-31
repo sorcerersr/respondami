@@ -183,7 +183,7 @@ fn estimate_message_tokens(msg: &AgentMessage, est: &TokenEstimator) -> u32 {
         AgentMessage::System { content } => {
             est.estimate_tokens("system") + est.estimate_tokens(content)
         }
-        AgentMessage::User { content } => {
+        AgentMessage::User { content, .. } => {
             est.estimate_tokens("user") + est.estimate_tokens(content)
         }
         AgentMessage::Assistant {

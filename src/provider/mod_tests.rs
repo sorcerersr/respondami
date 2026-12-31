@@ -67,6 +67,7 @@ fn agent_to_message_system() {
 fn agent_to_message_user() {
     let agent = AgentMessage::User {
         content: "user msg".to_string(),
+        reprompt: false,
     };
     let msg = agent_message_to_message(&agent);
     assert_eq!(msg.content(), "user msg");
