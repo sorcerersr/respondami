@@ -17,18 +17,48 @@ pub(crate) const MAX_LINE_CHARS: usize = 500;
 /// Fails before any walking so bad arguments never produce partial output.
 pub(crate) fn resolve_root(cwd: &Path, path_arg: Option<&str>) -> anyhow::Result<PathBuf> {
     let root = match path_arg {
-        Some(p) if Path::new(p).is_absolute() => PathBuf::from(p),
-        Some(p) => cwd.join(p),
+        Some(p) => resolve_candidate(cwd, p),
         None => cwd.to_path_buf(),
     };
-    match std::fs::metadata(&root) {
-        Ok(meta) if meta.is_dir() => Ok(root),
-        Ok(_) => Err(anyhow::anyhow!(
+    match classify_candidate(&root) {
+        Ok(PathKind::Dir) => Ok(root),
+        Ok(PathKind::File) => Err(anyhow::anyhow!(
             "Path is not a directory: {}",
             root.display()
         )),
+        Err(e) => Err(e),
+    }
+}
+
+/// Resolve a user-supplied path entry against `cwd` (absolute entries are
+/// kept as-is), without checking that it exists.
+pub(crate) fn resolve_candidate(cwd: &Path, entry: &str) -> PathBuf {
+    if Path::new(entry).is_absolute() {
+        PathBuf::from(entry)
+    } else {
+        cwd.join(entry)
+    }
+}
+
+/// Kind of an existing filesystem entry, for multi-target resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathKind {
+    File,
+    Dir,
+}
+
+/// Classify a resolved candidate as a file or directory, naming it in
+/// errors, mirroring `resolve_root`'s messages.
+pub(crate) fn classify_candidate(candidate: &Path) -> anyhow::Result<PathKind> {
+    match std::fs::metadata(candidate) {
+        Ok(meta) if meta.is_file() => Ok(PathKind::File),
+        Ok(meta) if meta.is_dir() => Ok(PathKind::Dir),
+        Ok(_) => Err(anyhow::anyhow!(
+            "Path is neither a file nor a directory: {}",
+            candidate.display()
+        )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err(anyhow::anyhow!("Path not found: {}", root.display()))
+            Err(anyhow::anyhow!("Path not found: {}", candidate.display()))
         }
         Err(e) => Err(anyhow::anyhow!("Failed to access path: {e}")),
     }
@@ -62,8 +92,10 @@ pub(crate) fn build_walker(root: &Path, hidden: bool) -> WalkBuilder {
 /// Display path for a search result: relative to the search root when
 /// possible, absolute otherwise.
 pub(crate) fn display_path(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .map_or_else(|_| path.display().to_string(), |rel| rel.display().to_string())
+    path.strip_prefix(root).map_or_else(
+        |_| path.display().to_string(),
+        |rel| rel.display().to_string(),
+    )
 }
 
 /// Truncate a single rendered line to [`MAX_LINE_CHARS`] characters.
@@ -107,7 +139,9 @@ pub(crate) fn parse_optional_integral(
     {
         return Ok(Some(f as u64));
     }
-    Err(anyhow::anyhow!("{key} must be a non-negative integer, got {v}"))
+    Err(anyhow::anyhow!(
+        "{key} must be a non-negative integer, got {v}"
+    ))
 }
 
 /// Parse `max_results` with a default and a hard cap; `0` and values above
