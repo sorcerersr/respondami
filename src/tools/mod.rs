@@ -49,7 +49,7 @@ impl CancelGuard {
 mod activate_skill;
 mod bash;
 mod edit;
-mod edit_diff;
+pub(crate) mod edit_diff;
 mod file_queue;
 mod find;
 mod grep;
@@ -86,11 +86,11 @@ mod grep_tests;
 #[cfg(test)]
 mod ls_tests;
 #[cfg(test)]
-mod search_common_tests;
-#[cfg(test)]
 mod mod_tests;
 #[cfg(test)]
 mod rtk_tests;
+#[cfg(test)]
+mod search_common_tests;
 
 /// The output of a tool execution.
 ///

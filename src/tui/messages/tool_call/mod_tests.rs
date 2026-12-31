@@ -6,7 +6,11 @@ use super::{
     ReadToolCall, ToolCallMessage, ToolCallRender, ToolCallVariant, TruncCut, WriteToolCall,
     build_tool_call_variant, header_row, trunc_cut_for,
 };
+use crate::agent::token_estimation::TokenEstimator;
 use crate::tui::theme::Theme;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Color;
 use ratatui_md::HeightAware;
 
 // ---------------------------------------------------------------------------
@@ -928,4 +932,175 @@ fn edit_from_args_plain_error() {
     let edit = EditToolCall::from_args("oldText not found", true, false, Some(&args), false);
     assert!(edit.has_error);
     assert!(!edit.cancelled);
+}
+
+// ---------------------------------------------------------------------------
+// Edit diff cards: colours, gutter, truncation, height lockstep
+// ---------------------------------------------------------------------------
+
+fn edit_diff_card(result: &str, expanded: bool) -> ToolCallMessage {
+    let args = serde_json::json!({
+        "path": "src/main.rs",
+        "edits": [{"oldText": "old", "newText": "new"}]
+    });
+    ToolCallMessage {
+        variant: build_tool_call_variant("edit", result, false, false, Some(args), None, expanded),
+    }
+}
+
+fn render_card(msg: &ToolCallMessage, width: u16, height: u16) -> Buffer {
+    let area = Rect::new(0, 0, width, height);
+    let mut buf = Buffer::empty(area);
+    msg.render_into(
+        area,
+        &mut buf,
+        &Theme::gh_dark(),
+        false,
+        &TokenEstimator::heuristic(),
+    );
+    buf
+}
+
+fn buffer_text(buf: &Buffer) -> String {
+    (0..buf.area.height)
+        .map(|y| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Foreground of the first cell of the row containing `needle`.
+fn row_fg(buf: &Buffer, needle: &str) -> Option<Color> {
+    for y in 0..buf.area.height {
+        let row: String = (0..buf.area.width)
+            .map(|x| buf[(x, y)].symbol().to_string())
+            .collect();
+        if let Some(col) = row.find(needle) {
+            return Some(buf[(col as u16, y)].fg);
+        }
+    }
+    None
+}
+
+#[test]
+fn edit_diff_card_colours_and_gutter() {
+    let result = "Successfully replaced 1 block(s) in src/main.rs.\n\n\
+--- a/src/main.rs\n+++ b/src/main.rs\n@@ -41,2 +42,2 @@\n ctx line\n-old\n+new\n";
+    let msg = edit_diff_card(result, true);
+    let theme = Theme::gh_dark();
+    let buf = render_card(&msg, 80, 20);
+    let text = buffer_text(&buf);
+    assert!(text.contains("42  ctx line"), "context gutter: {text}");
+    assert!(text.contains("43 +new"), "add gutter: {text}");
+    assert_eq!(row_fg(&buf, "+new"), Some(theme.diff_add));
+    assert_eq!(row_fg(&buf, "-old"), Some(theme.diff_remove));
+    assert_eq!(row_fg(&buf, "ctx line"), Some(theme.text_muted));
+    assert_eq!(row_fg(&buf, "@@"), Some(theme.text_muted));
+}
+
+#[test]
+fn edit_diff_card_height_matches_render() {
+    // 4 diff lines (hunk, context, -old, +new) + meta = 5 content lines.
+    let result = "Successfully replaced 1 block(s) in src/main.rs.\n\n\
+@@ -41,2 +42,2 @@\n ctx line\n-old\n+new\n";
+    let msg = edit_diff_card(result, true);
+    assert_eq!(msg.height(80, &dummy_theme()), 7);
+    let buf = render_card(&msg, 80, 7);
+    assert!(
+        buffer_text(&buf).contains("(1 edit(s))"),
+        "meta row must fit at computed height"
+    );
+
+    // Fallback card: 2 edit lines + meta = 3 content lines.
+    let fallback = edit_diff_card(
+        "Successfully replaced 1 block(s) in src/main.rs.\n\nEdits applied to src/main.rs",
+        true,
+    );
+    assert_eq!(fallback.height(80, &dummy_theme()), 5);
+}
+
+#[test]
+fn edit_diff_card_truncation_tail_and_collapse() {
+    let mut diff = String::from("@@ -1,15 +1,15 @@\n");
+    for i in 0..15 {
+        diff.push_str(&format!(" ctx {i}\n"));
+    }
+    let result = format!("Successfully replaced 1 block(s) in src/main.rs.\n\n{diff}");
+    // Expanded: summary + last 10 diff lines + meta = 12 content lines.
+    let expanded = edit_diff_card(&result, true);
+    assert_eq!(expanded.height(80, &dummy_theme()), 14);
+    let buf = render_card(&expanded, 80, 14);
+    let text = buffer_text(&buf);
+    assert!(text.contains("... (6 lines above)"), "tail summary: {text}");
+    assert!(text.contains("ctx 14"), "last line visible: {text}");
+    assert!(!text.contains("ctx 0"), "first line cut: {text}");
+
+    // Collapsed: header only.
+    let collapsed = edit_diff_card(&result, false);
+    assert_eq!(collapsed.height(80, &dummy_theme()), 3);
+}
+
+/// Fallback (args-based) cards truncate and collapse like parsed diffs.
+#[test]
+fn edit_fallback_card_truncation_tail_and_collapse() {
+    let old_text = (0..8).fold(String::new(), |mut s, i| {
+        s.push_str(&format!("old {i}\n"));
+        s
+    });
+    let new_text = (0..7).fold(String::new(), |mut s, i| {
+        s.push_str(&format!("new {i}\n"));
+        s
+    });
+    let args = serde_json::json!({
+        "path": "src/main.rs",
+        "edits": [{"oldText": old_text, "newText": new_text}]
+    });
+    let make = |expanded: bool| ToolCallMessage {
+        variant: build_tool_call_variant(
+            "edit",
+            "Successfully replaced 1 block(s) in src/main.rs.\n\nEdits applied to src/main.rs",
+            false,
+            false,
+            Some(args.clone()),
+            None,
+            expanded,
+        ),
+    };
+    // 15 fallback lines: expanded shows summary + last 10 + meta = 12.
+    let expanded = make(true);
+    assert_eq!(expanded.height(80, &dummy_theme()), 14);
+    let buf = render_card(&expanded, 80, 14);
+    let text = buffer_text(&buf);
+    assert!(text.contains("... (5 lines above)"), "tail summary: {text}");
+    assert!(
+        text.contains("+new 6"),
+        "last fallback line visible: {text}"
+    );
+    assert!(!text.contains("-old 0"), "first fallback line cut: {text}");
+
+    let collapsed = make(false);
+    assert_eq!(collapsed.height(80, &dummy_theme()), 3);
+}
+
+#[test]
+fn edit_diff_card_error_uses_plain_path() {
+    let args = serde_json::json!({"path": "src/main.rs"});
+    let msg = ToolCallMessage {
+        variant: build_tool_call_variant(
+            "edit",
+            "oldText not found",
+            true,
+            false,
+            Some(args),
+            None,
+            true,
+        ),
+    };
+    let buf = render_card(&msg, 80, 10);
+    let text = buffer_text(&buf);
+    assert!(text.contains("Failed to edit src/main.rs"), "{text}");
+    assert!(text.contains("⚠ oldText not found"), "{text}");
 }
