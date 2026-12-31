@@ -231,7 +231,7 @@ pub fn dark_theme() -> Theme {
         tool_write: Color::Rgb(0x3f, 0xb9, 0x50),        // terminal.ansi.green
         tool_edit: Color::Rgb(0xd2, 0x99, 0x22),         // terminal.ansi.yellow
         tool_bash: Color::Rgb(0x79, 0xc0, 0xff),         // terminal.ansi.bright_blue
-        tool_grep: Color::Rgb(0xbc, 0x8c, 0xff),         // terminal.ansi.magenta
+        tool_grep: Color::Rgb(0xd7, 0x8b, 0x77),         // midpoint of tool_find and tool_ls
         tool_find: Color::Rgb(0xd2, 0xa8, 0xc6),         // terminal.ansi.pink
         tool_ls: Color::Rgb(0xdb, 0x6d, 0x28),           // terminal.ansi.orange
         tool_error: Color::Rgb(0xff, 0x7b, 0x72),        // terminal.ansi.red

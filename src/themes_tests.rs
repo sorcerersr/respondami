@@ -170,7 +170,7 @@ fn dark_builtin_matches_zed_mapping() {
     assert_eq!(dark.tool_write, Color::Rgb(0x3f, 0xb9, 0x50));
     assert_eq!(dark.tool_edit, Color::Rgb(0xd2, 0x99, 0x22));
     assert_eq!(dark.tool_bash, Color::Rgb(0x79, 0xc0, 0xff));
-    assert_eq!(dark.tool_grep, Color::Rgb(0xbc, 0x8c, 0xff));
+    assert_eq!(dark.tool_grep, Color::Rgb(0xd7, 0x8b, 0x77));
     assert_eq!(dark.tool_find, Color::Rgb(0xd2, 0xa8, 0xc6));
     assert_eq!(dark.tool_ls, Color::Rgb(0xdb, 0x6d, 0x28));
     assert_eq!(dark.tool_error, Color::Rgb(0xff, 0x7b, 0x72));
@@ -198,7 +198,7 @@ fn dark_builtin_matches_zed_mapping() {
 fn gh_dark_search_tool_colors() {
     use crate::tui::theme::Theme;
     let gh_dark = Theme::gh_dark();
-    assert_eq!(gh_dark.tool_grep, Color::Rgb(0xb0, 0x83, 0xf0));
+    assert_eq!(gh_dark.tool_grep, Color::Rgb(0xd7, 0x8b, 0x77));
     assert_eq!(gh_dark.tool_find, Color::Rgb(0xd2, 0xa8, 0xc6));
     assert_eq!(gh_dark.tool_ls, Color::Rgb(0xdb, 0x6d, 0x28));
 }
