@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Breaking
+
+- Planning hook renamed `enforce_2action` → `enforce_planning_update` (rule: “2-Action Rule” → “Planning Update Rule"); no alias — skills copied from a previous build still using `enforce_2action` warn (`unknown native fn`) and skip the `PreToolUse` hook.
+
 ## [0.6.0] - 2026-12-29
 
 ### Highlights

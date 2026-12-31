@@ -724,7 +724,7 @@ fn dispatch_native(hook: &Hook, context: &HookContext) -> crate::planning::HookO
     };
     match fn_ {
         super::NativeHookFn::EmitFile => emit_file(&hook.native_args, &context.cwd),
-        super::NativeHookFn::Enforce2Action => crate::planning::enforce_2action(
+        super::NativeHookFn::EnforcePlanningUpdate => crate::planning::enforce_planning_update(
             &context.cwd,
             context.tool_name.as_deref(),
             context.tool_input.as_ref(),

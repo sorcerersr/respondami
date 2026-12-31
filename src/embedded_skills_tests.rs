@@ -56,6 +56,15 @@ fn embedded_implement_has_native_hooks() {
         assert_eq!(hook.kind, crate::hooks::HookKind::Native);
         assert!(hook.native_fn.is_some(), "hook missing native_fn");
     }
+    let pre_tool = implement
+        .hooks
+        .iter()
+        .find(|h| h.event == crate::hooks::HookEvent::PreToolUse)
+        .expect("implement PreToolUse hook");
+    assert_eq!(
+        pre_tool.native_fn,
+        Some(crate::hooks::NativeHookFn::EnforcePlanningUpdate)
+    );
 }
 
 #[test]

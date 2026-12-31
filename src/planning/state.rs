@@ -63,7 +63,7 @@ impl ResolvedPlan {
     }
 }
 
-/// The 2-Action counters for a plan, loaded from `.hook_state`.
+/// The planning-update counters for a plan, loaded from `.hook_state`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HookState {
     pub read_count: u32,

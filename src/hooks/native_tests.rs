@@ -134,14 +134,31 @@ hooks:
   PreToolUse:
     - hooks:
         - type: native
-          fn: enforce_2action
+          fn: enforce_planning_update
 ";
     let (hooks, warnings) = crate::skills::parse_hooks_field(yaml);
     assert!(warnings.is_empty(), "warnings: {warnings:?}");
     assert_eq!(hooks.len(), 1);
     assert_eq!(hooks[0].event, HookEvent::PreToolUse);
     assert_eq!(hooks[0].kind, HookKind::Native);
-    assert_eq!(hooks[0].native_fn, Some(NativeHookFn::Enforce2Action));
+    assert_eq!(hooks[0].native_fn, Some(NativeHookFn::EnforcePlanningUpdate));
+}
+
+#[test]
+fn native_fn_from_name_old_name_is_dropped() {
+    assert_eq!(crate::skills::native_fn_from_name("enforce_2action"), None);
+    assert_eq!(
+        crate::skills::native_fn_from_name("enforce_planning_update"),
+        Some(NativeHookFn::EnforcePlanningUpdate)
+    );
+}
+
+#[test]
+fn native_fn_display_enforce_planning_update() {
+    assert_eq!(
+        crate::hooks::native_fn_display(&NativeHookFn::EnforcePlanningUpdate),
+        "enforce_planning_update"
+    );
 }
 
 #[test]

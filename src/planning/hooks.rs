@@ -1,4 +1,4 @@
-//! The three native planning hooks: `enforce_2action`, `gate_stop`,
+//! The three native planning hooks: `enforce_planning_update`, `gate_stop`,
 //! `inject_plan`.
 //!
 //! These port the shell scripts `enforce-2action.sh`, `gate-stop.sh`, and
@@ -60,7 +60,7 @@ impl HookOutcome {
     }
 }
 
-/// The 2-Action thresholds (defaults; the shell overrode via env, but the
+/// The Planning Update Rule thresholds (defaults; the shell overrode via env, but the
 /// native path uses fixed defaults).
 const N_READ: u32 = 4;
 const N_WRITE: u32 = 2;
@@ -69,12 +69,12 @@ const N_BASH: u32 = 6;
 /// The planning-file basenames.
 const PLANNING_FILES: [&str; 3] = ["task_plan.md", "findings.md", "progress.md"];
 
-/// `enforce_2action`: the `PreToolUse` 2-Action Rule hook.
+/// `enforce_planning_update`: the `PreToolUse` Planning Update Rule hook.
 ///
 /// `tool_name` and `tool_input` come from the hook context. Returns `Allow`
 /// when there is no active plan or the action is exempt.
 #[must_use]
-pub fn enforce_2action(
+pub fn enforce_planning_update(
     cwd: &Path,
     tool_name: Option<&str>,
     tool_input: Option<&serde_json::Value>,
@@ -103,7 +103,7 @@ pub fn enforce_2action(
     // 4. Threshold check → block with a concrete reason + plan smart head.
     if state.read_count >= N_READ || state.write_count >= N_WRITE || state.bash_count >= N_BASH {
         let reason = format!(
-            "2-Action Rule: persist your findings to findings.md and update task_plan.md/progress.md before continuing. (read_count={}/{} , write_count={}/{} , bash_count={}/{})",
+            "Planning Update Rule: persist your findings to findings.md and update task_plan.md/progress.md before continuing. (read_count={}/{} , write_count={}/{} , bash_count={}/{})",
             state.read_count, N_READ, state.write_count, N_WRITE, state.bash_count, N_BASH
         );
         let head = smart_head(cwd);

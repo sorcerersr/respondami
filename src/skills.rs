@@ -242,7 +242,7 @@ fn extract_body(content: &str) -> String {
 pub(crate) fn native_fn_from_name(name: &str) -> Option<NativeHookFn> {
     match name {
         "emit_file" => Some(NativeHookFn::EmitFile),
-        "enforce_2action" => Some(NativeHookFn::Enforce2Action),
+        "enforce_planning_update" => Some(NativeHookFn::EnforcePlanningUpdate),
         "gate_stop" => Some(NativeHookFn::GateStop),
         "inject_plan" => Some(NativeHookFn::InjectPlan),
         _ => None,

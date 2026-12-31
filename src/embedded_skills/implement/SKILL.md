@@ -1,11 +1,11 @@
 ---
 name: implement
-description: "Use when implementing a feature or design: creates a persistent task plan (task_plan.md, findings.md, progress.md) under .respondami/planning/ and enforces the 2-Action Rule, phase gates, and a stop gate via native plan_* tools and hooks. Activate with `activate_skill` before any multi-step implementation."
+description: "Use when implementing a feature or design: creates a persistent task plan (task_plan.md, findings.md, progress.md) under .respondami/planning/ and enforces the Planning Update Rule, phase gates, and a stop gate via native plan_* tools and hooks. Activate with `activate_skill` before any multi-step implementation."
 hooks:
   PreToolUse:
     - hooks:
         - type: native
-          fn: enforce_2action
+          fn: enforce_planning_update
   Stop:
     - hooks:
         - type: native
@@ -22,10 +22,10 @@ Work like Manus: use persistent markdown files as your "working memory on disk."
 
 ## Respondami notes
 
-The lifecycle hooks declared in this skill's frontmatter are native (no shell). They are side-effects and vetoes; the model-bound output is the plan injection, which fires at compaction and — less frequently — on a 2-Action block or Stop veto:
+The lifecycle hooks declared in this skill's frontmatter are native (no shell). They are side-effects and vetoes; the model-bound output is the plan injection, which fires at compaction and — less frequently — on a Planning Update Rule block or Stop veto:
 
-- **2-Action Rule enforcement (PreToolUse):** the native `enforce_2action` hook keeps per-plan read/write/bash counters and blocks the model from burning through 4 reads, 2 writes, or 6 bash calls without persisting findings to `findings.md` first. Writing to a planning file resets all three counters. This is the mechanism that breaks the analyze/compaction loop: analysis is written to disk before it can be compacted away. The counter state lives in `.respondami/planning/<active-plan>/.hook_state` and is fail-open (a corrupt or missing state file never blocks). **Bash calls invoking the `plan_*` management tools are exempt** — `plan_init`, `plan_resolve`, `plan_set_active`, `plan_check`, `plan_attest` are never counted, never blocked, and never reset: plan management must always be possible, and a new plan starts with a fresh counter. **On a block, the message also carries the plan's smart head** (plan dir + goal + status rollup + current phase) so the model has its bearings when it is forced to update the plan.
-- **Plan injection at compaction (PreCompact):** before compaction, the full `task_plan.md` (plus the head of `findings.md`) is emitted between `===BEGIN PLAN DATA===` / `===END PLAN DATA===` markers; Respondami appends it to the compaction summary, so the plan survives compaction verbatim. There is no per-turn or per-tool plan injection — the plan is otherwise read explicitly when the PHASE GATE or an error requires it, and the smart head is injected only on a 2-Action block or Stop veto.
+- **Planning Update Rule enforcement (PreToolUse):** the native `enforce_planning_update` hook keeps per-plan read/write/bash counters and blocks the model from burning through 4 reads, 2 writes, or 6 bash calls without persisting findings to `findings.md` first. Writing to a planning file resets all three counters. This is the mechanism that breaks the analyze/compaction loop: analysis is written to disk before it can be compacted away. The counter state lives in `.respondami/planning/<active-plan>/.hook_state` and is fail-open (a corrupt or missing state file never blocks). **Bash calls invoking the `plan_*` management tools are exempt** — `plan_init`, `plan_resolve`, `plan_set_active`, `plan_check`, `plan_attest` are never counted, never blocked, and never reset: plan management must always be possible, and a new plan starts with a fresh counter. **On a block, the message also carries the plan's smart head** (plan dir + goal + status rollup + current phase) so the model has its bearings when it is forced to update the plan.
+- **Plan injection at compaction (PreCompact):** before compaction, the full `task_plan.md` (plus the head of `findings.md`) is emitted between `===BEGIN PLAN DATA===` / `===END PLAN DATA===` markers; Respondami appends it to the compaction summary, so the plan survives compaction verbatim. There is no per-turn or per-tool plan injection — the plan is otherwise read explicitly when the PHASE GATE or an error requires it, and the smart head is injected only on a Planning Update Rule block or Stop veto.
 - **Completion gate (Stop):** at turn end, if the active plan has incomplete phases, the stop is vetoed with a concrete reason — the model must finish the current phase and update the planning files before it can stop. Phases marked `blocked` (waiting on the user) count as stoppable. No plan → no veto. **On a veto, the message also carries the plan's smart head** (plan dir + goal + status rollup + current phase) so the model knows which phase to finish and what it involves.
 
 ## FIRST: Restore Context
@@ -85,11 +85,11 @@ Filesystem = Disk (persistent, unlimited)
 
 Never start a complex task without `task_plan.md`. Non-negotiable.
 
-### 2. The 2-Action Rule
+### 2. The Planning Update Rule
 
 > "After every 2 view/browser/search operations, IMMEDIATELY save key findings to text files."
 
-This prevents visual/multimodal information from being lost.
+This prevents visual/multimodal information from being lost. The native `enforce_planning_update` hook enforces the same obligation with concrete counters — 4 reads, 2 writes, or 6 bash calls, reset by writing a planning file — and its block message is authoritative when the two disagree.
 
 ### 3. Read Before Decide
 
@@ -215,7 +215,7 @@ AFTER 3 FAILURES: Escalate to User
 | Starting new phase    | Read plan/findings      | Re-orient if context stale    |
 | Error occurred        | Read relevant file      | Need current state to fix     |
 | Resuming after gap    | Read all planning files | Recover state                 |
-| Third-party API verification | `research` subagent, then write the answer to `findings.md` | The research churn stays out of this context; the answer is persisted per the 2-Action Rule |
+| Third-party API verification | `research` subagent, then write the answer to `findings.md` | The research churn stays out of this context; the answer is persisted per the Planning Update Rule |
 
 ## The 5-Question Reboot Test
 

@@ -83,7 +83,7 @@ pub fn register_skill_hooks(registry: &mut HookRegistry, skill: &Skill) {
 fn native_fn_display(fn_name: &NativeHookFn) -> &'static str {
     match fn_name {
         NativeHookFn::EmitFile => "emit_file",
-        NativeHookFn::Enforce2Action => "enforce_2action",
+        NativeHookFn::EnforcePlanningUpdate => "enforce_planning_update",
         NativeHookFn::GateStop => "gate_stop",
         NativeHookFn::InjectPlan => "inject_plan",
     }

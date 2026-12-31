@@ -2,7 +2,7 @@
 //!
 //! Replaces the eight `planning-with-files` shell scripts with native Rust.
 //! Exposes the public fns (`init_session`, `resolve_plan_dir`,
-//! `check_complete`, `enforce_2action`, `gate_stop`, `inject_plan`,
+//! `check_complete`, `enforce_planning_update`, `gate_stop`, `inject_plan`,
 //! `attest_plan`, `set_active_plan`), the five `plan_*` tool handlers, and the
 //! `current_phase` pair for the status bar.
 //!
@@ -20,7 +20,7 @@ pub mod tools;
 
 pub use attest::{AttestMode, attest_plan};
 pub use check::{StatusCounts, check_complete, parse_status_counts, status_summary};
-pub use hooks::{HookOutcome, enforce_2action, gate_stop, inject_plan};
+pub use hooks::{HookOutcome, enforce_planning_update, gate_stop, inject_plan};
 pub use init::{InitResult, init_session, slugify};
 pub use phase::{PhasePair, current_phase};
 pub use set_active::set_active_plan;
