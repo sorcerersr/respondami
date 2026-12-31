@@ -2,8 +2,8 @@
 //!
 //! Two built-in themes ship with the binary (`default` = the historical
 //! gh-dark colors, `dark` = the Zed GitHub Dark theme adapted to respondami's
-//! 34 color fields). User themes live in `<config_dir>/themes/*.json` and use
-//! a strict native format: 35 required fields (`name` plus the 34 colors as
+//! 37 color fields). User themes live in `<config_dir>/themes/*.json` and use
+//! a strict native format: 38 required fields (`name` plus the 37 colors as
 //! `#rrggbb` hex strings). A malformed user file never breaks the list — it
 //! becomes a [`ThemeEntry`] with an `error` set and is shown (unselectable)
 //! in the theme dialog.
@@ -78,7 +78,7 @@ pub(crate) fn parse_hex_color(s: &str) -> Result<Color, String> {
     Ok(Color::Rgb(r, g, b))
 }
 
-/// Strict on-disk format for a user theme file: `name` plus all 34 color
+/// Strict on-disk format for a user theme file: `name` plus all 37 color
 /// fields, no unknown fields allowed.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,6 +101,9 @@ struct UserThemeFile {
     tool_write: HexColor,
     tool_edit: HexColor,
     tool_bash: HexColor,
+    tool_grep: HexColor,
+    tool_find: HexColor,
+    tool_ls: HexColor,
     tool_error: HexColor,
     diff_add: HexColor,
     diff_remove: HexColor,
@@ -140,6 +143,9 @@ impl UserThemeFile {
             tool_write,
             tool_edit,
             tool_bash,
+            tool_grep,
+            tool_find,
+            tool_ls,
             tool_error,
             diff_add,
             diff_remove,
@@ -177,6 +183,9 @@ impl UserThemeFile {
             tool_write: tool_write.0,
             tool_edit: tool_edit.0,
             tool_bash: tool_bash.0,
+            tool_grep: tool_grep.0,
+            tool_find: tool_find.0,
+            tool_ls: tool_ls.0,
             tool_error: tool_error.0,
             diff_add: diff_add.0,
             diff_remove: diff_remove.0,
@@ -199,7 +208,7 @@ impl UserThemeFile {
 }
 
 /// The built-in `dark` theme: the Zed "GitHub Dark Default" theme
-/// (`githubdarktheme.json`) hand-mapped onto respondami's 35 fields.
+/// (`githubdarktheme.json`) hand-mapped onto respondami's 37 fields.
 /// See `docs/plans/2026-12-16-themes-design.md` for the key-by-key mapping.
 #[must_use]
 pub fn dark_theme() -> Theme {
@@ -222,6 +231,9 @@ pub fn dark_theme() -> Theme {
         tool_write: Color::Rgb(0x3f, 0xb9, 0x50),        // terminal.ansi.green
         tool_edit: Color::Rgb(0xd2, 0x99, 0x22),         // terminal.ansi.yellow
         tool_bash: Color::Rgb(0x79, 0xc0, 0xff),         // terminal.ansi.bright_blue
+        tool_grep: Color::Rgb(0xbc, 0x8c, 0xff),         // terminal.ansi.magenta
+        tool_find: Color::Rgb(0xd2, 0xa8, 0xc6),         // terminal.ansi.pink
+        tool_ls: Color::Rgb(0xdb, 0x6d, 0x28),           // terminal.ansi.orange
         tool_error: Color::Rgb(0xff, 0x7b, 0x72),        // terminal.ansi.red
         diff_add: Color::Rgb(0x3f, 0xb9, 0x50),          // terminal.ansi.green
         diff_remove: Color::Rgb(0xff, 0x7b, 0x72),       // terminal.ansi.red

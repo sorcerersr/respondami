@@ -181,6 +181,66 @@ fn outcome_token_table() {
             false,
             "3 edits",
         ),
+        // grep: header count, singularized, file count dropped.
+        (
+            "grep",
+            "1 match in 1 file\na.txt:1:needle",
+            false,
+            false,
+            "1 match",
+        ),
+        (
+            "grep",
+            "12 matches in 3 files\na.txt:1:x\nb.txt:2:y",
+            false,
+            false,
+            "12 matches",
+        ),
+        // Cap-hint lines after the header do not affect the token.
+        (
+            "grep",
+            "2 matches in 1 file\na.txt:1:x\na.txt:2:y\n\nResults capped at 2 matches",
+            false,
+            false,
+            "2 matches",
+        ),
+        ("grep", "No matches found", false, false, "no matches"),
+        // The IO-warning variant keeps the first line, hence the token.
+        (
+            "grep",
+            "No matches found\n\n[Warning: some files could not be read.]",
+            false,
+            false,
+            "no matches",
+        ),
+        // find: count headers pass through; empty maps to `no files`.
+        ("find", "1 file\na.txt", false, false, "1 file"),
+        ("find", "2 files\na\nb", false, false, "2 files"),
+        ("find", "1 directory\nsub", false, false, "1 directory"),
+        (
+            "find",
+            "3 directories\nsub\n",
+            false,
+            false,
+            "3 directories",
+        ),
+        ("find", "1 entry\nx", false, false, "1 entry"),
+        ("find", "No files found", false, false, "no files"),
+        // ls: count headers pass through; empty maps to `empty`.
+        ("ls", "1 entry\nfoo\tfile\t1 B", false, false, "1 entry"),
+        ("ls", "7 entries\na\tb\n", false, false, "7 entries"),
+        ("ls", "Directory is empty", false, false, "empty"),
+        (
+            "ls",
+            "Directory is empty\n\n[Warning: some entries could not be read.]",
+            false,
+            false,
+            "empty",
+        ),
+        // Malformed headers fall back to the line count.
+        ("grep", "many matches", false, false, "1 line"),
+        ("find", "files found", false, false, "1 line"),
+        ("ls", "Directory is emptyish", false, false, "1 line"),
         // Unknown tool → line-count fallback.
         ("frobnicate", "one\ntwo\nthree", false, false, "3 lines"),
         // Degenerate inputs.
@@ -212,6 +272,13 @@ fn outcome_token_error_wins_over_parsed() {
         outcome_token("read", "Showing lines 1-9 of 9:", true, true),
         "cancelled"
     );
+    // The search tools follow the same precedence over their headers.
+    assert_eq!(
+        outcome_token("grep", "3 matches in 1 file", true, false),
+        "error"
+    );
+    assert_eq!(outcome_token("find", "2 files", false, true), "cancelled");
+    assert_eq!(outcome_token("ls", "2 entries", true, true), "cancelled");
 }
 
 // ---------------------------------------------------------------------------

@@ -35,7 +35,7 @@ only the built-ins are listed.
 
 ## Theme File Format
 
-A theme file is JSON with exactly **35 required fields**: `name` plus the 34
+A theme file is JSON with exactly **38 required fields**: `name` plus the 37
 semantic color fields. Every color is a `#rrggbb` hex string (e.g. `"#0d1117"`).
 The format is strict:
 
@@ -83,6 +83,9 @@ Fields are named by usage (semantic roles), not by color.
 | `tool_write` | Write tool call header. |
 | `tool_edit` | Edit tool call header. |
 | `tool_bash` | Bash tool call header. |
+| `tool_grep` | Grep tool call header. |
+| `tool_find` | Find tool call header. |
+| `tool_ls` | Ls tool call header. |
 | `tool_error` | Failed tool call header. |
 | `diff_add` | Added lines in diffs. |
 | `diff_remove` | Removed lines in diffs. |
@@ -140,6 +143,9 @@ Fields are named by usage (semantic roles), not by color.
   "tool_write": "#859900",
   "tool_edit": "#b58900",
   "tool_bash": "#268bd2",
+  "tool_grep": "#6c71c4",
+  "tool_find": "#d2a8c6",
+  "tool_ls": "#db6d28",
   "tool_error": "#dc322f",
   "diff_add": "#859900",
   "diff_remove": "#dc322f",

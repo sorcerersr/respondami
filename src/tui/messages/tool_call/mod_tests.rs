@@ -3,8 +3,8 @@
 
 use super::{
     BashToolCall, BashToolCall as BashTC, EditToolCall, MAX_CONTENT_LINES, NestedToolCall,
-    ReadToolCall, ToolCallMessage, ToolCallRender, ToolCallVariant, WriteToolCall,
-    build_tool_call_variant, header_row,
+    ReadToolCall, ToolCallMessage, ToolCallRender, ToolCallVariant, TruncCut, WriteToolCall,
+    build_tool_call_variant, header_row, trunc_cut_for,
 };
 use crate::tui::theme::Theme;
 use ratatui_md::HeightAware;
@@ -343,6 +343,51 @@ fn extract_pending_target_write() {
 }
 
 #[test]
+fn extract_pending_target_search_tools() {
+    // grep/find show the pattern, ls shows the path.
+    assert_eq!(
+        ToolCallMessage::extract_pending_target("grep", &serde_json::json!({"pattern": "fixme"})),
+        "fixme"
+    );
+    assert_eq!(
+        ToolCallMessage::extract_pending_target("find", &serde_json::json!({"pattern": "**/*.rs"})),
+        "**/*.rs"
+    );
+    assert_eq!(
+        ToolCallMessage::extract_pending_target("ls", &serde_json::json!({"path": "src/tools"})),
+        "src/tools"
+    );
+    // Absent, empty, or non-string arguments yield "" (bare header name),
+    // not "unknown": the search tools have no default target.
+    for (name, args) in [
+        ("grep", serde_json::json!({})),
+        ("grep", serde_json::json!({"pattern": ""})),
+        ("grep", serde_json::json!({"pattern": 42})),
+        ("find", serde_json::json!({})),
+        ("find", serde_json::json!({"pattern": ""})),
+        ("find", serde_json::json!({"pattern": 42})),
+        ("ls", serde_json::json!({})),
+        ("ls", serde_json::json!({"path": ""})),
+        ("ls", serde_json::json!({"path": 42})),
+    ] {
+        assert_eq!(
+            ToolCallMessage::extract_pending_target(name, &args),
+            "",
+            "{name} with {args}"
+        );
+    }
+}
+
+#[test]
+fn trunc_cut_for_search_tools() {
+    // ls targets are paths (keep the tail); grep/find targets are patterns
+    // (keep the head, like commands).
+    assert_eq!(trunc_cut_for("ls"), TruncCut::Head);
+    assert_eq!(trunc_cut_for("grep"), TruncCut::Tail);
+    assert_eq!(trunc_cut_for("find"), TruncCut::Tail);
+}
+
+#[test]
 fn extract_pending_target_unknown_tool() {
     let args = serde_json::json!({"foo": "bar"});
     let target = ToolCallMessage::extract_pending_target("custom_tool", &args);
@@ -513,6 +558,42 @@ fn from_args_empty_path_or_command_is_unknown() {
     );
 }
 
+#[test]
+fn nested_from_args_search_tools() {
+    // grep/find show the pattern, ls shows the path.
+    assert_eq!(
+        NestedToolCall::from_args("id", "grep", &serde_json::json!({"pattern": "fixme"})).target,
+        "fixme"
+    );
+    assert_eq!(
+        NestedToolCall::from_args("id", "find", &serde_json::json!({"pattern": "**/*.rs"})).target,
+        "**/*.rs"
+    );
+    assert_eq!(
+        NestedToolCall::from_args("id", "ls", &serde_json::json!({"path": "src/tools"})).target,
+        "src/tools"
+    );
+    // Missing, empty, or non-string pattern → "unknown"; ls → "." (its
+    // default root), never "unknown".
+    for (name, args, want) in [
+        ("grep", serde_json::json!({}), "unknown"),
+        ("grep", serde_json::json!({"pattern": ""}), "unknown"),
+        ("grep", serde_json::json!({"pattern": 42}), "unknown"),
+        ("find", serde_json::json!({}), "unknown"),
+        ("find", serde_json::json!({"pattern": ""}), "unknown"),
+        ("find", serde_json::json!({"pattern": 42}), "unknown"),
+        ("ls", serde_json::json!({}), "."),
+        ("ls", serde_json::json!({"path": ""}), "."),
+        ("ls", serde_json::json!({"path": 42}), "."),
+    ] {
+        assert_eq!(
+            NestedToolCall::from_args("id", name, &args).target,
+            want,
+            "{name} with {args}"
+        );
+    }
+}
+
 // --- Tail rendering tests (now using FilledHeaderBar) ---
 
 #[test]
@@ -663,6 +744,123 @@ fn cancelled_error_header_color_is_warning() {
         color, theme.error,
         "has_error takes precedence over cancelled"
     );
+}
+
+/// The search tools get their own semantic colors on success, never the
+/// error fallback; error and cancelled keep their precedence.
+#[test]
+fn search_tool_header_colors() {
+    let theme = dummy_theme();
+    for (name, field) in [
+        ("grep", theme.tool_grep),
+        ("find", theme.tool_find),
+        ("ls", theme.tool_ls),
+    ] {
+        assert_eq!(
+            theme.tool_header_color(name, false, false),
+            field,
+            "{name} success must be its semantic color"
+        );
+        assert_ne!(
+            theme.tool_header_color(name, false, false),
+            theme.tool_error,
+            "{name} success must not be the error color"
+        );
+        assert_eq!(
+            theme.tool_header_color(name, true, false),
+            theme.tool_error,
+            "{name} error must be the error color"
+        );
+        assert_eq!(
+            theme.tool_header_color(name, false, true),
+            theme.warning,
+            "{name} cancelled must be warning"
+        );
+        assert_eq!(
+            theme.tool_header_color(name, true, true),
+            theme.tool_error,
+            "{name} error must outrank cancelled"
+        );
+    }
+}
+
+/// A completed search card renders its header row in the tool's color
+/// (the header row's `bg`, via `FilledHeaderBar`).
+#[test]
+fn completed_search_card_header_uses_tool_color() {
+    let theme = dummy_theme();
+    for (name, field) in [
+        ("grep", theme.tool_grep),
+        ("find", theme.tool_find),
+        ("ls", theme.tool_ls),
+    ] {
+        let msg = ToolCallMessage {
+            variant: build_tool_call_variant(name, "done", false, false, None, None, false),
+        };
+        let area = ratatui::layout::Rect::new(0, 0, 40, 6);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        msg.render_into(
+            area,
+            &mut buf,
+            &theme,
+            false,
+            &crate::agent::token_estimation::TokenEstimator::heuristic(),
+        );
+        assert_eq!(
+            buf[(0, 0)].bg,
+            field,
+            "{name} header background must be its semantic color"
+        );
+    }
+}
+
+/// A pending search card renders its header row in the tool's color and
+/// shows the target as its header.
+#[test]
+fn pending_search_card_header_uses_tool_color() {
+    let theme = dummy_theme();
+    for (name, args, field, want_header) in [
+        (
+            "grep",
+            serde_json::json!({"pattern": "fixme"}),
+            theme.tool_grep,
+            "grep: fixme",
+        ),
+        (
+            "find",
+            serde_json::json!({"pattern": "**/*.rs"}),
+            theme.tool_find,
+            "find: **/*.rs",
+        ),
+        (
+            "ls",
+            serde_json::json!({"path": "src/tools"}),
+            theme.tool_ls,
+            "ls: src/tools",
+        ),
+    ] {
+        let msg = ToolCallMessage {
+            variant: ToolCallVariant::Pending {
+                tool_name: name.to_string(),
+                tool_args: args,
+                output: String::new(),
+                animation_start: None,
+                effect_added: false,
+            },
+        };
+        let header = header_row(&msg, 80);
+        assert!(header.contains(want_header), "{name} header: {header:?}");
+        let area = ratatui::layout::Rect::new(0, 0, 40, 6);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        msg.render_into(
+            area,
+            &mut buf,
+            &theme,
+            false,
+            &crate::agent::token_estimation::TokenEstimator::heuristic(),
+        );
+        assert_eq!(buf[(0, 0)].bg, field, "{name} header background");
+    }
 }
 
 // ---------------------------------------------------------------------------

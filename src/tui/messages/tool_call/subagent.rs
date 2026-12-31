@@ -129,6 +129,18 @@ impl NestedToolCall {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("unknown")
                 .to_string(),
+            "grep" | "find" => args
+                .get("pattern")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("unknown")
+                .to_string(),
+            "ls" => args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(".")
+                .to_string(),
             _ => "unknown".to_string(),
         };
         Self {
@@ -175,6 +187,10 @@ pub enum TranscriptEntry {
 /// - `read` → `Showing lines 100-149 of 400:` becomes `50 lines`
 /// - `write` → `Successfully wrote 412 bytes to …` becomes `412 bytes`
 /// - `edit` → `Successfully replaced 2 block(s) in …` becomes `2 edits`
+/// - `grep` → `N matches in M file(s)` becomes `N matches`; `No matches found`
+///   becomes `no matches`
+/// - `find` / `ls` → `N files` / `N entries` headers pass through validated;
+///   `No files found` becomes `no files`, `Directory is empty` becomes `empty`
 #[must_use]
 pub(crate) fn outcome_token(
     tool_name: &str,
@@ -193,6 +209,8 @@ pub(crate) fn outcome_token(
         "read" => read_lines_token(result),
         "write" => write_bytes_token(result),
         "edit" => edit_blocks_token(result),
+        "grep" => grep_matches_token(result),
+        "find" | "ls" => count_noun_token(result),
         _ => None,
     };
     parsed.unwrap_or_else(|| line_count_token(result))
@@ -243,6 +261,55 @@ fn edit_blocks_token(result: &str) -> Option<String> {
     } else {
         format!("{count} edits")
     })
+}
+
+/// `N matches in M file(s)` header → `N matches` (singularized, file count
+/// dropped); `No matches found` → `no matches`.
+fn grep_matches_token(result: &str) -> Option<String> {
+    let first = result.lines().next()?;
+    if first == "No matches found" {
+        return Some("no matches".to_string());
+    }
+    let mut parts = first.split_whitespace();
+    let count: u64 = parts.next()?.parse().ok()?;
+    let noun = parts.next()?;
+    if !matches!(noun, "match" | "matches") || parts.next() != Some("in") {
+        return None;
+    }
+    let _files: u64 = parts.next()?.parse().ok()?;
+    if !matches!(parts.next(), Some("file" | "files")) || parts.next().is_some() {
+        return None;
+    }
+    Some(if count == 1 {
+        "1 match".to_string()
+    } else {
+        format!("{count} matches")
+    })
+}
+
+/// `find`/`ls` result header → itself when it is a validated count noun
+/// (`1 file`, `N directories`, `N entries`); empty results map to `no files`
+/// (`find`) or `empty` (`ls`). The two tools' headers are disjoint, so one
+/// parser serves both.
+fn count_noun_token(result: &str) -> Option<String> {
+    let first = result.lines().next()?;
+    if first == "No files found" {
+        return Some("no files".to_string());
+    }
+    if first == "Directory is empty" {
+        return Some("empty".to_string());
+    }
+    let mut parts = first.split_whitespace();
+    let _: u64 = parts.next()?.parse().ok()?;
+    let noun = parts.next()?;
+    if !matches!(
+        noun,
+        "file" | "files" | "directory" | "directories" | "entry" | "entries"
+    ) || parts.next().is_some()
+    {
+        return None;
+    }
+    Some(first.to_string())
 }
 
 /// Fallback: the result's line count. An empty result yields no token.

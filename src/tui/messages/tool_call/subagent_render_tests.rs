@@ -261,6 +261,27 @@ fn tool_row_reserves_room_for_outcome() {
     );
 }
 
+/// A grep no-match renders its pattern and `no matches` (not `unknown` /
+/// `1 line`), with the success marker — no-match is a success.
+#[test]
+fn grep_no_match_row_shows_pattern_and_no_matches() {
+    let theme = Theme::gh_dark();
+    let mut card = SubagentToolCall::new("id", "review", "task", 1000);
+    card.push_tool("call-1", "grep", &serde_json::json!({"pattern": "fixme"}));
+    card.finish_tool("call-1", "No matches found", false, false);
+
+    let lines = card.content_lines(&theme, &TokenEstimator::heuristic(), WIDTH);
+    let row = lines
+        .iter()
+        .find(|l| l.to_string().contains("grep"))
+        .expect("tool row");
+    let text = row_text(row);
+    assert!(text.contains("fixme"), "pattern missing: {text}");
+    assert!(text.contains("no matches"), "outcome missing: {text}");
+    assert!(text.contains('✓'), "success marker missing: {text}");
+    assert!(!text.contains("unknown"), "stale unknown: {text}");
+}
+
 /// Commands keep their head; paths keep their tail. The path is long enough to
 /// need a cut at this width.
 #[test]
@@ -514,6 +535,9 @@ fn subagent_nested_name_colors() {
     card.push_tool("call-1", "write", &serde_json::json!({"path": "b.rs"}));
     card.push_tool("call-1", "edit", &serde_json::json!({"path": "c.rs"}));
     card.push_tool("call-1", "bash", &serde_json::json!({"command": "ls"}));
+    card.push_tool("call-1", "grep", &serde_json::json!({"pattern": "needle"}));
+    card.push_tool("call-1", "find", &serde_json::json!({"pattern": "**/*.rs"}));
+    card.push_tool("call-1", "ls", &serde_json::json!({"path": "src"}));
     card.push_tool("call-1", "frobnicate", &serde_json::json!({}));
     card.push_tool("call-1", "read", &serde_json::json!({"path": "d.rs"}));
     card.finish_tool("call-1", "", true, false);
@@ -523,7 +547,7 @@ fn subagent_nested_name_colors() {
         .iter()
         .filter(|l| l.spans.len() >= 2 && l.spans[0].content == "▸ ")
         .collect();
-    assert_eq!(names.len(), 6, "expected 6 tool rows, got {}", names.len());
+    assert_eq!(names.len(), 9, "expected 9 tool rows, got {}", names.len());
     assert_eq!(
         names[0].spans[1].style.fg,
         Some(theme.tool_read),
@@ -546,11 +570,26 @@ fn subagent_nested_name_colors() {
     );
     assert_eq!(
         names[4].spans[1].style.fg,
+        Some(theme.tool_grep),
+        "grep → tool_grep"
+    );
+    assert_eq!(
+        names[5].spans[1].style.fg,
+        Some(theme.tool_find),
+        "find → tool_find"
+    );
+    assert_eq!(
+        names[6].spans[1].style.fg,
+        Some(theme.tool_ls),
+        "ls → tool_ls"
+    );
+    assert_eq!(
+        names[7].spans[1].style.fg,
         Some(theme.tool_error),
         "unknown → tool_error"
     );
     assert_eq!(
-        names[5].spans[1].style.fg,
+        names[8].spans[1].style.fg,
         Some(theme.tool_error),
         "errored → tool_error"
     );

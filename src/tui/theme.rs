@@ -25,6 +25,9 @@ pub struct Theme {
     pub tool_write: Color,
     pub tool_edit: Color,
     pub tool_bash: Color,
+    pub tool_grep: Color,
+    pub tool_find: Color,
+    pub tool_ls: Color,
     pub tool_error: Color,
     pub diff_add: Color,
     pub diff_remove: Color,
@@ -68,6 +71,9 @@ impl Theme {
             tool_write: Color::Rgb(0x3e, 0x8a, 0x41),
             tool_edit: Color::Rgb(0xc6, 0x90, 0x26),
             tool_bash: Color::Rgb(0x4a, 0x8e, 0xd6),
+            tool_grep: Color::Rgb(0xb0, 0x83, 0xf0),
+            tool_find: Color::Rgb(0xd2, 0xa8, 0xc6),
+            tool_ls: Color::Rgb(0xdb, 0x6d, 0x28),
             tool_error: Color::Rgb(0xe5, 0x53, 0x4b),
             diff_add: Color::Rgb(0x3e, 0x8a, 0x41),
             diff_remove: Color::Rgb(0xe5, 0x53, 0x4b),
@@ -250,7 +256,8 @@ impl Theme {
     // Tool call styles
 
     /// Semantic header color for FilledHeaderBar-based tool call display.
-    /// read=`tool_read`, write=`tool_write`, edit=`tool_edit`, bash=`tool_bash`, error=`tool_error`.
+    /// read=`tool_read`, write=`tool_write`, edit=`tool_edit`, bash=`tool_bash`,
+    /// grep=`tool_grep`, find=`tool_find`, ls=`tool_ls`, error=`tool_error`.
     /// A user-cancelled call (Esc) is a warning, not a failure: `warning` color.
     #[must_use]
     pub fn tool_header_color(&self, tool_name: &str, has_error: bool, cancelled: bool) -> Color {
@@ -265,6 +272,9 @@ impl Theme {
             "write" => self.tool_write,
             "edit" => self.tool_edit,
             "bash" => self.tool_bash,
+            "grep" => self.tool_grep,
+            "find" => self.tool_find,
+            "ls" => self.tool_ls,
             _ => self.tool_error, // unknown tools get error color
         }
     }

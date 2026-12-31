@@ -72,7 +72,7 @@ pub(crate) enum TruncCut {
 /// everything else loses its tail (the leading verb does).
 #[must_use]
 pub(crate) fn trunc_cut_for(tool_name: &str) -> TruncCut {
-    if matches!(tool_name, "read" | "write" | "edit") {
+    if matches!(tool_name, "read" | "write" | "edit" | "ls") {
         TruncCut::Head
     } else {
         TruncCut::Tail
@@ -625,7 +625,10 @@ impl ToolCallMessage {
 
     /// Extract a human-readable target from pending tool args.
     ///
-    /// For `bash` → command, for `read`/`write`/`edit` → path.
+    /// For `bash` → command, for `read`/`write`/`edit` → path,
+    /// for `grep`/`find` → pattern, for `ls` → path. The search tools
+    /// fall back to `""` (bare header name) when their argument is absent,
+    /// unlike the file/command tools, which fall back to `"unknown"`.
     fn extract_pending_target(tool_name: &str, tool_args: &serde_json::Value) -> String {
         match tool_name {
             "bash" => tool_args
@@ -639,6 +642,18 @@ impl ToolCallMessage {
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or("unknown")
+                .to_string(),
+            "grep" | "find" => tool_args
+                .get("pattern")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default()
+                .to_string(),
+            "ls" => tool_args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default()
                 .to_string(),
             _ => String::new(),
         }
