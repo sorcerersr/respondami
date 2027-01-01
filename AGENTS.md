@@ -10,9 +10,10 @@ All from the repo root.
 - Test, doc: `cargo test --workspace --doc`
 - Test, one: `cargo test --workspace <test-name>`
 - Lint: `cargo clippy --all-targets --all-features` (must be 0 warnings)
+- Format: `cargo fmt --all` (verify: `cargo fmt --all --check`)
 - Hooks, once per clone: `./scripts/install-hooks.sh`
 
-Run lint and the tests for files you touched before calling a task done.
+Run fmt, lint, and the tests for files you touched before calling a task done.
 
 ## Stack
 

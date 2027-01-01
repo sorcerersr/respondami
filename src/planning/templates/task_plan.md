@@ -105,6 +105,8 @@ Phase 1
   WHAT: Verify everything works and meets requirements.
   WHY: Catching issues early saves time. Document test results in progress.md.
 -->
+- [ ] Run `cargo fmt --all`, then `cargo fmt --all --check` (must exit `0`)
+- [ ] Re-run clippy, `cargo test --workspace`, and `cargo test --workspace --doc` after formatting; record in `progress.md` which files fmt changed
 - [ ] Verify all requirements met
 - [ ] Document test results in progress.md
 - [ ] Fix any issues found
@@ -128,7 +130,7 @@ Phase 1
   WHY: Catches C/H/M findings before they land in a commit.
   Applies to code tasks in a git repo. Non-git: mark complete with a note.
 -->
-- [ ] Stage all changes (`git add -A`)
+- [ ] Stage only files tracked in `progress.md` as modified during implementation (selective staging — never `git add -A`)
 - [ ] Run the review skill on the staged changes
 - [ ] If C/H/M findings: append a Fix section (`### Fix N: Review — <finding ids>`, after this phase, per the `## Phases` Fix-shape rule), address them, re-review
 - [ ] Complete only when the latest staged review shows 0 Critical/High/Medium
