@@ -4,6 +4,9 @@
 //! Implements `ToolCallRender` for chat display.
 
 use super::ToolCallRender;
+use super::highlight::styled_lines;
+use crate::tui::theme::Theme;
+use ratatui::text::Line;
 
 /// Parsed data for a `write` tool call.
 #[derive(Debug, Clone)]
@@ -72,6 +75,20 @@ impl ToolCallRender for WriteToolCall {
             .lines()
             .map(std::string::ToString::to_string)
             .collect()
+    }
+
+    fn content_lines_styled(&self, theme: &Theme) -> Option<Vec<Line<'static>>> {
+        if self.has_error || self.content.is_empty() {
+            return None;
+        }
+        styled_lines(
+            &self.path,
+            self.content
+                .lines()
+                .map(std::string::ToString::to_string)
+                .collect(),
+            theme,
+        )
     }
 
     fn is_expanded(&self) -> bool {

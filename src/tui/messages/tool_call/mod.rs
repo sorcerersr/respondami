@@ -19,6 +19,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 mod bash;
 mod edit;
+mod highlight;
 mod read;
 mod subagent;
 mod unknown;
@@ -28,6 +29,8 @@ use read::{read_observed_range, read_range_from_args, read_range_meta};
 
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod highlight_tests;
 #[cfg(test)]
 mod mod_tests;
 #[cfg(test)]
