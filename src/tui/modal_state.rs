@@ -6,6 +6,37 @@ use crate::session::SessionMeta;
 use crate::themes::ThemeEntry;
 use crate::tui::editor::PaletteCommand;
 
+/// Which field of the export dialog has focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportFocus {
+    #[default]
+    Filename,
+    ExpandThinking,
+    ExpandToolResults,
+}
+
+impl ExportFocus {
+    /// Next focus in Tab order.
+    #[must_use]
+    pub fn next(self) -> Self {
+        match self {
+            Self::Filename => Self::ExpandThinking,
+            Self::ExpandThinking => Self::ExpandToolResults,
+            Self::ExpandToolResults => Self::Filename,
+        }
+    }
+
+    /// Previous focus in Shift+Tab order.
+    #[must_use]
+    pub fn previous(self) -> Self {
+        match self {
+            Self::Filename => Self::ExpandToolResults,
+            Self::ExpandThinking => Self::Filename,
+            Self::ExpandToolResults => Self::ExpandThinking,
+        }
+    }
+}
+
 /// Modal and popup state: current app state, session selection, command palette, popups.
 #[derive(Debug)]
 pub struct ModalState {
@@ -33,6 +64,14 @@ pub struct ModalState {
     /// Token stats result. `None` = loading; `Some(Ok(stats))` = stats (possibly
     /// empty when there are no sessions); `Some(Err(msg))` = a read error to show.
     pub token_stats: Option<Result<ProjectTokenStats, String>>,
+    /// Export dialog state: pre-filled filename, focused field, the two
+    /// expansion checkboxes (both default unchecked), and an inline error
+    /// for an invalid filename.
+    pub export_filename: String,
+    pub export_focus: ExportFocus,
+    pub export_expand_thinking: bool,
+    pub export_expand_tool_results: bool,
+    pub export_error: Option<String>,
 }
 
 impl ModalState {
@@ -57,6 +96,11 @@ impl ModalState {
             theme_entries: Vec::new(),
             theme_index: 0,
             token_stats: None,
+            export_filename: String::new(),
+            export_focus: ExportFocus::default(),
+            export_expand_thinking: false,
+            export_expand_tool_results: false,
+            export_error: None,
         }
     }
 }

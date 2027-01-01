@@ -199,6 +199,11 @@ impl LayoutRenderer {
             Self::render_theme_dialog_popup(frame, chat_row, app);
         }
 
+        // Export dialog overlay (drawn on top of chat area)
+        if app.modal.state == super::mode::AppState::ExportDialog {
+            Self::render_export_dialog(frame, chat_row, app);
+        }
+
         // File autocomplete popup overlay (drawn on top of chat/input boundary)
         if let Some((file_matches, file_selected, file_scroll, file_show_hidden)) = {
             match &app.editor.autocomplete_mode {
@@ -269,6 +274,7 @@ impl LayoutRenderer {
             || app.modal.state == super::mode::AppState::CompactKeepPrompt
             || app.modal.state == super::mode::AppState::ModelSelect
             || app.modal.state == super::mode::AppState::ThemeDialog
+            || app.modal.state == super::mode::AppState::ExportDialog
             || any_autocomplete_popup;
         if app.modal.popup_animation.is_some() && !any_popup_active {
             Self::clear_popup_animation(app);
@@ -804,6 +810,121 @@ impl LayoutRenderer {
         let theme = &app.theme;
 
         let overlay = PanelOverlay::new(" Compact ")
+            .border_style(theme.panel_border_style())
+            .title_style(theme.panel_title_style())
+            .content(lines)
+            .content_bg(theme.bg_light)
+            .content_style(theme.panel_content_style())
+            .selected_style(theme.panel_selected_style());
+
+        frame.render_widget(Clear, popup_area);
+        frame.render_widget(overlay, popup_area);
+    }
+
+    /// Render the session export dialog as a centered overlay.
+    ///
+    /// Shows the editable filename, the two expansion checkboxes, an inline
+    /// error for an invalid filename, and the key hints. The focused row is
+    /// drawn bold in the accent color.
+    fn render_export_dialog(frame: &mut Frame, area: Rect, app: &mut App) {
+        use ratatui::style::Modifier;
+        use crate::tui::modal_state::ExportFocus;
+
+        let text = app.theme.text;
+        let accent = app.theme.accent;
+        let text_dim = app.theme.text_dim;
+
+        let row_style = |focused: bool| {
+            let mut style = Style::default().fg(if focused { accent } else { text });
+            if focused {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            style
+        };
+
+        // Popup geometry mirrors the other dialogs: a fixed 60-wide,
+        // 9-tall centered box; smaller areas clamp, and areas below
+        // 20x3 bail out (see below). The filename shows a tail window so
+        // editing a long name stays visible.
+        let popup_height = 9u16.min(area.height);
+        let popup_width = 60u16.min(area.width);
+        // Tail-window budget: popup width minus the 2 border columns, the
+        // 11-char `Filename: [` prefix, and the closing `]`.
+        const FILENAME_BUDGET_MARGIN: u16 = 14;
+        let filename_budget = popup_width.saturating_sub(FILENAME_BUDGET_MARGIN).max(1) as usize;
+        let display_filename = if app.modal.export_filename.chars().count() > filename_budget {
+            let tail: String = app
+                .modal
+                .export_filename
+                .chars()
+                .skip(app.modal.export_filename.chars().count() - filename_budget + 1)
+                .collect();
+            format!("…{tail}")
+        } else {
+            app.modal.export_filename.clone()
+        };
+
+        let filename_line = Line::from(vec![
+            Span::styled("Filename: ", row_style(app.modal.export_focus == ExportFocus::Filename)),
+            Span::styled(
+                format!("[{display_filename}]"),
+                row_style(app.modal.export_focus == ExportFocus::Filename),
+            ),
+        ]);
+        let checkbox = |label: &str, checked: bool, focused: bool| {
+            Line::from(vec![
+                Span::styled(
+                    format!("[{}] {label}", if checked { "x" } else { " " }),
+                    row_style(focused),
+                ),
+            ])
+        };
+        let mut lines = vec![
+            filename_line,
+            checkbox(
+                "Expand thinking",
+                app.modal.export_expand_thinking,
+                app.modal.export_focus == ExportFocus::ExpandThinking,
+            ),
+            checkbox(
+                "Expand tool results",
+                app.modal.export_expand_tool_results,
+                app.modal.export_focus == ExportFocus::ExpandToolResults,
+            ),
+        ];
+        if let Some(error) = &app.modal.export_error {
+            lines.push(Line::from(Span::styled(error.clone(), Style::default().fg(accent))));
+        }
+        lines.push(Line::from(Span::styled(
+            "Tab: switch  Space: toggle/type  Enter: export  Esc: cancel",
+            Style::default().fg(text_dim),
+        )));
+
+        let popup_area = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Min(0),
+                Constraint::Length(popup_width),
+                Constraint::Min(0),
+            ])
+            .split(area)[1];
+        let popup_area = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Min(0),
+                Constraint::Length(popup_height),
+                Constraint::Min(0),
+            ])
+            .split(popup_area)[1];
+
+        if popup_area.width < 20 || popup_area.height < 3 {
+            return;
+        }
+
+        Self::maybe_add_popup_fade_effect(app, PopupType::ExportDialog, popup_area);
+        let theme = &app.theme;
+
+        let overlay = PanelOverlay::new(" Export ")
             .border_style(theme.panel_border_style())
             .title_style(theme.panel_title_style())
             .content(lines)

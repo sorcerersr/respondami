@@ -217,6 +217,9 @@ where
             ));
             app.chat.auto_scroll = true;
         }
+        "export" => {
+            crate::key_handler::export_dialog::open_export_dialog(app);
+        }
         "token_stats" => {
             let cwd = app.config.cwd.clone();
             app.token_stats_task = Some(tokio::task::spawn_blocking(move || {

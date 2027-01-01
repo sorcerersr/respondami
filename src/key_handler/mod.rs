@@ -14,6 +14,7 @@
 
 mod command_palette;
 mod compact_keep_prompt;
+pub(crate) mod export_dialog;
 mod global;
 mod help_popup;
 mod idle;
@@ -27,6 +28,8 @@ mod token_stats;
 #[cfg(test)]
 mod command_palette_tests;
 
+#[cfg(test)]
+mod export_dialog_tests;
 #[cfg(test)]
 mod idle_tests;
 
@@ -113,6 +116,7 @@ pub enum StateHandler {
     CompactKeepPrompt,
     ModelSelect,
     ThemeDialog,
+    ExportDialog,
 }
 
 impl StateHandler {
@@ -167,6 +171,11 @@ impl StateHandler {
             }
             StateHandler::ThemeDialog => {
                 theme_dialog::ThemeDialogHandler
+                    .handle(app, key, terminal)
+                    .await
+            }
+            StateHandler::ExportDialog => {
+                export_dialog::ExportDialogHandler
                     .handle(app, key, terminal)
                     .await
             }
