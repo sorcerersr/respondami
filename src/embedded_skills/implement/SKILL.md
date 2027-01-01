@@ -115,6 +115,31 @@ Before starting the next phase, all of these must be true:
 
 If you catch yourself starting phase N+1 work before the gate, stop and complete it first.
 
+### Multiple Implementation Phases
+
+At the Phase 2 gate, decide whether implementation decomposes into two or more
+independently testable slices — each completable and verifiable on its own before
+the next starts. If it does, replace Phase 3 with one implementation phase per
+slice, numbered consecutively in dependency order (`Phase 3: Implementation — <slice>`,
+`Phase 4: Implementation — <slice>`, …), and renumber Testing, Acceptance, Review,
+and Delivery sequentially after the last implementation phase. Name each slice by
+its component or design-spec acceptance-criterion subset, and record the
+decomposition rationale in `Decisions Made` / `findings.md`. Each
+implementation phase keeps the Phase 3 checkboxes (including incremental
+testing) plus a slice-specific scope line and its own `- **Status:**` line. A single slice —
+however large — stays one Phase 3; size alone is not a split trigger. The PHASE
+GATE applies between every implementation phase, not just before the first.
+
+The **last implementation phase** is the final implementation phase before Testing,
+regardless of its number; the Acceptance gate triggers only once Testing is
+complete, and the Review gate only once Acceptance is complete — never on a
+fixed phase number. A newly discovered independently testable
+slice may be inserted as a new implementation phase before Testing, with downstream
+phases renumbered and the insertion logged in `progress.md`. Merge slices back only
+before the first implementation phase starts — never remove a phase mid-flight.
+`Fix N` numbering stays sequential across the whole plan, independent of phase
+numbers.
+
 ### 6. Log ALL Errors
 
 Every error goes in the plan file. This builds knowledge and prevents repetition.
@@ -141,7 +166,7 @@ Track what you tried. Mutate the approach.
 
 When all phases are done but the user requests additional work:
 
-- Add new phases to `task_plan.md` (e.g., Phase 6, Phase 7)
+- Add new phases to `task_plan.md` using the next sequential numbers after the last existing phase (e.g., Phase 10, Phase 11 in a 9-phase plan)
 - Log a new session entry in `progress.md`
 - Continue the planning workflow as normal
 
@@ -153,7 +178,7 @@ When the next step requires a user decision — a question, an approval, an esca
 
 Applies to the Acceptance phase. No design spec linked: mark Acceptance complete with a note in `progress.md`; the gate is inert.
 
-1. When the last implementation phase is complete, mark Acceptance `in_progress` and read the `Design Spec:` field. `none` → mark complete with a note; stop here.
+1. When Testing & Verification is complete (i.e., after the last implementation phase — the final implementation phase before Testing — is complete), mark Acceptance `in_progress` and read the `Design Spec:` field. `none` → mark complete with a note; stop here.
 2. Read the spec's `## Acceptance Criteria`. No such section → derive candidate ACs (numbered, each with a stated check), present them to the user, mark the phase `blocked`, stop. On approval: append them to the spec, back to `in_progress`. On decline: mark complete with a note; stop here.
 3. For each `AC-n`, run its stated check; append a verdict row to `progress.md` (id, check, result, evidence).
 4. All pass → mark Acceptance `complete`, proceed to Review.
@@ -165,7 +190,7 @@ Applies to the Acceptance phase. No design spec linked: mark Acceptance complete
 
 Applies to the Review phase of code tasks in a git repo. Non-git repo: mark Review complete with a note in `progress.md`; Delivery skips the commit.
 
-1. When the last implementation phase is complete, stage only files tracked in `progress.md` as modified during implementation:
+1. When Acceptance is complete (which implies Testing & Verification and the last implementation phase — the final implementation phase before Testing — are complete), stage only files tracked in `progress.md` as modified during implementation:
    - Read `progress.md` to extract the list of files modified during implementation phases
    - Stage only those files: `git add <file1> <file2> ...`
    - If `progress.md` doesn't have a clear file list, fall back to `git status --short` and stage only files that look related to the task (source code, tests, docs)
