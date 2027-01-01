@@ -137,7 +137,7 @@ impl<'a> FilledHeaderBar<'a> {
             .iter()
             .map(|line| {
                 let text: String = line.iter().map(|s| s.content.as_ref()).collect();
-                crate::wrap::wrapped_line_count(&text, effective_width as u16, true)
+                crate::wrap::wrapped_line_count(&text, effective_width as u16, false)
             })
             .sum();
         header_height + wrapped
@@ -177,7 +177,7 @@ impl<'a> FilledHeaderBar<'a> {
         let content_text = Text::from(content_lines);
         let paragraph = Paragraph::new(content_text)
             .block(block)
-            .wrap(Wrap { trim: true })
+            .wrap(Wrap { trim: false })
             .style(Style::default().fg(self.content_fg).bg(self.content_bg));
 
         paragraph.render(area, buf);
@@ -480,5 +480,74 @@ mod tests {
         let widget = FilledHeaderBar::new("Test").content(vec![Line::from("x")]);
         let mut buf = Buffer::empty(Rect::new(0, 0, 20, 3));
         widget.render_into(Rect::new(0, 0, 20, 0), &mut buf);
+    }
+
+    // ---------------------------------------------------------------------------
+    // Indentation preservation (trim: false) — regression for flattened cards
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn render_preserves_leading_indentation() {
+        let widget = FilledHeaderBar::new("read: src/main.rs").content(vec![
+            Line::from("fn main() {"),
+            Line::from("    let x = 1;"),
+            Line::from("        nested();"),
+        ]);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 5));
+        widget.render_into(Rect::new(0, 0, 20, 5), &mut buf);
+        // Row 1 is the first content line; rows 2-3 carry 4 and 8 spaces.
+        assert_eq!(buf[(1, 1)].symbol(), "f");
+        assert_eq!(buf[(1, 2)].symbol(), " ");
+        assert_eq!(buf[(5, 2)].symbol(), "l");
+        assert_eq!(buf[(1, 3)].symbol(), " ");
+        assert_eq!(buf[(9, 3)].symbol(), "n");
+    }
+
+    #[test]
+    fn height_matches_render_for_indented_lines() {
+        let widget = FilledHeaderBar::new("T").content(vec![
+            Line::from("    abcdefghij"),
+            Line::from("        xy"),
+        ]);
+        for width in [12u16, 14, 16, 20, 30] {
+            let height = widget.height(width as usize);
+            // Render three rows taller than `height`: if `height` under-counted,
+            // the extra interior rows would carry content instead of blank.
+            let mut buf = Buffer::empty(Rect::new(0, 0, width, height as u16 + 3));
+            widget.render_into(Rect::new(0, 0, width, height as u16 + 3), &mut buf);
+            for y in height..height + 2 {
+                for x in 1..width.saturating_sub(1) {
+                    assert_eq!(
+                        buf[(x, y as u16)].symbol(),
+                        " ",
+                        "content leaked past height at width {width}, row {y}"
+                    );
+                }
+            }
+            // And the second content line must actually be drawn within `height`.
+            let mut exact = Buffer::empty(Rect::new(0, 0, width, height as u16));
+            widget.render_into(Rect::new(0, 0, width, height as u16), &mut exact);
+            let drawn: String = (0..height)
+                .map(|y| (0..width).map(|x| exact[(x, y as u16)].symbol()).collect::<String>())
+                .collect();
+            assert!(drawn.contains("xy"), "second line drawn at width {width}");
+        }
+    }
+
+    #[test]
+    fn render_long_indented_line_wraps_inside_border() {
+        let widget = FilledHeaderBar::new("T").content(vec![Line::from(format!(
+            "    {}",
+            "a".repeat(30)
+        )) ]);
+        let height = widget.height(20);
+        assert!(height > 3, "indented long line must wrap: height {height}");
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, height as u16));
+        widget.render_into(Rect::new(0, 0, 20, height as u16), &mut buf);
+        assert_eq!(buf[(1, 1)].symbol(), " ");
+        assert_eq!(buf[(5, 1)].symbol(), "a");
+        assert_eq!(buf[(1, 2)].symbol(), "a");
+        assert_eq!(buf[(19, 1)].symbol(), "│");
+        assert_eq!(buf[(19, 2)].symbol(), "│");
     }
 }

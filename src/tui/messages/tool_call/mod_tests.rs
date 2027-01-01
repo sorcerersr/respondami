@@ -1104,3 +1104,91 @@ fn edit_diff_card_error_uses_plain_path() {
     assert!(text.contains("Failed to edit src/main.rs"), "{text}");
     assert!(text.contains("⚠ oldText not found"), "{text}");
 }
+
+// ---------------------------------------------------------------------------
+// Indentation preservation in tool cards (trim: false)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rendered_read_card_preserves_indentation() {
+    let msg = ToolCallMessage {
+        variant: build_tool_call_variant(
+            "read",
+            "3 lines:\nfn main() {\n    let x = 1;\n}",
+            false,
+            false,
+            Some(serde_json::json!({"path": "src/main.rs"})),
+            None,
+            false,
+        ),
+    };
+    let buf = render_card(&msg, 40, 10);
+    assert_eq!(buf[(1, 1)].symbol(), "f");
+    assert_eq!(buf[(1, 2)].symbol(), " ");
+    assert_eq!(buf[(5, 2)].symbol(), "l");
+}
+
+#[test]
+fn rendered_write_card_preserves_indentation() {
+    let msg = ToolCallMessage {
+        variant: build_tool_call_variant(
+            "write",
+            "Successfully wrote 21 bytes to src/main.rs",
+            false,
+            false,
+            Some(serde_json::json!({
+                "path": "src/main.rs",
+                "content": "fn main() {\n    let x = 1;\n}"
+            })),
+            None,
+            false,
+        ),
+    };
+    let buf = render_card(&msg, 40, 10);
+    assert_eq!(buf[(1, 1)].symbol(), "f");
+    assert_eq!(buf[(1, 2)].symbol(), " ");
+    assert_eq!(buf[(5, 2)].symbol(), "l");
+}
+
+#[test]
+fn rendered_bash_card_preserves_indentation() {
+    let msg = ToolCallMessage {
+        variant: build_tool_call_variant(
+            "bash",
+            "    indented output",
+            false,
+            false,
+            Some(serde_json::json!({"command": "ls"})),
+            None,
+            false,
+        ),
+    };
+    let buf = render_card(&msg, 40, 10);
+    assert_eq!(buf[(1, 1)].symbol(), " ");
+    assert_eq!(buf[(5, 1)].symbol(), "i");
+}
+
+#[test]
+fn rendered_edit_card_preserves_indentation_and_gutter() {
+    let msg = ToolCallMessage {
+        variant: build_tool_call_variant(
+            "edit",
+            "Successfully replaced 1 block(s) in src/main.rs.",
+            false,
+            false,
+            Some(serde_json::json!({
+                "path": "src/main.rs",
+                "edits": [{"oldText": "fn old()", "newText": "fn main() {\n    let x = 1;\n}"}]
+            })),
+            None,
+            false,
+        ),
+    };
+    let buf = render_card(&msg, 40, 10);
+    let text = buffer_text(&buf);
+    // Fallback diff line: gutter + " +" + the indented newText line, verbatim.
+    assert!(
+        text.contains("  +    let x = 1;"),
+        "edit diff must keep gutter and indentation: {text}"
+    );
+}
