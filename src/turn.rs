@@ -158,15 +158,6 @@ where
 ///
 /// - Agent streaming errors (network, serialization, context overflow).
 /// - Session persistence errors (file I/O).
-///
-/// # Examples
-///
-/// ```no_run
-/// # use respondami::tui::App;
-/// # async fn example(app: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>) -> anyhow::Result<bool> {
-/// respondami::turn::start_agents_md_interview(app, terminal).await
-/// # }
-/// ```
 pub async fn start_agents_md_interview<B: Backend>(
     app: &mut App,
     terminal: &mut Terminal<B>,

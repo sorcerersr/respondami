@@ -32,3 +32,14 @@ fi
 
 echo "✅ Clippy clean"
 rm -f /tmp/clippy-output.txt
+
+echo "📝 Running cargo test --workspace --doc..."
+
+if ! cargo test --workspace --doc; then
+    echo ""
+    echo "❌ Doctests failed. Please fix them before committing."
+    echo "   Run: cargo test --workspace --doc"
+    exit 1
+fi
+
+echo "✅ Doctests clean"

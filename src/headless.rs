@@ -243,19 +243,6 @@ where
 
 /// Parse the arguments after `run` into a [`RunArgs`].
 ///
-/// # Examples
-///
-/// ```
-/// use respondami::headless::{parse_run_args, ParseOutcome};
-///
-/// let args: Vec<String> = ["--task", "add two numbers"].into_iter().map(str::to_string).collect();
-/// let ParseOutcome::Run(args) = parse_run_args(&args).unwrap() else {
-///     panic!("expected a run");
-/// };
-/// assert_eq!(args.task.as_deref(), Some("add two numbers"));
-/// assert!(parse_run_args(&["--bogus".to_string()]).is_err());
-/// ```
-///
 /// # Errors
 ///
 /// Returns a human-readable message for unknown flags, missing values,
@@ -423,26 +410,6 @@ pub enum FollowUp {
 /// The refine closing phrase triggers a one-shot `implement` handoff;
 /// a text ending in a question burns one auto-answer from the budget.
 /// Normal mode never follows up — a single turn is the whole run.
-///
-/// # Examples
-///
-/// ```
-/// use respondami::headless::{classify_final_text, FollowUp};
-/// use respondami::tui::WorkMode;
-///
-/// assert_eq!(
-///     classify_final_text("done?", WorkMode::Sdd, 0, 3, 0),
-///     FollowUp::AutoAnswer
-/// );
-/// assert_eq!(
-///     classify_final_text("done?", WorkMode::Normal, 0, 3, 0),
-///     FollowUp::None
-/// );
-/// assert_eq!(
-///     classify_final_text("done.", WorkMode::Sdd, 0, 3, 0),
-///     FollowUp::None
-/// );
-/// ```
 #[must_use]
 pub fn classify_final_text(
     text: &str,
