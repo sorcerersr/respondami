@@ -827,8 +827,8 @@ impl LayoutRenderer {
     /// error for an invalid filename, and the key hints. The focused row is
     /// drawn bold in the accent color.
     fn render_export_dialog(frame: &mut Frame, area: Rect, app: &mut App) {
-        use ratatui::style::Modifier;
         use crate::tui::modal_state::ExportFocus;
+        use ratatui::style::Modifier;
 
         let text = app.theme.text;
         let accent = app.theme.accent;
@@ -865,19 +865,20 @@ impl LayoutRenderer {
         };
 
         let filename_line = Line::from(vec![
-            Span::styled("Filename: ", row_style(app.modal.export_focus == ExportFocus::Filename)),
+            Span::styled(
+                "Filename: ",
+                row_style(app.modal.export_focus == ExportFocus::Filename),
+            ),
             Span::styled(
                 format!("[{display_filename}]"),
                 row_style(app.modal.export_focus == ExportFocus::Filename),
             ),
         ]);
         let checkbox = |label: &str, checked: bool, focused: bool| {
-            Line::from(vec![
-                Span::styled(
-                    format!("[{}] {label}", if checked { "x" } else { " " }),
-                    row_style(focused),
-                ),
-            ])
+            Line::from(vec![Span::styled(
+                format!("[{}] {label}", if checked { "x" } else { " " }),
+                row_style(focused),
+            )])
         };
         let mut lines = vec![
             filename_line,
@@ -893,7 +894,10 @@ impl LayoutRenderer {
             ),
         ];
         if let Some(error) = &app.modal.export_error {
-            lines.push(Line::from(Span::styled(error.clone(), Style::default().fg(accent))));
+            lines.push(Line::from(Span::styled(
+                error.clone(),
+                Style::default().fg(accent),
+            )));
         }
         lines.push(Line::from(Span::styled(
             "Tab: switch  Space: toggle/type  Enter: export  Esc: cancel",

@@ -13,9 +13,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 
 use crate::agent::token_estimation::TokenEstimator;
-use crate::session::{
-    AgentMessage, ContentBlock, RequestTokenUsage, SessionEntry,
-};
+use crate::session::{AgentMessage, ContentBlock, RequestTokenUsage, SessionEntry};
 
 /// Which parts of the transcript are expanded in the export.
 ///
@@ -44,11 +42,7 @@ pub fn proposed_filename(header: &SessionEntry) -> Option<String> {
         return None;
     };
     let parsed = DateTime::parse_from_rfc3339(timestamp).ok()?;
-    Some(format!(
-        "{}-{}.md",
-        parsed.format("%Y-%m-%d"),
-        first8(id)
-    ))
+    Some(format!("{}-{}.md", parsed.format("%Y-%m-%d"), first8(id)))
 }
 
 /// Resolve a free filename inside `dir`.
@@ -146,7 +140,9 @@ pub fn render_export(
             ..
         } = entry
         {
-            results.entry(tool_call_id.as_str()).or_insert(entry_message(entry));
+            results
+                .entry(tool_call_id.as_str())
+                .or_insert(entry_message(entry));
         }
     }
 
@@ -213,7 +209,12 @@ fn render_header(
             cwd,
             model,
             ..
-        } => Some((id.as_str(), timestamp.as_str(), cwd.as_str(), model.as_str())),
+        } => Some((
+            id.as_str(),
+            timestamp.as_str(),
+            cwd.as_str(),
+            model.as_str(),
+        )),
         _ => None,
     }) else {
         out.push_str("# Session export\n\n");
@@ -257,9 +258,7 @@ fn session_duration(entries: &[SessionEntry], header_timestamp: &str) -> Option<
         .iter()
         .filter(|entry| entry.subagent_id().is_none())
         .filter_map(|entry| match entry {
-            SessionEntry::Message { timestamp, .. } => {
-                DateTime::parse_from_rfc3339(timestamp).ok()
-            }
+            SessionEntry::Message { timestamp, .. } => DateTime::parse_from_rfc3339(timestamp).ok(),
             _ => None,
         })
         .max()?;
@@ -310,12 +309,7 @@ fn render_block(
     }
 }
 
-fn render_thinking(
-    out: &mut String,
-    thinking: &str,
-    expanded: bool,
-    est: &TokenEstimator,
-) {
+fn render_thinking(out: &mut String, thinking: &str, expanded: bool, est: &TokenEstimator) {
     let token_count = est.estimate_tokens(thinking);
     if !expanded || thinking.is_empty() {
         out.push_str(&format!("*Thinking... ({token_count} tokens)*\n\n"));

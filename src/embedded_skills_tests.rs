@@ -435,19 +435,42 @@ fn refine_api_verification_rules_present_in_skill_and_template_separately() {
     // `SKILL.md` alone or from `DESIGN_TEMPLATE.md` alone; check each file.
     let skill = include_str!("embedded_skills/refine/SKILL.md");
     let template = include_str!("embedded_skills/refine/DESIGN_TEMPLATE.md");
-    for rule in ["API ≤ 40", "Version ≤ 20", "Reliance ≤ 80", "Evidence ≤ 100"] {
+    for rule in [
+        "API ≤ 40",
+        "Version ≤ 20",
+        "Reliance ≤ 80",
+        "Evidence ≤ 100",
+    ] {
         assert!(skill.contains(rule), "SKILL.md must contain {rule:?}");
-        assert!(template.contains(rule), "DESIGN_TEMPLATE.md must contain {rule:?}");
+        assert!(
+            template.contains(rule),
+            "DESIGN_TEMPLATE.md must contain {rule:?}"
+        );
     }
-    assert!(skill.contains("one claim per row"), "SKILL.md must require one claim per row");
+    assert!(
+        skill.contains("one claim per row"),
+        "SKILL.md must require one claim per row"
+    );
     assert!(
         template.contains("One claim per row"),
         "DESIGN_TEMPLATE.md must require one claim per row"
     );
-    assert!(skill.contains("exactly five columns"), "SKILL.md gate must require five columns");
-    assert!(skill.contains("verbatim (byte-for-byte)"), "SKILL.md must require chat/draft identity");
-    assert!(template.contains("literal pipe"), "template must restrict `\\|` to literal pipes");
-    assert!(template.contains("<br>"), "template must ban `<br>` in cells");
+    assert!(
+        skill.contains("exactly five columns"),
+        "SKILL.md gate must require five columns"
+    );
+    assert!(
+        skill.contains("verbatim (byte-for-byte)"),
+        "SKILL.md must require chat/draft identity"
+    );
+    assert!(
+        template.contains("literal pipe"),
+        "template must restrict `\\|` to literal pipes"
+    );
+    assert!(
+        template.contains("<br>"),
+        "template must ban `<br>` in cells"
+    );
 }
 
 #[test]

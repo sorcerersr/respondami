@@ -107,7 +107,10 @@ async fn ls_recursive_cap_keeps_first_rows_in_sorted_order() {
     let a_txt = content.find("a.txt").expect("a.txt present");
     let dir_row = content.find("\na\tdir").expect("dir row present");
     assert!(dir_row < a_txt, "expected sorted order, got: {content}");
-    assert!(!content.contains("a/child"), "cap must drop a/child, got: {content}");
+    assert!(
+        !content.contains("a/child"),
+        "cap must drop a/child, got: {content}"
+    );
 }
 
 #[cfg(unix)]

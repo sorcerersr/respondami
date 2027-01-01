@@ -226,7 +226,10 @@ mod tests {
             .iter()
             .map(|c| c.symbol().chars().next().unwrap_or(' '))
             .collect();
-        assert!(got.contains("pack_editor_style,"), "identifier intact: {got}");
+        assert!(
+            got.contains("pack_editor_style,"),
+            "identifier intact: {got}"
+        );
         assert!(got.contains("src/ui/scifi.rs"), "path intact: {got}");
         assert!(got.contains('┌') && got.contains('└'), "borders present");
     }

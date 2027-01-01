@@ -26,12 +26,9 @@ async fn find_glob_matches_root_relative_paths() {
     std::fs::write(dir.path().join("src/deep/lib.rs"), "").unwrap();
     std::fs::write(dir.path().join("README.md"), "").unwrap();
 
-    let content = run_find(
-        dir.path(),
-        serde_json::json!({ "pattern": "**/*.rs" }),
-    )
-    .await
-    .unwrap();
+    let content = run_find(dir.path(), serde_json::json!({ "pattern": "**/*.rs" }))
+        .await
+        .unwrap();
 
     assert!(content.contains("src/main.rs"), "{content}");
     assert!(content.contains("src/deep/lib.rs"), "{content}");

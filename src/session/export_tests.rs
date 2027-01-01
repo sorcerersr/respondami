@@ -47,10 +47,7 @@ fn user_at(timestamp: &str, content: &str) -> SessionEntry {
 }
 
 fn assistant_at(timestamp: &str, blocks: Vec<ContentBlock>) -> SessionEntry {
-    message_at(
-        timestamp,
-        AgentMessage::assistant_with_blocks(blocks, None),
-    )
+    message_at(timestamp, AgentMessage::assistant_with_blocks(blocks, None))
 }
 
 fn tool_call(id: &str, name: &str, arguments: serde_json::Value) -> ContentBlock {
@@ -63,12 +60,7 @@ fn tool_call(id: &str, name: &str, arguments: serde_json::Value) -> ContentBlock
     }
 }
 
-fn tool_result(
-    id: &str,
-    name: &str,
-    arguments: serde_json::Value,
-    result: &str,
-) -> SessionEntry {
+fn tool_result(id: &str, name: &str, arguments: serde_json::Value, result: &str) -> SessionEntry {
     message_at(
         LATER_TS,
         AgentMessage::tool(
@@ -120,9 +112,15 @@ fn export_header_metadata_duration_and_cumulative() {
     ];
     let out = render(&entries, collapsed());
     assert!(out.starts_with("# Session — a1b2c3d4\n"), "{out}");
-    assert!(out.contains("- Session: a1b2c3d4-0000-0000-0000-000000000000"), "{out}");
+    assert!(
+        out.contains("- Session: a1b2c3d4-0000-0000-0000-000000000000"),
+        "{out}"
+    );
     assert!(out.contains("- Model: gpt-4"), "{out}");
-    assert!(out.contains("- Working directory: /home/user/project"), "{out}");
+    assert!(
+        out.contains("- Working directory: /home/user/project"),
+        "{out}"
+    );
     assert!(out.contains("- Started: 2026-01-01T10:00:00Z"), "{out}");
     assert!(out.contains("- Exported: 2026-01-02T00:00:00Z"), "{out}");
     assert!(out.contains("- Duration: 1h 30m"), "{out}");
@@ -160,8 +158,14 @@ fn export_thinking_collapsed_uses_estimator_count() {
     ];
     let out = render(&entries, collapsed());
     let expected = TokenEstimator::heuristic().estimate_tokens(thinking);
-    assert!(out.contains(&format!("*Thinking... ({expected} tokens)*")), "{out}");
-    assert!(!out.contains(thinking), "collapsed thinking must not leak text: {out}");
+    assert!(
+        out.contains(&format!("*Thinking... ({expected} tokens)*")),
+        "{out}"
+    );
+    assert!(
+        !out.contains(thinking),
+        "collapsed thinking must not leak text: {out}"
+    );
 }
 
 #[test]
@@ -187,7 +191,10 @@ fn export_thinking_expanded_blockquotes_full_reasoning() {
 
 #[test]
 fn export_tools_collapsed_tail_shows_last_ten() {
-    let result = (0..12).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+    let result = (0..12)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let entries = vec![
         header("a1b2c3d4-0000-0000-0000-000000000000", HEADER_TS, "gpt-4"),
         assistant_at(
@@ -198,13 +205,21 @@ fn export_tools_collapsed_tail_shows_last_ten() {
                 serde_json::json!({ "command": "seq 12" }),
             )],
         ),
-        tool_result("call-1", "bash", serde_json::json!({ "command": "seq 12" }), &result),
+        tool_result(
+            "call-1",
+            "bash",
+            serde_json::json!({ "command": "seq 12" }),
+            &result,
+        ),
     ];
     let out = render(&entries, collapsed());
     assert!(out.contains("#### bash: seq 12"), "{out}");
     assert!(out.contains("… (2 lines above)"), "{out}");
     assert!(out.contains("line 11"), "{out}");
-    assert!(!out.contains("line 0"), "collapsed tail must hide early lines: {out}");
+    assert!(
+        !out.contains("line 0"),
+        "collapsed tail must hide early lines: {out}"
+    );
 }
 
 #[test]
@@ -234,7 +249,10 @@ fn export_tools_collapsed_short_shows_all() {
 
 #[test]
 fn export_tools_expanded_full_result_and_arguments_json() {
-    let result = (0..12).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+    let result = (0..12)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let entries = vec![
         header("a1b2c3d4-0000-0000-0000-000000000000", HEADER_TS, "gpt-4"),
         assistant_at(
@@ -245,10 +263,18 @@ fn export_tools_expanded_full_result_and_arguments_json() {
                 serde_json::json!({ "command": "seq 12" }),
             )],
         ),
-        tool_result("call-1", "bash", serde_json::json!({ "command": "seq 12" }), &result),
+        tool_result(
+            "call-1",
+            "bash",
+            serde_json::json!({ "command": "seq 12" }),
+            &result,
+        ),
     ];
     let out = render(&entries, expanded());
-    assert!(out.contains("line 0"), "expanded shows the full result: {out}");
+    assert!(
+        out.contains("line 0"),
+        "expanded shows the full result: {out}"
+    );
     assert!(out.contains("**Arguments:**"), "{out}");
     assert!(out.contains("\"command\": \"seq 12\""), "{out}");
     assert!(!out.contains("lines above"), "{out}");
@@ -265,7 +291,12 @@ fn export_tools_header_target_per_tool() {
                 tool_call("c2", "mystery", serde_json::json!({ "x": 1 })),
             ],
         ),
-        tool_result("c1", "grep", serde_json::json!({ "pattern": "TODO" }), "hit"),
+        tool_result(
+            "c1",
+            "grep",
+            serde_json::json!({ "pattern": "TODO" }),
+            "hit",
+        ),
         tool_result("c2", "mystery", serde_json::json!({ "x": 1 }), "done"),
     ];
     let out = render(&entries, collapsed());
@@ -352,7 +383,10 @@ fn export_tools_result_with_fence_uses_indented_block() {
     assert!(out.contains("    before"), "{out}");
     assert!(out.contains("    ```rust"), "{out}");
     let bare_fences = out.lines().filter(|line| *line == "```").count();
-    assert_eq!(bare_fences, 1, "only the arguments block's closing fence may be bare: {out}");
+    assert_eq!(
+        bare_fences, 1,
+        "only the arguments block's closing fence may be bare: {out}"
+    );
 }
 
 #[test]
@@ -376,7 +410,10 @@ fn export_tools_header_target_first_line_only() {
     ];
     let out = render(&entries, collapsed());
     assert!(out.contains("#### bash: first line"), "{out}");
-    assert!(!out.contains("second line"), "multi-line target must not split the heading: {out}");
+    assert!(
+        !out.contains("second line"),
+        "multi-line target must not split the heading: {out}"
+    );
 }
 
 #[test]
@@ -399,8 +436,14 @@ fn export_tools_arguments_with_fence_use_indented_block() {
         ),
     ];
     let out = render(&entries, expanded());
-    assert!(out.contains("    {"), "arguments JSON must be indented: {out}");
-    assert!(!out.contains("```json"), "fence-containing JSON must not open a fence: {out}");
+    assert!(
+        out.contains("    {"),
+        "arguments JSON must be indented: {out}"
+    );
+    assert!(
+        !out.contains("```json"),
+        "fence-containing JSON must not open a fence: {out}"
+    );
 }
 
 #[test]
@@ -419,10 +462,7 @@ fn export_header_without_header_still_emits_tokens() {
 #[test]
 fn export_scope_excludes_non_main_entries() {
     let mut subagent = user_at(LATER_TS, "subagent inner secret");
-    if let SessionEntry::Message {
-        subagent_id, ..
-    } = &mut subagent
-    {
+    if let SessionEntry::Message { subagent_id, .. } = &mut subagent {
         *subagent_id = Some("call-1".to_string());
     }
     let entries = vec![
@@ -475,7 +515,10 @@ fn export_scope_excludes_non_main_entries() {
     let out = render(&entries, collapsed());
     assert!(out.contains("visible user"), "{out}");
     assert!(out.contains("visible assistant"), "{out}");
-    assert!(out.contains("▸ Compacted 3 messages (saved 42 tokens)"), "{out}");
+    assert!(
+        out.contains("▸ Compacted 3 messages (saved 42 tokens)"),
+        "{out}"
+    );
     for secret in [
         "subagent inner secret",
         "reprompt secret",
@@ -508,7 +551,12 @@ fn export_structure_order_and_tool_pairing() {
                 tool_call("call-1", "bash", serde_json::json!({ "command": "pwd" })),
             ],
         ),
-        tool_result("call-1", "bash", serde_json::json!({ "command": "pwd" }), "/work"),
+        tool_result(
+            "call-1",
+            "bash",
+            serde_json::json!({ "command": "pwd" }),
+            "/work",
+        ),
         user_at(LATER_TS, "second question"),
     ];
     let out = render(&entries, collapsed());
@@ -518,10 +566,15 @@ fn export_structure_order_and_tool_pairing() {
     let text = out.find("thinking then text").expect("text");
     let tool = out.find("#### bash: pwd").expect("tool header");
     let result = out.find("/work").expect("tool result");
-    let user2 = out[user1 + 1..].find("## User").expect("second user section");
+    let user2 = out[user1 + 1..]
+        .find("## User")
+        .expect("second user section");
     assert!(user1 < assistant && assistant < thinking && thinking < text && text < tool);
     assert!(tool < result, "result must follow its call: {out}");
-    assert!(result < user1 + 1 + user2, "result must precede second user: {out}");
+    assert!(
+        result < user1 + 1 + user2,
+        "result must precede second user: {out}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -535,7 +588,11 @@ fn proposed_filename_from_header() {
         proposed_filename(&entry).as_deref(),
         Some("2026-01-01-a1b2c3d4.md")
     );
-    let bad_ts = header("a1b2c3d4-1111-2222-3333-444455556666", "not-a-date", "gpt-4");
+    let bad_ts = header(
+        "a1b2c3d4-1111-2222-3333-444455556666",
+        "not-a-date",
+        "gpt-4",
+    );
     assert_eq!(proposed_filename(&bad_ts), None);
     let not_header = user_at(HEADER_TS, "hi");
     assert_eq!(proposed_filename(&not_header), None);
@@ -572,17 +629,11 @@ fn export_filename_safety_rejects_bad_names() {
         validate_export_filename("  ok-name.md  ").as_deref(),
         Ok("ok-name.md")
     );
-    assert_eq!(
-        validate_export_filename("plain").as_deref(),
-        Ok("plain")
-    );
+    assert_eq!(validate_export_filename("plain").as_deref(), Ok("plain"));
 }
 
 #[test]
 fn export_dir_is_respondami_exports() {
     let cwd = PathBuf::from("/home/user/project");
-    assert_eq!(
-        export_dir(&cwd),
-        cwd.join(".respondami").join("exports")
-    );
+    assert_eq!(export_dir(&cwd), cwd.join(".respondami").join("exports"));
 }

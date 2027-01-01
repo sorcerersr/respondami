@@ -15,10 +15,10 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
+use crate::session::ExportOptions;
 use crate::session::export::{
     export_dir, render_export, unique_export_path, validate_export_filename,
 };
-use crate::session::ExportOptions;
 use crate::tui::modal_state::ExportFocus;
 use crate::tui::{App, AppState};
 
@@ -59,20 +59,17 @@ pub(crate) fn handle_key(app: &mut App, key: &KeyEvent) {
         KeyCode::Enter => {
             do_export(app);
         }
-        KeyCode::Char(' ') if plain_char(key) == Some(' ') => {
-            match app.modal.export_focus {
-                ExportFocus::ExpandThinking => {
-                    app.modal.export_expand_thinking = !app.modal.export_expand_thinking;
-                }
-                ExportFocus::ExpandToolResults => {
-                    app.modal.export_expand_tool_results =
-                        !app.modal.export_expand_tool_results;
-                }
-                ExportFocus::Filename => {
-                    app.modal.export_filename.push(' ');
-                }
+        KeyCode::Char(' ') if plain_char(key) == Some(' ') => match app.modal.export_focus {
+            ExportFocus::ExpandThinking => {
+                app.modal.export_expand_thinking = !app.modal.export_expand_thinking;
             }
-        }
+            ExportFocus::ExpandToolResults => {
+                app.modal.export_expand_tool_results = !app.modal.export_expand_tool_results;
+            }
+            ExportFocus::Filename => {
+                app.modal.export_filename.push(' ');
+            }
+        },
         KeyCode::Backspace if app.modal.export_focus == ExportFocus::Filename => {
             app.modal.export_filename.pop();
         }
@@ -111,9 +108,8 @@ fn do_export(app: &mut App) {
     let markdown = render_export(&entries, &options, &cumulative, &estimator, exported_at);
 
     let dir = export_dir(&app.config.cwd);
-    let result = std::fs::create_dir_all(&dir).and_then(|()| {
-        write_export_atomically(&dir, &filename, &markdown)
-    });
+    let result = std::fs::create_dir_all(&dir)
+        .and_then(|()| write_export_atomically(&dir, &filename, &markdown));
 
     app.modal.state = AppState::Idle;
     match result {

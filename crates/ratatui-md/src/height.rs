@@ -803,10 +803,7 @@ mod tests {
         assert!(widths[1] >= 7, "Version never below its floor: {widths:?}");
         assert!(widths[4] <= 9, "Status at its floor: {widths:?}");
         assert!(widths[4] >= 8, "Status never below its floor: {widths:?}");
-        assert!(
-            widths[0] >= 19,
-            "API floor is longest segment: {widths:?}"
-        );
+        assert!(widths[0] >= 19, "API floor is longest segment: {widths:?}");
         assert!(
             widths[2] >= 26,
             "Reliance floor is header width: {widths:?}"

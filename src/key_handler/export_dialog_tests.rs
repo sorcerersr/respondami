@@ -95,7 +95,11 @@ async fn export_dialog_space_inserts_into_filename() {
     let mut app = make_app_with_session(&dir).await;
     open_export_dialog(&mut app);
     press(&mut app, make_key(KeyCode::Char(' '), KeyModifiers::NONE));
-    assert!(app.modal.export_filename.ends_with(' '), "{}", app.modal.export_filename);
+    assert!(
+        app.modal.export_filename.ends_with(' '),
+        "{}",
+        app.modal.export_filename
+    );
     assert!(!app.modal.export_expand_thinking);
 }
 
@@ -126,7 +130,12 @@ async fn export_dialog_enter_writes_file() {
     let mut app = make_app_with_session(&dir).await;
     open_export_dialog(&mut app);
     let filename = app.modal.export_filename.clone();
-    assert!(std::path::Path::new(&filename).extension().is_some_and(|e| e == "md"), "{filename}");
+    assert!(
+        std::path::Path::new(&filename)
+            .extension()
+            .is_some_and(|e| e == "md"),
+        "{filename}"
+    );
     press(&mut app, make_key(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.modal.state, AppState::Idle);
     let path = dir.path().join(".respondami/exports").join(&filename);
@@ -134,14 +143,11 @@ async fn export_dialog_enter_writes_file() {
     assert!(content.contains("## User"), "{content}");
     assert!(content.contains("hello export"), "{content}");
     assert!(
-        app.chat
-            .chat_messages
-            .iter()
-            .any(|m| matches!(
-                m,
-                crate::tui::messages::ChatMessage::System(sys)
-                    if sys.content.contains("Exported session to")
-            )),
+        app.chat.chat_messages.iter().any(|m| matches!(
+            m,
+            crate::tui::messages::ChatMessage::System(sys)
+                if sys.content.contains("Exported session to")
+        )),
         "success system message expected"
     );
 }
@@ -161,7 +167,10 @@ async fn export_dialog_dangling_symlink_gets_suffix() {
     app.modal.export_filename = "target.md".to_string();
     press(&mut app, make_key(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.modal.state, AppState::Idle);
-    assert!(exports.join("target-1.md").is_file(), "suffix file expected");
+    assert!(
+        exports.join("target-1.md").is_file(),
+        "suffix file expected"
+    );
     assert!(!exports.join("target.md").is_file());
 }
 
@@ -215,9 +224,11 @@ async fn export_palette_with_session_opens_dialog() {
         .await
         .expect("export command");
     assert_eq!(app.modal.state, AppState::ExportDialog);
-    assert!(std::path::Path::new(&app.modal.export_filename)
-        .extension()
-        .is_some_and(|e| e == "md"));
+    assert!(
+        std::path::Path::new(&app.modal.export_filename)
+            .extension()
+            .is_some_and(|e| e == "md")
+    );
     assert!(!app.modal.export_expand_thinking);
     assert!(!app.modal.export_expand_tool_results);
     assert_eq!(app.modal.export_focus, ExportFocus::Filename);

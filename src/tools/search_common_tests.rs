@@ -1,6 +1,4 @@
-use super::search_common::{
-    ResultCap, build_walker, parse_max_results, resolve_root,
-};
+use super::search_common::{ResultCap, build_walker, parse_max_results, resolve_root};
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -69,10 +67,7 @@ fn symlinked_directories_are_not_followed() {
     let paths = walked_paths(dir.path(), false);
 
     assert!(paths.iter().any(|p| p == "real/inner.txt"), "{paths:?}");
-    assert!(
-        !paths.iter().any(|p| p.starts_with("link/")),
-        "{paths:?}"
-    );
+    assert!(!paths.iter().any(|p| p.starts_with("link/")), "{paths:?}");
 }
 
 #[test]
@@ -121,10 +116,5 @@ fn parse_max_results_defaults_and_bounds() {
         5
     );
     parse_max_results(&serde_json::json!({ "max_results": 0 }), 100, 1000).unwrap_err();
-    parse_max_results(
-        &serde_json::json!({ "max_results": 1001 }),
-        100,
-        1000
-    )
-    .unwrap_err();
+    parse_max_results(&serde_json::json!({ "max_results": 1001 }), 100, 1000).unwrap_err();
 }

@@ -172,8 +172,10 @@ impl LsCollector {
             };
             let name = path.strip_prefix(&self.base).map_or_else(
                 |_| {
-                    path.file_name()
-                        .map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+                    path.file_name().map_or_else(
+                        || path.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    )
                 },
                 |rel| rel.display().to_string(),
             );

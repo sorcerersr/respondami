@@ -141,7 +141,10 @@ hooks:
     assert_eq!(hooks.len(), 1);
     assert_eq!(hooks[0].event, HookEvent::PreToolUse);
     assert_eq!(hooks[0].kind, HookKind::Native);
-    assert_eq!(hooks[0].native_fn, Some(NativeHookFn::EnforcePlanningUpdate));
+    assert_eq!(
+        hooks[0].native_fn,
+        Some(NativeHookFn::EnforcePlanningUpdate)
+    );
 }
 
 #[test]

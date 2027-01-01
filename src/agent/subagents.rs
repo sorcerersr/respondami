@@ -63,7 +63,16 @@ pub const BUILT_IN_SUBAGENTS: &[Subagent] = &[
     Subagent {
         name: "review",
         description: "Systematic code review; writes a report to the path the task names",
-        toolset: &["read", "bash", "write", "edit", "activate_skill", "grep", "find", "ls"],
+        toolset: &[
+            "read",
+            "bash",
+            "write",
+            "edit",
+            "activate_skill",
+            "grep",
+            "find",
+            "ls",
+        ],
         system_prompt: "You are a code review agent. Activate the `review` skill and run \
                         it for the scope in the task, following its process exactly. Write \
                         only to the report file the task names (the review skill resolves \

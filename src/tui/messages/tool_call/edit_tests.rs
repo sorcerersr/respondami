@@ -209,10 +209,7 @@ fn zero_start_empty_range_parses() {
     );
     assert_eq!(
         edit.content_lines(),
-        vec![
-            "@@ -1,1 +0,0 @@".to_string(),
-            "  -old".to_string()
-        ]
+        vec!["@@ -1,1 +0,0 @@".to_string(), "  -old".to_string()]
     );
 }
 

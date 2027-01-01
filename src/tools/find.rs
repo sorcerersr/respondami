@@ -134,7 +134,8 @@ impl ToolHandler for FindTool {
         .await
         .map_err(|e| anyhow::anyhow!("Search task failed: {e}"))?;
 
-        let (cap, lines, had_io_error) = result.map_err(|()| anyhow::anyhow!("Operation cancelled"))?;
+        let (cap, lines, had_io_error) =
+            result.map_err(|()| anyhow::anyhow!("Operation cancelled"))?;
         if lines.is_empty() {
             return Ok(ToolOutput::text(if had_io_error {
                 "No files found\n\n[Warning: some entries could not be read.]".to_string()

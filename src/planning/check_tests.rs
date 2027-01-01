@@ -319,7 +319,9 @@ fn split_implementation_plan_counts_and_stoppable() {
     assert_eq!(counts.pending, 5);
     assert!(!counts.stoppable());
 
-    let all_complete = in_progress.replace("in_progress", "complete").replace("pending", "complete");
+    let all_complete = in_progress
+        .replace("in_progress", "complete")
+        .replace("pending", "complete");
     let counts = parse_status_counts(&all_complete);
     assert_eq!(counts.total, 9);
     assert_eq!(counts.complete, 9);

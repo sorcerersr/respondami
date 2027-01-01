@@ -505,10 +505,8 @@ mod tests {
 
     #[test]
     fn height_matches_render_for_indented_lines() {
-        let widget = FilledHeaderBar::new("T").content(vec![
-            Line::from("    abcdefghij"),
-            Line::from("        xy"),
-        ]);
+        let widget = FilledHeaderBar::new("T")
+            .content(vec![Line::from("    abcdefghij"), Line::from("        xy")]);
         for width in [12u16, 14, 16, 20, 30] {
             let height = widget.height(width as usize);
             // Render three rows taller than `height`: if `height` under-counted,
@@ -528,7 +526,11 @@ mod tests {
             let mut exact = Buffer::empty(Rect::new(0, 0, width, height as u16));
             widget.render_into(Rect::new(0, 0, width, height as u16), &mut exact);
             let drawn: String = (0..height)
-                .map(|y| (0..width).map(|x| exact[(x, y as u16)].symbol()).collect::<String>())
+                .map(|y| {
+                    (0..width)
+                        .map(|x| exact[(x, y as u16)].symbol())
+                        .collect::<String>()
+                })
                 .collect();
             assert!(drawn.contains("xy"), "second line drawn at width {width}");
         }
@@ -536,10 +538,8 @@ mod tests {
 
     #[test]
     fn render_long_indented_line_wraps_inside_border() {
-        let widget = FilledHeaderBar::new("T").content(vec![Line::from(format!(
-            "    {}",
-            "a".repeat(30)
-        )) ]);
+        let widget =
+            FilledHeaderBar::new("T").content(vec![Line::from(format!("    {}", "a".repeat(30)))]);
         let height = widget.height(20);
         assert!(height > 3, "indented long line must wrap: height {height}");
         let mut buf = Buffer::empty(Rect::new(0, 0, 20, height as u16));
