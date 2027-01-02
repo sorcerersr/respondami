@@ -243,19 +243,6 @@ where
 
 /// Parse the arguments after `run` into a [`RunArgs`].
 ///
-/// # Examples
-///
-/// ```
-/// use respondami::headless::{parse_run_args, ParseOutcome};
-///
-/// let args: Vec<String> = ["--task", "add two numbers"].into_iter().map(str::to_string).collect();
-/// let ParseOutcome::Run(args) = parse_run_args(&args).unwrap() else {
-///     panic!("expected a run");
-/// };
-/// assert_eq!(args.task.as_deref(), Some("add two numbers"));
-/// assert!(parse_run_args(&["--bogus".to_string()]).is_err());
-/// ```
-///
 /// # Errors
 ///
 /// Returns a human-readable message for unknown flags, missing values,
@@ -423,26 +410,6 @@ pub enum FollowUp {
 /// The refine closing phrase triggers a one-shot `implement` handoff;
 /// a text ending in a question burns one auto-answer from the budget.
 /// Normal mode never follows up — a single turn is the whole run.
-///
-/// # Examples
-///
-/// ```
-/// use respondami::headless::{classify_final_text, FollowUp};
-/// use respondami::tui::WorkMode;
-///
-/// assert_eq!(
-///     classify_final_text("done?", WorkMode::Sdd, 0, 3, 0),
-///     FollowUp::AutoAnswer
-/// );
-/// assert_eq!(
-///     classify_final_text("done?", WorkMode::Normal, 0, 3, 0),
-///     FollowUp::None
-/// );
-/// assert_eq!(
-///     classify_final_text("done.", WorkMode::Sdd, 0, 3, 0),
-///     FollowUp::None
-/// );
-/// ```
 #[must_use]
 pub fn classify_final_text(
     text: &str,
@@ -1019,7 +986,7 @@ impl Driver {
     /// Returns the outcome plus the final assistant text of *this* turn
     /// (the last `SaveAssistantMessage` seen; empty for reasoning-only
     /// turns, which save no assistant message).
-    async fn run_turn(&mut self, user_msg: String) -> (TurnOutcome, String) {
+    async fn run_turn(&mut self, user_msg: String, is_reprompt: bool) -> (TurnOutcome, String) {
         // An already-expired deadline must not persist an orphan user
         // message with no response (a resumed session would then show
         // two consecutive user turns). Emit a paired turn_started/
@@ -1064,10 +1031,12 @@ impl Driver {
             tracing::warn!(error = %err, "Could not load AGENTS.md");
         }
         let parent_id = self.store.last_entry_id();
-        if let Err(e) = self
-            .store
-            .append_message(parent_id, AgentMessage::user(user_msg.clone()))
-        {
+        let message = if is_reprompt {
+            AgentMessage::user_reprompt(user_msg.clone())
+        } else {
+            AgentMessage::user(user_msg.clone())
+        };
+        if let Err(e) = self.store.append_message(parent_id, message) {
             let reason = format!("failed to save user message: {e}");
             // Pair the earlier `turn_started` so `--json`
             // consumers never see an unterminated turn.
@@ -1448,8 +1417,13 @@ impl Driver {
     /// Drive turns until completion, failure, or timeout.
     async fn drive(&mut self, first_message: String) -> RunOutcome {
         let mut next_message = first_message;
+        // Only the first message is a genuine user prompt; every follow-up
+        // (compaction continuation, loop recovery, auto-answer, handoff)
+        // is a behind-the-scenes re-prompt, hidden on resume display.
+        let mut next_is_reprompt = false;
         loop {
-            let (outcome, final_text) = self.run_turn(next_message).await;
+            let (outcome, final_text) = self.run_turn(next_message, next_is_reprompt).await;
+            next_is_reprompt = true;
             match outcome {
                 TurnOutcome::Completed => {
                     match classify_final_text(

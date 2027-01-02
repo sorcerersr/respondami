@@ -277,3 +277,53 @@ fn parse_counts_inline_fallback_on_fix_heading() {
     assert_eq!(counts.complete, 1);
     assert_eq!(counts.in_progress, 1);
 }
+
+// ---- split implementation phases ----
+
+#[test]
+fn split_implementation_plan_counts_and_stoppable() {
+    // Three implementation phases (9 sections total): counts and stoppability
+    // work for totals above the 7-phase default.
+    let in_progress = "\
+### Phase 1: Requirements & Discovery
+- **Status:** complete
+
+### Phase 2: Planning & Structure
+- **Status:** complete
+
+### Phase 3: Implementation — Parser
+- **Status:** complete
+
+### Phase 4: Implementation — Provider
+- **Status:** in_progress
+
+### Phase 5: Implementation — TUI
+- **Status:** pending
+
+### Phase 6: Testing & Verification
+- **Status:** pending
+
+### Phase 7: Acceptance
+- **Status:** pending
+
+### Phase 8: Review
+- **Status:** pending
+
+### Phase 9: Delivery
+- **Status:** pending
+";
+    let counts = parse_status_counts(in_progress);
+    assert_eq!(counts.total, 9);
+    assert_eq!(counts.complete, 3);
+    assert_eq!(counts.in_progress, 1);
+    assert_eq!(counts.pending, 5);
+    assert!(!counts.stoppable());
+
+    let all_complete = in_progress
+        .replace("in_progress", "complete")
+        .replace("pending", "complete");
+    let counts = parse_status_counts(&all_complete);
+    assert_eq!(counts.total, 9);
+    assert_eq!(counts.complete, 9);
+    assert!(counts.stoppable());
+}

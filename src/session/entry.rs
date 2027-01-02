@@ -132,7 +132,15 @@ pub enum AgentMessage {
     #[serde(rename = "system")]
     System { content: String },
     #[serde(rename = "user")]
-    User { content: String },
+    User {
+        content: String,
+        /// Behind-the-scenes re-prompt (compaction continuation, Stop-hook
+        /// or loop-recovery restart): sent to the model and kept in history,
+        /// but hidden on resume to match the live view, which never showed
+        /// a bubble for it. Omitted from JSONL when `false`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        reprompt: bool,
+    },
     #[serde(rename = "assistant")]
     Assistant {
         /// Structured content blocks (text, thinking, tool calls).
@@ -439,7 +447,21 @@ impl AgentMessage {
     /// Create a user message.
     #[must_use]
     pub fn user(content: String) -> Self {
-        AgentMessage::User { content }
+        AgentMessage::User {
+            content,
+            reprompt: false,
+        }
+    }
+
+    /// Create a behind-the-scenes re-prompt user message (see the
+    /// `reprompt` field): persisted and sent to the model, hidden on
+    /// resume display.
+    #[must_use]
+    pub fn user_reprompt(content: String) -> Self {
+        AgentMessage::User {
+            content,
+            reprompt: true,
+        }
     }
 
     /// Create an assistant message from structured content blocks.

@@ -41,7 +41,13 @@ is presented (rows added to API Verification before section approval).
 
 <!--
 Table with columns: API | Version | What the design relies on | Evidence
-(doc link, signature, probe output) | Status.
+(doc link, signature, probe output) | Status. One claim per row. Keep cells
+short for the TUI renderer — character caps on the cell text as written
+(code fences excluded): API ≤ 40, Version ≤ 20, Reliance ≤ 80,
+Evidence ≤ 100. Version is a short form only: a bare version, `same`, or
+`in-repo`. Evidence is locators, not prose; a claim needing more than 100
+characters becomes a second row for the same API. `\|` is only for a
+literal pipe, never a line-break substitute; `<br>` is not used in cells.
 Status is `verified` (evidence present) or `unverified (accepted)` (user
 explicitly signed off on the risk). Sits before Acceptance Criteria.
 -->

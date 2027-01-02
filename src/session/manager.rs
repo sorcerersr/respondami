@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use chrono::{DateTime, FixedOffset};
 
 use super::entry::{
     AgentMessage, ContentBlock, DisplayKind, SESSION_FORMAT_VERSION, SessionEntry, TokenRateEntry,
@@ -52,6 +53,9 @@ pub enum SessionLoadError {
 pub struct SessionMeta {
     pub id: String,
     pub timestamp: String,
+    /// Newest `Message` timestamp, or the header `timestamp` when the
+    /// session has no messages. Always present; see [`SessionStore::list_sessions`].
+    pub last_activity: String,
     pub cwd: String,
     pub model: String,
     pub context_window: u32,
@@ -370,16 +374,35 @@ fn visible_text_normalized(content: &[ContentBlock]) -> String {
 /// Build context messages by walking a flat list of session entries.
 ///
 /// Shared by [`SessionStore::build_context`] and the calibrated
-/// [`crate::agent::token_estimation::TokenEstimator`]. Injects compaction
-/// summaries as user messages and skips entries before each cut point. System
-/// messages are skipped (the system prompt is injected separately by
-/// `build_context_with_system` to avoid duplicates that break templates).
+/// [`crate::agent::token_estimation::TokenEstimator`]. Injects the last
+/// main compaction's summary as a user message and skips entries before
+/// its cut point. Earlier compactions are ignored: only the last main
+/// compaction governs the live window (compaction preserves history, so
+/// several may be present). System messages are skipped (the system
+/// prompt is injected separately by `build_context_with_system` to avoid
+/// duplicates that break templates).
 #[must_use]
 pub fn build_context_from_entries(entries: &[SessionEntry]) -> Vec<AgentMessage> {
     let mut messages = Vec::new();
     let mut skip_until: Option<String> = None;
+    // Only the last main compaction governs the context: entries before
+    // it are pre-compaction history (kept for display, not context), and
+    // earlier summaries are superseded by its merge. Subagent compactions
+    // never govern the main context.
+    let last_main_compaction = entries.iter().rposition(|e| {
+        matches!(
+            e,
+            SessionEntry::Compaction {
+                subagent_id: None,
+                ..
+            }
+        )
+    });
 
-    for entry in entries {
+    for (i, entry) in entries.iter().enumerate() {
+        if last_main_compaction.is_some_and(|last| i < last) {
+            continue;
+        }
         // Any entry that is the first-kept target ends the skip, whatever its
         // type (a ModelChange/Custom target must not drop the whole tail).
         if let Some(ref skip_id) = skip_until {
@@ -417,11 +440,10 @@ pub fn build_context_from_entries(entries: &[SessionEntry]) -> Vec<AgentMessage>
                 subagent_id: None,
                 ..
             } => {
-                // Inject summary as user message (not system) to avoid
-                // breaking Jinja templates that require system messages
-                // at the beginning only. Subagent compactions are skipped —
-                // the subagent transcript is display-only and never part of
-                // the main context.
+                // Only reachable for the last main compaction (earlier ones
+                // are skipped above). Inject its summary as a user message
+                // (not system) to avoid breaking Jinja templates that require
+                // system messages at the beginning only.
                 messages.push(AgentMessage::user(format!(
                     "[Previous conversation summary]\n{summary}"
                 )));
@@ -449,7 +471,57 @@ pub fn build_context_from_entries(entries: &[SessionEntry]) -> Vec<AgentMessage>
         }
     }
 
+    // Orphan fallback (mirrors `find_live_start`): if the last compaction's
+    // `first_kept_entry_id` target is gone — e.g. a loop cut dropped it —
+    // `skip_until` never cleared and the whole tail was skipped. Emit the
+    // post-compaction entries anyway; the summary was already injected.
+    if skip_until.is_some()
+        && let Some(last) = last_main_compaction
+    {
+        for entry in &entries[last + 1..] {
+            if let SessionEntry::Message {
+                message,
+                subagent_id: None,
+                ..
+            } = entry
+                && !matches!(message, AgentMessage::System { .. })
+            {
+                messages.push(message.clone());
+            }
+        }
+    }
+
     messages
+}
+
+/// Extracts the user's initial prompt from a persisted first user message.
+///
+/// Skill activations persist the model input, not the chat display text:
+/// `header`, blank line, `Skill: <name>`, the skill body, then — when the
+/// user typed arguments — a final `\n\nUser: <prompt>` section. The text
+/// after the last such marker is the initial prompt. Without a marker but
+/// with a `The <name> skill is now active.` first line, the preview is
+/// `/<name>` (a no-arg activation). Anything else is returned unchanged.
+/// The result is capped at 256 chars.
+pub(crate) fn extract_first_message(content: &str) -> String {
+    let extracted = content.rfind("\n\nUser: ").and_then(|idx| {
+        let rest = content[idx + "\n\nUser: ".len()..].trim();
+        (!rest.is_empty()).then_some(rest)
+    });
+    let preview = match extracted {
+        Some(prompt) => prompt.to_string(),
+        None => skill_activation_preview(content).unwrap_or_else(|| content.to_string()),
+    };
+    preview.chars().take(256).collect()
+}
+
+/// Returns `/<name>` when the first line starts with `The <name> skill is now active.`.
+fn skill_activation_preview(content: &str) -> Option<String> {
+    let first_line = content.lines().next()?;
+    let rest = first_line.strip_prefix("The ")?;
+    let marker = " skill is now active.";
+    let name = rest.split(marker).next().unwrap_or_default();
+    (rest.contains(marker) && !name.is_empty()).then(|| format!("/{name}"))
 }
 
 impl SessionStore {
@@ -1063,14 +1135,16 @@ impl SessionStore {
     /// subagents). Subagent entries are included: their tokens are real cost
     /// even though they live in a separate context.
     ///
-    /// Known limitation: after a parent compaction the pre-compaction messages
-    /// (and their usage) are gone from the file, so this recompute cannot
-    /// reconstruct earlier segments. The same segment-vs-max divergence applies
-    /// to a compacted subagent's stream (its messages survive the rewrite, but
-    /// the recompute cannot reconstruct the segment boundary), and reasoning-only
-    /// completions are emitted live but never persisted, so they are missing
-    /// here. A compaction always appends a usage snapshot, and resume prefers
-    /// it — this path is only reached when no snapshot exists.
+    /// Known limitation: after a parent compaction the pre-compaction
+    /// messages survive in the file but their `usage` is cleared (see
+    /// `apply_compaction`), so this recompute cannot reconstruct the
+    /// earlier segments from entry usage alone. The same segment-vs-max
+    /// divergence applies to a compacted subagent's stream (its messages
+    /// survive the rewrite, but the recompute cannot reconstruct the
+    /// segment boundary), and reasoning-only completions are emitted live
+    /// but never persisted, so they are missing here. A compaction always
+    /// appends a usage snapshot, and resume prefers it — this path is only
+    /// reached when no snapshot exists.
     #[must_use]
     pub fn cumulative_usage(&self) -> (u32, u32) {
         let mut parent_max_prompt: u32 = 0;
@@ -1099,7 +1173,8 @@ impl SessionStore {
         (input, output)
     }
 
-    /// List all sessions in the sessions directory, sorted by mtime (newest first).
+    /// List all sessions in the sessions directory, sorted by last activity
+    /// (newest first), then by header timestamp descending.
     ///
     /// # Errors
     ///
@@ -1111,21 +1186,11 @@ impl SessionStore {
             return Ok(sessions);
         }
 
-        let mut entries: Vec<fs::DirEntry> = fs::read_dir(&self.sessions_dir)
+        let entries: Vec<fs::DirEntry> = fs::read_dir(&self.sessions_dir)
             .context("Failed to read sessions dir")?
             .filter_map(std::result::Result::ok)
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "jsonl"))
             .collect();
-
-        // Sort by mtime descending
-        entries.sort_by_key(|e| {
-            e.metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .map(|t| t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default())
-                .unwrap_or_default()
-        });
-        entries.reverse();
 
         for dir_entry in entries {
             let path = dir_entry.path();
@@ -1141,38 +1206,48 @@ impl SessionStore {
                 Some(l) => l,
                 None => continue,
             };
-            let header: SessionEntry = match serde_json::from_str(header_line) {
-                Ok(SessionEntry::Session {
-                    version,
-                    id,
-                    timestamp,
-                    cwd,
-                    model,
-                    context_window,
-                    activated_skills,
-                }) => SessionEntry::Session {
-                    version,
-                    id,
-                    timestamp,
-                    cwd,
-                    model,
-                    context_window,
-                    activated_skills,
-                },
-                _ => continue,
-            };
+            let (id, header_timestamp, cwd, model, context_window) =
+                match serde_json::from_str::<SessionEntry>(header_line) {
+                    Ok(SessionEntry::Session {
+                        id,
+                        timestamp,
+                        cwd,
+                        model,
+                        context_window,
+                        ..
+                    }) => (id, timestamp, cwd, model, context_window),
+                    _ => continue,
+                };
 
-            // Find first message and count messages
+            // Find first message, count messages, and track last activity
+            // (the maximum `Message` timestamp, any role).
             let mut first_message = String::new();
+            let mut first_message_captured = false;
             let mut message_count = 0u32;
+            let mut last_activity: Option<(DateTime<FixedOffset>, String)> = None;
             for line in lines {
                 match serde_json::from_str::<SessionEntry>(line.trim()) {
-                    Ok(SessionEntry::Message { message, .. }) => {
+                    Ok(SessionEntry::Message {
+                        timestamp, message, ..
+                    }) => {
                         message_count += 1;
-                        if first_message.is_empty()
-                            && let AgentMessage::User { content, .. } = &message
+                        if !first_message_captured
+                            && let AgentMessage::User {
+                                content,
+                                reprompt: false,
+                                ..
+                            } = &message
                         {
-                            first_message = content.chars().take(50).collect();
+                            first_message = extract_first_message(content);
+                            first_message_captured = true;
+                        }
+                        if let Ok(parsed) = DateTime::parse_from_rfc3339(&timestamp) {
+                            let is_newest = last_activity
+                                .as_ref()
+                                .is_none_or(|(best, _)| parsed > *best);
+                            if is_newest {
+                                last_activity = Some((parsed, timestamp.clone()));
+                            }
                         }
                     }
                     Ok(_) => {}
@@ -1181,31 +1256,26 @@ impl SessionStore {
             }
 
             sessions.push(SessionMeta {
-                id: match &header {
-                    SessionEntry::Session { id, .. } => id.clone(),
-                    _ => continue,
-                },
-                timestamp: match &header {
-                    SessionEntry::Session { timestamp, .. } => timestamp.clone(),
-                    _ => continue,
-                },
-                cwd: match &header {
-                    SessionEntry::Session { cwd, .. } => cwd.clone(),
-                    _ => continue,
-                },
-                model: match &header {
-                    SessionEntry::Session { model, .. } => model.clone(),
-                    _ => continue,
-                },
-                context_window: match &header {
-                    SessionEntry::Session { context_window, .. } => *context_window,
-                    _ => continue,
-                },
+                id,
+                timestamp: header_timestamp.clone(),
+                last_activity: last_activity
+                    .map(|(_, timestamp)| timestamp)
+                    .unwrap_or(header_timestamp),
+                cwd,
+                model,
+                context_window,
                 first_message,
                 message_count,
                 path,
             });
         }
+
+        sessions.sort_by(|a, b| {
+            b.last_activity
+                .cmp(&a.last_activity)
+                .then_with(|| b.timestamp.cmp(&a.timestamp))
+                .then_with(|| b.id.cmp(&a.id))
+        });
 
         Ok(sessions)
     }
@@ -1318,7 +1388,14 @@ impl SessionStore {
         })
     }
 
-    /// Save a compaction entry and rebuild in-memory state.
+    /// Save a compaction entry and rebuild in-memory state, preserving
+    /// all existing entries: the compaction entry is inserted at
+    /// `cut_index` and the history before it is kept (display only —
+    /// `build_context_from_entries` honours only the last compaction).
+    /// `cut_index` is clamped into the live window
+    /// (`find_live_start..=entries.len()`): cutting before the previous
+    /// compaction's `first_kept_entry_id` would insert the new entry
+    /// before the one consumers anchor on, leaving it unhonoured.
     /// Returns (`tokens_before`, `tokens_after`, `messages_removed`).
     ///
     /// # Errors
@@ -1330,30 +1407,47 @@ impl SessionStore {
         cut_index: usize,
         tokens_before: u32,
     ) -> anyhow::Result<(u32, u32, u32)> {
-        let messages_before = self
-            .entries
-            .iter()
-            .filter(|e| matches!(e, SessionEntry::Message { .. }))
-            .count();
-
-        // Find the ID of the first entry to keep. A `cut_index` at or past the
-        // end means compact-all: use the empty-string sentinel so the live
-        // window restarts right after the compaction entry (orphan recovery).
+        // The live window being compacted: only its messages are
+        // "removed" — history before the last compaction was already
+        // summarized and must not be recounted.
+        let live_start = super::compaction::vcc::find_live_start(&self.entries);
+        // Keep the header first; a cut past the end means compact-all
+        // (the empty-string sentinel below restarts the live window
+        // right after the compaction entry — orphan recovery).
+        let cut_index = cut_index.clamp(live_start.max(1), self.entries.len().max(1));
+        // Find the ID of the first entry to keep.
         let first_kept_id = match self.entries.get(cut_index) {
             Some(e) => e.id(),
             None => String::new(),
         };
-
-        // Build compaction entry (the removed-message count is persisted so
-        // the reloaded notice shows the real number — L-6).
-        let parent_id = self.last_entry_id();
-        let messages_removed = (messages_before.saturating_sub(
-            self.entries
-                .iter()
-                .skip(cut_index)
-                .filter(|e| matches!(e, SessionEntry::Message { .. }))
-                .count(),
-        )) as u32;
+        let messages_removed = self
+            .entries
+            .iter()
+            .skip(live_start)
+            .take(cut_index.saturating_sub(live_start))
+            .filter(|e| matches!(e, SessionEntry::Message { .. }))
+            .count() as u32;
+        // Recount guard: the slice is empty (and the range valid)
+        // when `cut_index` clamps to the live window start, so only
+        // assert when the window is non-degenerate.
+        if live_start <= cut_index && cut_index <= self.entries.len() {
+            debug_assert_eq!(
+                messages_removed as usize,
+                self.entries[live_start..cut_index]
+                    .iter()
+                    .filter(|e| matches!(e, SessionEntry::Message { .. }))
+                    .count(),
+                "persisted messages_removed must match the live-window recount"
+            );
+        }
+        // Parent is the entry immediately before the insertion point
+        // (append metadata only — no consumer traverses the chain).
+        let parent_id = cut_index
+            .checked_sub(1)
+            .and_then(|idx| self.entries.get(idx))
+            .map(SessionEntry::id);
+        // Build compaction entry (the removed-message count is persisted
+        // so the reloaded notice shows the real number — L-6).
         let compaction_entry = SessionEntry::new_compaction_with_count(
             parent_id,
             summary.clone(),
@@ -1361,43 +1455,32 @@ impl SessionStore {
             tokens_before,
             messages_removed,
         );
-
-        // Build new entries: header + compaction + kept entries
-        let mut new_entries = Vec::new();
-
-        // Keep session header
-        if let Some(header) = self.entries.first().cloned() {
-            new_entries.push(header);
-        }
-
-        // Add compaction entry (capture the id before the move — it's used
-        // below to persist the savings).
         let compaction_id = compaction_entry.id();
-        new_entries.push(compaction_entry);
 
-        // Keep entries from cut_index onward.
-        // Clear usage data from Assistant messages to prevent stale prompt_tokens
-        // from causing double compaction (estimate_context_tokens prefers usage data).
-        // Subagent-tagged messages are excluded: their usage is real cost that
-        // `cumulative_usage` intentionally includes, and the double-compaction
-        // guard already filters them (review L-3).
-        for entry in self.entries.iter().skip(cut_index) {
-            let mut entry = entry.clone();
-            if let SessionEntry::Message {
-                message: AgentMessage::Assistant { usage, .. },
-                subagent_id: None,
-                ..
-            } = &mut entry
-            {
-                *usage = None;
-            }
-            new_entries.push(entry);
-        }
-
-        let messages_after = new_entries
+        // Preserve every entry, clearing usage data from all main
+        // Assistant messages to prevent stale prompt_tokens from
+        // causing double compaction (estimate_context_tokens prefers
+        // usage data). Subagent-tagged messages are excluded: their
+        // usage is real cost that `cumulative_usage` intentionally
+        // includes, and the double-compaction guard already filters
+        // them (review L-3).
+        let mut new_entries: Vec<SessionEntry> = self
+            .entries
             .iter()
-            .filter(|e| matches!(e, SessionEntry::Message { .. }))
-            .count();
+            .cloned()
+            .map(|mut entry| {
+                if let SessionEntry::Message {
+                    message: AgentMessage::Assistant { usage, .. },
+                    subagent_id: None,
+                    ..
+                } = &mut entry
+                {
+                    *usage = None;
+                }
+                entry
+            })
+            .collect();
+        new_entries.insert(cut_index.min(new_entries.len()), compaction_entry);
 
         // Rewrite session file
         self.entries = new_entries;
@@ -1418,10 +1501,9 @@ impl SessionStore {
             self.rewrite_session_file(path)?;
         }
 
-        debug_assert_eq!(
-            messages_removed as usize,
-            messages_before.saturating_sub(messages_after),
-            "persisted messages_removed must match the recomputed count"
+        debug_assert!(
+            messages_removed <= self.entries.len() as u32,
+            "persisted messages_removed must not exceed the entry count"
         );
         Ok((tokens_before, tokens_after, messages_removed))
     }

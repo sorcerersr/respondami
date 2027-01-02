@@ -2,7 +2,7 @@
 <!-- 
   WHAT: Your knowledge base for the task. Stores everything you discover and decide.
   WHY: Context windows are limited. This file is your "external memory" - persistent and unlimited.
-  WHEN: Update after ANY discovery, especially after 2 view/browser/search operations (2-Action Rule).
+  WHEN: Update after ANY discovery, especially after 2 view/browser/search operations (Planning Update Rule).
 -->
 
 ## Requirements
@@ -24,7 +24,7 @@
 <!-- 
   WHAT: Key discoveries from web searches, documentation reading, or exploration.
   WHY: Multimodal content (images, browser results) doesn't persist. Write it down immediately.
-  WHEN: After EVERY 2 view/browser/search operations, update this section (2-Action Rule).
+  WHEN: After EVERY 2 view/browser/search operations, update this section (Planning Update Rule).
   EXAMPLE:
     - Python's argparse module supports subcommands for clean CLI design
     - JSON module handles file persistence easily
@@ -87,7 +87,7 @@
 
 ---
 <!-- 
-  REMINDER: The 2-Action Rule
+  REMINDER: The Planning Update Rule
   After every 2 view/browser/search operations, you MUST update this file.
   This prevents visual information from being lost when context resets.
 -->

@@ -1,7 +1,7 @@
-//! Tests for the three native planning hooks: `enforce_2action`, `gate_stop`,
+//! Tests for the three native planning hooks: `enforce_planning_update`, `gate_stop`,
 //! `inject_plan`.
 //!
-//! Covers the 2-Action counter thresholds, planning-file reset, management-
+//! Covers the Planning Update Rule counter thresholds, planning-file reset, management-
 //! script exemption, the stop-gate stoppability rules, and the injection
 //! markers + tamper block.
 
@@ -10,7 +10,7 @@ use std::path::Path;
 use serde_json::json;
 use tempfile::TempDir;
 
-use crate::planning::hooks::{HookOutcome, enforce_2action, gate_stop, inject_plan};
+use crate::planning::hooks::{HookOutcome, enforce_planning_update, gate_stop, inject_plan};
 use crate::planning::state::{ACTIVE_PLAN_FILE, PLAN_FILE, planning_root, write_attestation};
 
 /// Create a plan with the given content and pin it as active.
@@ -38,83 +38,83 @@ const COMPLETE: &str = "\
 - **Status:** complete
 ";
 
-// ---- enforce_2action: no plan ----
+// ---- enforce_planning_update: no plan ----
 
 #[test]
-fn enforce_2action_no_plan_allows() {
+fn enforce_planning_update_no_plan_allows() {
     let dir = TempDir::new().unwrap();
-    let outcome = enforce_2action(dir.path(), Some("read"), Some(&json!({"path": "x"})));
+    let outcome = enforce_planning_update(dir.path(), Some("read"), Some(&json!({"path": "x"})));
     assert!(matches!(outcome, HookOutcome::Allow));
 }
 
-// ---- enforce_2action: counter thresholds ----
+// ---- enforce_planning_update: counter thresholds ----
 
 #[test]
-fn enforce_2action_read_threshold_blocks() {
+fn enforce_planning_update_read_threshold_blocks() {
     let dir = TempDir::new().unwrap();
     make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
     // 4 reads → the 5th is blocked.
     for _ in 0..4 {
-        let o = enforce_2action(dir.path(), Some("read"), Some(&json!({"path": "a.rs"})));
+        let o = enforce_planning_update(dir.path(), Some("read"), Some(&json!({"path": "a.rs"})));
         assert!(matches!(o, HookOutcome::Allow));
     }
-    let o = enforce_2action(dir.path(), Some("read"), Some(&json!({"path": "b.rs"})));
+    let o = enforce_planning_update(dir.path(), Some("read"), Some(&json!({"path": "b.rs"})));
     assert!(matches!(o, HookOutcome::Block { .. }));
 }
 
 #[test]
-fn enforce_2action_write_threshold_blocks() {
+fn enforce_planning_update_write_threshold_blocks() {
     let dir = TempDir::new().unwrap();
     make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
     for _ in 0..2 {
-        let o = enforce_2action(dir.path(), Some("write"), Some(&json!({"path": "a.rs"})));
+        let o = enforce_planning_update(dir.path(), Some("write"), Some(&json!({"path": "a.rs"})));
         assert!(matches!(o, HookOutcome::Allow));
     }
-    let o = enforce_2action(dir.path(), Some("write"), Some(&json!({"path": "b.rs"})));
+    let o = enforce_planning_update(dir.path(), Some("write"), Some(&json!({"path": "b.rs"})));
     assert!(matches!(o, HookOutcome::Block { .. }));
 }
 
 #[test]
-fn enforce_2action_bash_threshold_blocks() {
+fn enforce_planning_update_bash_threshold_blocks() {
     let dir = TempDir::new().unwrap();
     make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
     for _ in 0..6 {
-        let o = enforce_2action(dir.path(), Some("bash"), Some(&json!({"command": "ls"})));
+        let o = enforce_planning_update(dir.path(), Some("bash"), Some(&json!({"command": "ls"})));
         assert!(matches!(o, HookOutcome::Allow));
     }
-    let o = enforce_2action(dir.path(), Some("bash"), Some(&json!({"command": "ls"})));
+    let o = enforce_planning_update(dir.path(), Some("bash"), Some(&json!({"command": "ls"})));
     assert!(matches!(o, HookOutcome::Block { .. }));
 }
 
-// ---- enforce_2action: planning-file reset ----
+// ---- enforce_planning_update: planning-file reset ----
 
 #[test]
-fn enforce_2action_write_planning_resets_counters() {
+fn enforce_planning_update_write_planning_resets_counters() {
     let dir = TempDir::new().unwrap();
     make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
     // Trip the read threshold.
     for _ in 0..4 {
-        let _ = enforce_2action(dir.path(), Some("read"), Some(&json!({"path": "a.rs"})));
+        let _ = enforce_planning_update(dir.path(), Some("read"), Some(&json!({"path": "a.rs"})));
     }
     // Writing to findings.md resets all counters.
-    let o = enforce_2action(
+    let o = enforce_planning_update(
         dir.path(),
         Some("write"),
         Some(&json!({"path": ".respondami/planning/2026-11-29-x/findings.md"})),
     );
     assert!(matches!(o, HookOutcome::Allow));
     // The next read is allowed again (counter reset).
-    let o = enforce_2action(dir.path(), Some("read"), Some(&json!({"path": "b.rs"})));
+    let o = enforce_planning_update(dir.path(), Some("read"), Some(&json!({"path": "b.rs"})));
     assert!(matches!(o, HookOutcome::Allow));
 }
 
 #[test]
-fn enforce_2action_read_planning_exempt() {
+fn enforce_planning_update_read_planning_exempt() {
     let dir = TempDir::new().unwrap();
     make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
     // Reading a planning file never counts.
     for _ in 0..10 {
-        let o = enforce_2action(
+        let o = enforce_planning_update(
             dir.path(),
             Some("read"),
             Some(&json!({"path": ".respondami/planning/2026-11-29-x/task_plan.md"})),
@@ -123,21 +123,25 @@ fn enforce_2action_read_planning_exempt() {
     }
 }
 
-// ---- enforce_2action: status rollup in the block message (regression) ----
+// ---- enforce_planning_update: status rollup in the block message (regression) ----
 
 #[test]
-fn enforce_2action_block_message_rollup_shows_statuses() {
+fn enforce_planning_update_block_message_rollup_shows_statuses() {
     let dir = TempDir::new().unwrap();
     make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
     // Trip the read threshold.
     for _ in 0..4 {
-        let _ = enforce_2action(dir.path(), Some("read"), Some(&json!({"path": "a.rs"})));
+        let _ = enforce_planning_update(dir.path(), Some("read"), Some(&json!({"path": "a.rs"})));
     }
-    let o = enforce_2action(dir.path(), Some("read"), Some(&json!({"path": "b.rs"})));
+    let o = enforce_planning_update(dir.path(), Some("read"), Some(&json!({"path": "b.rs"})));
     let HookOutcome::Block { message } = o else {
         panic!("expected Block");
     };
     // The rollup must show the real statuses, not `unknown`.
+    assert!(
+        message.starts_with("Planning Update Rule: persist your findings"),
+        "unexpected block prefix: {message}"
+    );
     assert!(
         message.contains("Phase 1: in_progress"),
         "missing Phase 1 status: {message}"
@@ -152,15 +156,15 @@ fn enforce_2action_block_message_rollup_shows_statuses() {
     );
 }
 
-// ---- enforce_2action: management-script exemption ----
+// ---- enforce_planning_update: management-script exemption ----
 
 #[test]
-fn enforce_2action_skill_script_exempt() {
+fn enforce_planning_update_skill_script_exempt() {
     let dir = TempDir::new().unwrap();
     make_active_plan(dir.path(), "2026-11-29-x", INCOMPLETE);
     // Skill management scripts never count.
     for _ in 0..10 {
-        let o = enforce_2action(
+        let o = enforce_planning_update(
             dir.path(),
             Some("bash"),
             Some(&json!({"command": "sh scripts/init-session.sh"})),

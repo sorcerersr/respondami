@@ -348,6 +348,8 @@ impl App {
                 | super::mode::AppState::TokenStatsDialog
                 | super::mode::AppState::ModelSelect
                 | super::mode::AppState::ThemeDialog
+                | super::mode::AppState::CompactKeepPrompt
+                | super::mode::AppState::ExportDialog
         )
     }
 
@@ -843,6 +845,7 @@ impl App {
             super::mode::AppState::CompactKeepPrompt => StateHandler::CompactKeepPrompt,
             super::mode::AppState::ModelSelect => StateHandler::ModelSelect,
             super::mode::AppState::ThemeDialog => StateHandler::ThemeDialog,
+            super::mode::AppState::ExportDialog => StateHandler::ExportDialog,
         }
     }
 

@@ -215,3 +215,49 @@ Phase 3
         })
     );
 }
+
+#[test]
+fn current_phase_split_implementation_reports_ordinal_out_of_nine() {
+    // Three implementation phases: the first `in_progress` slice is the
+    // 4th of 9 sections, not a fixed Phase 3.
+    let dir = TempDir::new().unwrap();
+    let content = "\
+## Current Phase
+Phase 4
+
+### Phase 1: Requirements & Discovery
+- **Status:** complete
+
+### Phase 2: Planning & Structure
+- **Status:** complete
+
+### Phase 3: Implementation — Parser
+- **Status:** complete
+
+### Phase 4: Implementation — Provider
+- **Status:** in_progress
+
+### Phase 5: Implementation — TUI
+- **Status:** pending
+
+### Phase 6: Testing & Verification
+- **Status:** pending
+
+### Phase 7: Acceptance
+- **Status:** pending
+
+### Phase 8: Review
+- **Status:** pending
+
+### Phase 9: Delivery
+- **Status:** pending
+";
+    let plan = plan_with(dir.path(), "2026-11-29-x", content);
+    assert_eq!(
+        current_phase(&plan),
+        Some(PhasePair {
+            current: 4,
+            total: 9
+        })
+    );
+}

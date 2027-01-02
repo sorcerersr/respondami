@@ -30,9 +30,27 @@ Phase 1
 
 ## Phases
 <!-- 
-  WHAT: Break your task into 3-7 logical phases. Each phase should be completable.
+  WHAT: Break your task into logical phases. Each phase should be completable.
   WHY: Breaking work into phases prevents overwhelm and makes progress visible.
   WHEN: Update status after completing each phase: pending → in_progress → complete
+  EXPANSION: After Phase 2 completes, if the work decomposes into two or more
+    independently testable slices (each completable and verifiable on its own
+    before the next starts), replace Phase 3 with one implementation phase per
+    slice, numbered consecutively in dependency order:
+    `### Phase 3: Implementation — <slice>`, `### Phase 4: Implementation — <slice>`, …
+    Renumber Testing & Verification, Acceptance, Review, and Delivery
+    sequentially after the last implementation phase. Each implementation phase
+    keeps the Phase 3 checkboxes below plus a slice-specific scope line naming
+    the component or design-spec acceptance-criterion subset it covers.
+    Record the decomposition rationale in `Decisions Made` / `findings.md`.
+    A single slice — however large — stays one Phase 3; size alone is not a
+    split trigger, only independent testability is. Totals above seven are
+    expected when implementation is split.
+  LATE INSERTION: A newly discovered independently testable slice may be
+    inserted as a new implementation phase before Testing, with downstream
+    phases renumbered and the insertion logged in progress.md. Merge slices
+    back only before the first implementation phase starts; never remove a
+    phase mid-flight.
   FIX PHASES: When a gate (Acceptance/Review) sends work back, append a Fix section
     directly after the owning phase, inside this `## Phases` list:
     `### Fix N: <gate> — <finding/AC ids>` (e.g. `### Fix 3: Review — H-1, M-2`).
@@ -74,6 +92,8 @@ Phase 1
 <!-- 
   WHAT: Actually build/create/write the solution.
   WHY: This is where the work happens. Break into smaller sub-tasks if needed.
+  EXPANDED: When the EXPANSION rule above applies, this becomes one phase per
+    independently testable slice (Phase 3, 4, …), each with its own scope line.
 -->
 - [ ] Execute the plan step by step
 - [ ] Write code to files before executing
@@ -85,6 +105,8 @@ Phase 1
   WHAT: Verify everything works and meets requirements.
   WHY: Catching issues early saves time. Document test results in progress.md.
 -->
+- [ ] Run `cargo fmt --all`, then `cargo fmt --all --check` (must exit `0`)
+- [ ] Re-run clippy, `cargo test --workspace`, and `cargo test --workspace --doc` after formatting; record in `progress.md` which files fmt changed
 - [ ] Verify all requirements met
 - [ ] Document test results in progress.md
 - [ ] Fix any issues found
@@ -108,7 +130,7 @@ Phase 1
   WHY: Catches C/H/M findings before they land in a commit.
   Applies to code tasks in a git repo. Non-git: mark complete with a note.
 -->
-- [ ] Stage all changes (`git add -A`)
+- [ ] Stage only files tracked in `progress.md` as modified during implementation (selective staging — never `git add -A`)
 - [ ] Run the review skill on the staged changes
 - [ ] If C/H/M findings: append a Fix section (`### Fix N: Review — <finding ids>`, after this phase, per the `## Phases` Fix-shape rule), address them, re-review
 - [ ] Complete only when the latest staged review shows 0 Critical/High/Medium

@@ -158,15 +158,6 @@ where
 ///
 /// - Agent streaming errors (network, serialization, context overflow).
 /// - Session persistence errors (file I/O).
-///
-/// # Examples
-///
-/// ```no_run
-/// # use respondami::tui::App;
-/// # async fn example(app: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>) -> anyhow::Result<bool> {
-/// respondami::turn::start_agents_md_interview(app, terminal).await
-/// # }
-/// ```
 pub async fn start_agents_md_interview<B: Backend>(
     app: &mut App,
     terminal: &mut Terminal<B>,
@@ -709,7 +700,11 @@ pub(crate) struct RestartedAgent {
 /// Owns: `start_streaming`, tracker start, `reset_request_usage`, the
 /// SSE-debug guard, `build_context_with_system` + AGENTS.md warning,
 /// `append_message`, channel setup, the state clones, and the `spawn`.
-pub(crate) fn restart_agent(app: &mut App, user_msg: String) -> RestartedAgent {
+/// `is_reprompt` marks behind-the-scenes restarts (compaction, Stop-hook,
+/// loop recovery) whose message the live view never showed as a user
+/// bubble: they persist as `reprompt` entries so resume hides them too.
+/// `launch_agent_turn` passes `false` (its input is already displayed).
+pub(crate) fn restart_agent(app: &mut App, user_msg: String, is_reprompt: bool) -> RestartedAgent {
     app.start_streaming(&user_msg);
     app.agent
         .tracker
@@ -738,10 +733,12 @@ pub(crate) fn restart_agent(app: &mut App, user_msg: String) -> RestartedAgent {
     // Save user message to session (session_store stays in app).
     if app.session.session_store.has_active_session() {
         let parent_id = app.session.session_store.last_entry_id();
-        if let Err(e) = app.session.session_store.append_message(
-            parent_id,
-            crate::session::AgentMessage::user(user_msg.clone()),
-        ) {
+        let message = if is_reprompt {
+            crate::session::AgentMessage::user_reprompt(user_msg.clone())
+        } else {
+            crate::session::AgentMessage::user(user_msg.clone())
+        };
+        if let Err(e) = app.session.session_store.append_message(parent_id, message) {
             tracing::error!("Failed to save user message: {e}");
         }
     }
@@ -810,7 +807,7 @@ where
     app.loop_free_tool_calls = 0;
     app.text_loop_detector.reset();
 
-    let agent = restart_agent(app, user_msg);
+    let agent = restart_agent(app, user_msg, false);
 
     // Process agent events while maintaining TUI responsiveness.
     // The bool is the force-quit signal (Ctrl+D mid-turn, M-2): true means

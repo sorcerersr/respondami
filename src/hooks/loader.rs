@@ -128,8 +128,8 @@ pub enum HookKind {
 pub enum NativeHookFn {
     /// Emit a file's content (marker-wrapped) to stdout. Args: file path(s).
     EmitFile,
-    /// Enforce the 2-Action Rule (planning, `PreToolUse`).
-    Enforce2Action,
+    /// Enforce the Planning Update Rule (planning, `PreToolUse`).
+    EnforcePlanningUpdate,
     /// Gate the stop on plan completion (planning, Stop).
     GateStop,
     /// Inject the plan into the compaction summary (planning, `PreCompact`).

@@ -1,6 +1,6 @@
 //! Tests for `CancelGuard` and `ToolRegistry` in `src/tools/mod.rs`.
 
-use super::{CancelGuard, ToolOutput};
+use super::{CancelGuard, ToolOutput, ToolRegistry};
 
 #[test]
 fn tool_output_text_has_no_images() {
@@ -87,4 +87,31 @@ fn cancel_guard_cancel_idempotent() {
 fn cancel_guard_default_not_cancelled() {
     let guard = CancelGuard::default();
     assert!(!guard.is_cancelled());
+}
+
+#[test]
+fn registry_includes_search_tools() {
+    let registry = ToolRegistry::new();
+    let names: Vec<&str> = registry
+        .get_definitions()
+        .iter()
+        .map(|def| def.name.as_str())
+        .collect();
+    for name in ["grep", "find", "ls"] {
+        assert!(names.contains(&name), "{name} missing from {names:?}");
+    }
+}
+
+#[test]
+fn subagent_toolsets_include_search_tools() {
+    use crate::agent::subagents::BUILT_IN_SUBAGENTS;
+    for subagent in BUILT_IN_SUBAGENTS {
+        for name in ["grep", "find", "ls"] {
+            assert!(
+                subagent.toolset.contains(&name),
+                "{name} missing from {} toolset",
+                subagent.name
+            );
+        }
+    }
 }

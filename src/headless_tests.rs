@@ -102,6 +102,14 @@ fn parse_task_defaults() {
 }
 
 #[test]
+fn parse_task_run_and_bogus_flag() {
+    // Mirrors the deleted `parse_run_args` doc example.
+    let args = run_args(&["--task", "add two numbers"]);
+    assert_eq!(args.task.as_deref(), Some("add two numbers"));
+    parse_run_args(&argv(&["--bogus"])).unwrap_err();
+}
+
+#[test]
 fn parse_missing_task_is_error() {
     parse_run_args(&argv(&["--json"])).unwrap_err();
 }
@@ -239,6 +247,23 @@ fn classify_question_budget_exhausted_stops() {
 fn classify_plain_text_continues_to_none() {
     assert_eq!(
         classify_final_text("All done.", WorkMode::Sdd, 0, 24, 0),
+        FollowUp::None
+    );
+}
+
+#[test]
+fn classify_done_question_and_period() {
+    // Mirrors the deleted `classify_final_text` doc example.
+    assert_eq!(
+        classify_final_text("done?", WorkMode::Sdd, 0, 3, 0),
+        FollowUp::AutoAnswer
+    );
+    assert_eq!(
+        classify_final_text("done?", WorkMode::Normal, 0, 3, 0),
+        FollowUp::None
+    );
+    assert_eq!(
+        classify_final_text("done.", WorkMode::Sdd, 0, 3, 0),
         FollowUp::None
     );
 }

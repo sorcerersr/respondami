@@ -1,11 +1,57 @@
 #!/usr/bin/env bash
-# Pre-commit hook: enforce clippy clean (0 errors, 0 warnings).
-# See AGENTS.md "Clippy must always be clean" for policy.
+# Pre-commit hook: enforce fmt, clippy clean (0 errors, 0 warnings), and doctests.
+# See AGENTS.md "Commands" for policy.
 #
 # This file is stored in scripts/hooks/ and should be installed via:
 #   ./scripts/install-hooks.sh
 
 set -euo pipefail
+
+echo "🎨 Running cargo fmt --all --check..."
+
+command -v rustfmt >/dev/null 2>&1 || {
+    echo "❌ rustfmt is not installed. Install the rustfmt component before committing."
+    echo "   Run: rustup component add rustfmt"
+    exit 1
+}
+
+if ! cargo fmt --all --check; then
+    echo ""
+    echo "❌ Formatting drift found. Please format before committing."
+    echo "   Run: cargo fmt --all"
+    exit 1
+fi
+
+echo "✅ Formatting clean"
+
+# Also check the staged index: `cargo fmt --check` only inspects the working
+# tree, so a staged-but-unformatted blob with a formatted worktree would pass.
+# Pipe each staged .rs blob through rustfmt with the workspace edition, derived
+# from Cargo.toml. Note: rustfmt only discovers `rustfmt.toml` relative to a
+# real file path, so the /dev/stdin check below would not honour a future
+# `rustfmt.toml` — revisit this loop if one is added.
+edition="$(sed -n 's/^edition *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -1)"
+[ -n "$edition" ] || edition=2024
+staged_list="$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs')" || {
+    echo "❌ Could not list staged files."
+    exit 1
+}
+staged_fmt_failed=0
+while IFS= read -r staged_file; do
+    [ -n "$staged_file" ] || continue
+    if ! git show ":$staged_file" | rustfmt --check --edition "$edition" /dev/stdin; then
+        echo "❌ Staged version of $staged_file is not formatted (see diff above)."
+        staged_fmt_failed=1
+    fi
+done <<< "$staged_list"
+if [ "$staged_fmt_failed" -ne 0 ]; then
+    echo ""
+    echo "❌ Staged formatting drift found. Format and re-stage before committing."
+    echo "   Run: cargo fmt --all"
+    exit 1
+fi
+
+echo "✅ Staged formatting clean"
 
 # Force clippy diagnostics to be re-emitted: cargo skips crates with a fresh
 # fingerprint and does not re-print their warnings, so a cached run would
@@ -32,3 +78,14 @@ fi
 
 echo "✅ Clippy clean"
 rm -f /tmp/clippy-output.txt
+
+echo "📝 Running cargo test --workspace --doc..."
+
+if ! cargo test --workspace --doc; then
+    echo ""
+    echo "❌ Doctests failed. Please fix them before committing."
+    echo "   Run: cargo test --workspace --doc"
+    exit 1
+fi
+
+echo "✅ Doctests clean"

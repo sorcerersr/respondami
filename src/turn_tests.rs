@@ -388,7 +388,7 @@ async fn restart_agent_creates_sse_guard_when_enabled() {
     crate::logging::set_sse_debug_for_test(config);
 
     let mut app = make_app().await;
-    let agent = restart_agent(&mut app, "hello".to_string());
+    let agent = restart_agent(&mut app, "hello".to_string(), false);
 
     // The restart path now carries the SSE capture guard (M1: it was only
     // on the launch path before the extraction).
@@ -398,6 +398,57 @@ async fn restart_agent_creates_sse_guard_when_enabled() {
     );
     // Drop the guard to clear the global capture slot for other tests.
     drop(agent);
+}
+
+#[tokio::test]
+async fn restart_agent_persists_reprompt_flag() {
+    let mut app = make_app().await;
+    app.session
+        .session_store
+        .create_session("model".to_string(), 32768, ".".to_string())
+        .unwrap();
+
+    drop(restart_agent(
+        &mut app,
+        "Continue the current task from where you left off.".to_string(),
+        true,
+    ));
+    let last = app
+        .session
+        .session_store
+        .entries()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            crate::session::SessionEntry::Message {
+                message: crate::session::AgentMessage::User { reprompt, .. },
+                ..
+            } => Some(*reprompt),
+            _ => None,
+        })
+        .expect("a user message was persisted");
+    assert!(last, "re-prompt restarts must persist with reprompt: true");
+
+    drop(restart_agent(
+        &mut app,
+        "genuine follow-up".to_string(),
+        false,
+    ));
+    let last = app
+        .session
+        .session_store
+        .entries()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            crate::session::SessionEntry::Message {
+                message: crate::session::AgentMessage::User { reprompt, .. },
+                ..
+            } => Some(*reprompt),
+            _ => None,
+        })
+        .expect("a user message was persisted");
+    assert!(!last, "launch turns must persist with reprompt: false");
 }
 
 // ---- M2: run_tui_hooks Hidden check uniformity ----

@@ -49,11 +49,15 @@ impl CancelGuard {
 mod activate_skill;
 mod bash;
 mod edit;
-mod edit_diff;
+pub(crate) mod edit_diff;
 mod file_queue;
+mod find;
+mod grep;
+mod ls;
 mod plan_tools;
 mod read;
 pub mod rtk;
+mod search_common;
 mod write;
 
 pub(crate) use bash::sanitize_binary;
@@ -76,9 +80,17 @@ mod bash_tests;
 #[cfg(test)]
 mod file_queue_tests;
 #[cfg(test)]
+mod find_tests;
+#[cfg(test)]
+mod grep_tests;
+#[cfg(test)]
+mod ls_tests;
+#[cfg(test)]
 mod mod_tests;
 #[cfg(test)]
 mod rtk_tests;
+#[cfg(test)]
+mod search_common_tests;
 
 /// The output of a tool execution.
 ///
@@ -274,6 +286,9 @@ impl ToolRegistry {
         registry.register(write::WriteTool);
         registry.register(edit::EditTool);
         registry.register(bash::BashTool);
+        registry.register(find::FindTool);
+        registry.register(grep::GrepTool);
+        registry.register(ls::LsTool);
         registry.register(activate_skill::ActivateSkillTool);
         registry.register(plan_tools::PlanInitTool);
         registry.register(plan_tools::PlanResolveTool);

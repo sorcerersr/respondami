@@ -23,12 +23,6 @@ const FILENAME: &str = "AGENTS.md";
 /// # Errors
 ///
 /// - I/O errors when reading an existing file (permissions, encoding).
-///
-/// # Examples
-///
-/// ```no_run
-/// let target = respondami::agents_md::agents_md_target(std::path::Path::new("."));
-/// ```
 pub fn agents_md_target(cwd: &Path) -> io::Result<Option<PathBuf>> {
     Ok(load_agents_md(cwd)?.map(|(_, path)| path))
 }
@@ -47,12 +41,6 @@ pub fn agents_md_target(cwd: &Path) -> io::Result<Option<PathBuf>> {
 /// # Errors
 ///
 /// - I/O errors when reading the file (permissions, encoding, etc.).
-///
-/// # Examples
-///
-/// ```no_run
-/// let found = respondami::agents_md::load_agents_md(std::path::Path::new("."));
-/// ```
 pub fn load_agents_md(cwd: &Path) -> io::Result<Option<(String, PathBuf)>> {
     let candidates: Vec<PathBuf> = vec![cwd.join(FILENAME), cwd.join(".respondami").join(FILENAME)];
 

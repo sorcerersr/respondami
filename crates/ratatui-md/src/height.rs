@@ -1,7 +1,7 @@
 //! Height calculation for `ContentBlock` variants.
 
 use ratatui::text::Text;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::theme::MdTheme;
 use crate::types::{ContentBlock, ListItem};
@@ -59,6 +59,138 @@ fn list_item_height(item: &ListItem, width: usize) -> usize {
         .map(|c| list_item_height(c, width))
         .sum();
     item_h + children_h
+}
+
+/// Characters at which an overlong word may split, keeping the character
+/// with the preceding segment. `_` and `-` are deliberately excluded so
+/// identifiers and compounds stay intact. A `:` only counts as part of `::`.
+fn is_break_delimiter(ch: char, next: Option<char>) -> bool {
+    match ch {
+        '/' | '.' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '=' => true,
+        ':' => next == Some(':'),
+        _ => false,
+    }
+}
+
+/// Split a whitespace-free word into breakable segments, each ending at a
+/// break delimiter (delimiter kept with the preceding segment).
+fn split_breakable_segments(word: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut chars = word.chars().peekable();
+    while let Some(ch) = chars.next() {
+        current.push(ch);
+        if is_break_delimiter(ch, chars.peek().copied()) {
+            // Keep `::` together with the preceding segment.
+            if ch == ':' && chars.peek() == Some(&':') {
+                current.push(chars.next().unwrap_or(':'));
+            }
+            segments.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        segments.push(current);
+    }
+    if segments.is_empty() {
+        segments.push(word.to_string());
+    }
+    segments
+}
+
+/// Largest display width of any breakable segment in `text`.
+fn longest_breakable_segment_width(text: &str) -> usize {
+    text.split_whitespace()
+        .flat_map(split_breakable_segments)
+        .map(|segment| segment.width())
+        .max()
+        .unwrap_or(0)
+}
+
+/// Break `segment` into chunks of at most `max_width` display cells.
+/// A wide char that does not fit starts a new chunk.
+fn hard_chunk_by_width(segment: &str, max_width: usize) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut chunk = String::new();
+    let mut chunk_w = 0;
+    for ch in segment.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if chunk_w + w > max_width && !chunk.is_empty() {
+            chunks.push(std::mem::take(&mut chunk));
+            chunk_w = 0;
+        }
+        chunk.push(ch);
+        chunk_w += w;
+    }
+    if !chunk.is_empty() {
+        chunks.push(chunk);
+    }
+    if chunks.is_empty() {
+        chunks.push(String::new());
+    }
+    chunks
+}
+
+/// Wrap a table cell into lines of at most `max_width` display cells.
+///
+/// Shared by `table::render` and `content_block_height` so reserved rows
+/// always match what is drawn. Whole whitespace-words are packed first;
+/// only a word longer than `max_width` on an empty line is split into
+/// breakable segments, and only a segment still longer than `max_width`
+/// is hard-chunked by display width.
+#[must_use]
+pub(crate) fn wrap_cell_text(text: &str, max_width: usize) -> Vec<String> {
+    if max_width == 0 {
+        return vec![String::new()];
+    }
+    if text.width() <= max_width {
+        return vec![text.to_string()];
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if word.width() <= max_width {
+            if current.is_empty() {
+                current = word.to_string();
+            } else if current.width() + 1 + word.width() <= max_width {
+                current.push(' ');
+                current.push_str(word);
+            } else {
+                lines.push(std::mem::take(&mut current));
+                current = word.to_string();
+            }
+            continue;
+        }
+        // Overlong word: flush the current line first, then split.
+        if !current.is_empty() {
+            lines.push(std::mem::take(&mut current));
+        }
+        for segment in split_breakable_segments(word) {
+            if segment.width() > max_width {
+                if !current.is_empty() {
+                    lines.push(std::mem::take(&mut current));
+                }
+                let mut chunks = hard_chunk_by_width(&segment, max_width);
+                let last = chunks.pop().unwrap_or_default();
+                lines.extend(chunks);
+                current = last;
+            } else if current.is_empty() {
+                current = segment;
+            } else if current.width() + segment.width() <= max_width {
+                current.push_str(&segment);
+            } else {
+                lines.push(std::mem::take(&mut current));
+                current = segment;
+            }
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
 }
 
 /// Compute column widths for a table given available width.
@@ -124,15 +256,65 @@ pub fn compute_col_widths(
         return min_widths;
     }
 
-    // Can't fit minimum widths — distribute available space evenly
-    let base = available_width.div_ceil(num_cols);
-    let mut widths = vec![base; num_cols];
-    let mut distributed = base.saturating_mul(num_cols);
-    let mut i = 0;
-    while distributed < available_width && i < num_cols {
-        widths[i] = widths[i].saturating_add(1);
-        distributed = distributed.saturating_add(1);
-        i += 1;
+    // Overflow: shrink from natural widths, widest first, never below a
+    // floor of `max(header width, longest breakable segment)` per column.
+    // `spacing` is charged against `available_width`, as in the fit case.
+    let budget = available_width.saturating_sub(spacing);
+    let mut floors: Vec<usize> = vec![0; num_cols];
+    for (i, header) in headers.iter().enumerate().take(num_cols) {
+        floors[i] = header.width();
+    }
+    for row in rows {
+        for (i, cell) in row.iter().enumerate().take(num_cols) {
+            floors[i] = floors[i].max(longest_breakable_segment_width(cell));
+        }
+    }
+    let floor_sum: usize = floors.iter().sum();
+    if floor_sum > budget {
+        // Floors do not fit: degrade proportionally, minimum 1 per column.
+        if budget < num_cols {
+            return vec![1; num_cols];
+        }
+        let mut widths: Vec<usize> = floors
+            .iter()
+            .map(|&floor| (floor * budget / floor_sum.max(1)).max(1))
+            .collect();
+        while widths.iter().sum::<usize>() > budget {
+            // Decrement the widest column above 1, leftmost on ties.
+            let mut widest: Option<usize> = None;
+            for (i, &w) in widths.iter().enumerate() {
+                if w > 1 && widest.is_none_or(|best| w > widths[best]) {
+                    widest = Some(i);
+                }
+            }
+            match widest {
+                Some(i) => widths[i] -= 1,
+                None => break,
+            }
+        }
+        let mut i = 0;
+        while widths.iter().sum::<usize>() < budget && i < num_cols {
+            widths[i] += 1;
+            i += 1;
+        }
+        return widths;
+    }
+    let mut widths = min_widths;
+    while widths.iter().sum::<usize>() > budget {
+        let mut widest: Option<usize> = None;
+        for (i, &w) in widths.iter().enumerate() {
+            // Never shrink a column below 1 here; the degrade branch above
+            // handles budgets below the column count.
+            if w > floors[i] && w > 1 && widest.is_none_or(|best| w > widths[best]) {
+                widest = Some(i);
+            }
+        }
+        match widest {
+            Some(i) => widths[i] -= 1,
+            // Every column is at its floor; the floor check above
+            // guarantees the budget is met, so this is unreachable.
+            None => break,
+        }
     }
     widths
 }
@@ -203,21 +385,27 @@ pub fn content_block_height(block: &ContentBlock, width: usize, _theme: &dyn MdT
             }
             let col_widths = compute_col_widths(headers, rows, available, num_cols);
             // top border (1) + header lines + separator (1) + data rows + inter-row seps + bottom border (1) + blank (1)
-            let header_height = headers
-                .iter()
-                .take(num_cols)
-                .zip(col_widths.iter())
-                .map(|(cell, &w)| wrapped_line_count(cell, w))
+            // Heights use `wrap_cell_text`, the same wrapper the renderer
+            // uses, so reserved rows always match what is drawn.
+            let header_height = (0..num_cols)
+                .map(|ci| {
+                    let text = headers.get(ci).map(String::as_str).unwrap_or("");
+                    wrap_cell_text(text, col_widths.get(ci).copied().unwrap_or(1)).len()
+                })
                 .max()
                 .unwrap_or(1)
                 .max(1);
             let data_height: usize = rows
                 .iter()
                 .map(|row| {
-                    row.iter()
-                        .take(num_cols)
-                        .zip(col_widths.iter())
-                        .map(|(cell, &w)| wrapped_line_count(cell, w))
+                    (0..num_cols)
+                        .map(|ci| {
+                            wrap_cell_text(
+                                row.get(ci).map(String::as_str).unwrap_or(""),
+                                col_widths.get(ci).copied().unwrap_or(1),
+                            )
+                            .len()
+                        })
                         .max()
                         .unwrap_or(1)
                 })
@@ -405,6 +593,124 @@ mod tests {
         assert_eq!(wrapped_line_count("the quick brown fox jumps", 8), 5);
     }
 
+    // ─── wrap_cell_text ───
+
+    #[test]
+    fn wrap_cell_text_fits() {
+        assert_eq!(wrap_cell_text("hello", 10), vec!["hello".to_string()]);
+    }
+
+    #[test]
+    fn wrap_cell_text_exact_fit() {
+        assert_eq!(wrap_cell_text("hello", 5), vec!["hello".to_string()]);
+    }
+
+    #[test]
+    fn wrap_cell_text_wraps() {
+        assert_eq!(
+            wrap_cell_text("hello world", 5),
+            vec!["hello".to_string(), "world".to_string()]
+        );
+    }
+
+    #[test]
+    fn wrap_cell_text_empty_string() {
+        assert_eq!(wrap_cell_text("", 10), vec![String::new()]);
+    }
+
+    #[test]
+    fn wrap_cell_text_zero_width() {
+        assert_eq!(wrap_cell_text("hello", 0), vec![String::new()]);
+    }
+
+    #[test]
+    fn wrap_cell_text_single_word() {
+        assert_eq!(wrap_cell_text("single", 20), vec!["single".to_string()]);
+    }
+
+    #[test]
+    fn wrap_cell_text_word_longer_than_width() {
+        // No delimiters: one segment, hard-chunked by width.
+        let lines = wrap_cell_text("supercalifragilistic", 5);
+        assert_eq!(lines.len(), 4); // ceil(18/5) = 4
+        assert_eq!(lines[0], "super");
+        assert_eq!(lines[1], "calif");
+    }
+
+    #[test]
+    fn wrap_cell_text_overlong_word_after_nonempty_line_is_split() {
+        // Regression: an overlong word arriving after a non-empty line was
+        // previously emitted whole instead of being chunked.
+        let lines = wrap_cell_text("hello supercalifragilistic", 5);
+        assert_eq!(
+            lines,
+            vec!["hello", "super", "calif", "ragil", "istic"]
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn wrap_cell_text_unicode() {
+        // CJK chars are 2 cells wide — "日本语" (6 cells) at width 2 chunks
+        // into 3 lines of one char each.
+        assert_eq!(
+            wrap_cell_text("日本语", 2),
+            vec!["日".to_string(), "本".to_string(), "语".to_string()]
+        );
+    }
+
+    #[test]
+    fn wrap_cell_text_cjk_after_word_is_split_not_emitted_whole() {
+        // "ab 日本語" = 8 display cells; at width 5 the CJK word exceeds
+        // the column and hard-chunks instead of overflowing the line.
+        assert_eq!(
+            wrap_cell_text("ab 日本語", 5),
+            vec!["ab".to_string(), "日本".to_string(), "語".to_string()]
+        );
+    }
+
+    #[test]
+    fn wrap_cell_text_splits_path_at_delimiters() {
+        assert_eq!(
+            wrap_cell_text("src/ui/scifi.rs", 5),
+            vec![
+                "src/".to_string(),
+                "ui/".to_string(),
+                "scifi".to_string(),
+                ".rs".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn wrap_cell_text_keeps_colon_colon_with_preceding_segment() {
+        let lines = wrap_cell_text("scifi::{pack_editor_style,", 10);
+        assert_eq!(lines[0], "scifi::{");
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.join(""), "scifi::{pack_editor_style,");
+    }
+
+    #[test]
+    fn wrap_cell_text_underscore_is_not_a_break_point() {
+        // "pack_editor_style" has no delimiters; at width 12 it hard-chunks
+        // at the 12-cell boundary, not at the underscores.
+        assert_eq!(
+            wrap_cell_text("pack_editor_style", 12),
+            vec!["pack_editor_".to_string(), "style".to_string()]
+        );
+    }
+
+    #[test]
+    fn wrap_cell_text_fitting_word_is_not_delimiter_split() {
+        assert_eq!(wrap_cell_text("src/ui", 10), vec!["src/ui".to_string()]);
+        assert_eq!(
+            wrap_cell_text("GameSetupState::set_game_type", 30),
+            vec!["GameSetupState::set_game_type".to_string()]
+        );
+    }
+
     // ─── compute_col_widths ───
 
     #[test]
@@ -464,6 +770,68 @@ mod tests {
         let headers: Vec<String> = vec![];
         let widths = compute_col_widths(&headers, &[], 40, 0);
         assert_eq!(widths, [] as [usize; 0]);
+    }
+
+    #[test]
+    fn col_widths_shrink_overflow_five_columns() {
+        // Screenshot-shaped API Verification table at terminal width 140
+        // (available = 140 - (3*5+1) = 124). Evidence must stay widest and
+        // short Version/Status columns must stay at their floors, not
+        // receive an equal share.
+        let headers = vec![
+            "API".into(),
+            "Version".into(),
+            "What the design relies on".into(),
+            "Evidence".into(),
+            "Status".into(),
+        ];
+        let rows = vec![vec![
+            "scifi::{pack_editor_style, scifi_combo, screen_heading, screen_divider, screen_button, scifi_button, PACK_NAVY, PACK_BLUE, PACK_LIGHT}".into(),
+            "in-repo".into(),
+            "Pack palette for dense controls, dropdowns, headings, banner Start and Back buttons in the editor screens".into(),
+            "Read src/ui/scifi.rs in full — all helpers and constants present; pack_editor_style and scifi_combo already used by settings and map editor".into(),
+            "verified".into(),
+        ]];
+        let widths = compute_col_widths(&headers, &rows, 124, 5);
+        assert_eq!(widths.len(), 5);
+        assert_eq!(widths.iter().sum::<usize>() + 4, 124);
+        assert!(
+            widths[3] >= *widths.iter().max().unwrap(),
+            "Evidence is widest: {widths:?}"
+        );
+        assert!(widths[1] <= 8, "Version at its floor: {widths:?}");
+        assert!(widths[1] >= 7, "Version never below its floor: {widths:?}");
+        assert!(widths[4] <= 9, "Status at its floor: {widths:?}");
+        assert!(widths[4] >= 8, "Status never below its floor: {widths:?}");
+        assert!(widths[0] >= 19, "API floor is longest segment: {widths:?}");
+        assert!(
+            widths[2] >= 26,
+            "Reliance floor is header width: {widths:?}"
+        );
+    }
+
+    #[test]
+    fn col_widths_shrink_generic_three_columns() {
+        // Shrink applies to any table, not just API Verification shapes.
+        let headers = vec!["A".into(), "B".into(), "C".into()];
+        let rows = vec![vec![
+            "aaaaaaaaaaaaaaaaaaaa".into(),
+            "b".into(),
+            "cccccc".into(),
+        ]];
+        let widths = compute_col_widths(&headers, &rows, 30, 3);
+        assert_eq!(widths, vec![20, 2, 6]);
+    }
+
+    #[test]
+    fn col_widths_degrades_below_floor_when_floors_do_not_fit() {
+        // Header floors are 11 + 11, budget is 10 - 1 spacing = 9: degrade
+        // proportionally, minimum 1, sum within budget.
+        let headers = vec!["LongHeaderA".into(), "LongHeaderB".into()];
+        let widths = compute_col_widths(&headers, &[], 10, 2);
+        assert_eq!(widths, vec![5, 4]);
+        assert!(widths.iter().all(|&w| w >= 1));
+        assert!(widths.iter().sum::<usize>() < 10);
     }
 
     // ─── content_block_height ───
@@ -552,6 +920,56 @@ mod tests {
         };
         // width=5, border_overhead = 3*2+1 = 7, available = 0 → fallback = 1
         assert_eq!(content_block_height(&block, 5, &TestTheme), 1);
+    }
+
+    #[test]
+    fn height_table_matches_wrap_cell_text_line_counts() {
+        // Render/height parity: reserved height must equal the line counts
+        // `wrap_cell_text` produces for the same column widths.
+        let headers = vec![
+            "API".into(),
+            "Version".into(),
+            "What the design relies on".into(),
+            "Evidence".into(),
+            "Status".into(),
+        ];
+        let rows = vec![
+            vec![
+                "scifi::{pack_editor_style, scifi_combo}".into(),
+                "in-repo".into(),
+                "Pack palette for dense controls and headings".into(),
+                "Read src/ui/scifi.rs in full".into(),
+                "verified".into(),
+            ],
+            vec![
+                "GameSetupState::set_game_type".into(),
+                "in-repo".into(),
+                "Slot count follows game type".into(),
+                "src/ui/game_setup.rs + unit tests".into(),
+                "verified".into(),
+            ],
+        ];
+        let block = ContentBlock::Table {
+            headers: headers.clone(),
+            rows: rows.clone(),
+        };
+        let available = 140usize - (3 * 5 + 1);
+        let widths = compute_col_widths(&headers, &rows, available, 5);
+        let header_height = (0..5)
+            .map(|ci| wrap_cell_text(headers[ci].as_str(), widths[ci]).len())
+            .max()
+            .unwrap_or(1);
+        let data_height: usize = rows
+            .iter()
+            .map(|row| {
+                (0..5)
+                    .map(|ci| wrap_cell_text(row[ci].as_str(), widths[ci]).len())
+                    .max()
+                    .unwrap_or(1)
+            })
+            .sum();
+        let expected = 4 + header_height + data_height + (rows.len() - 1);
+        assert_eq!(content_block_height(&block, 140, &TestTheme), expected);
     }
 
     #[test]

@@ -1,11 +1,11 @@
 ---
 name: implement
-description: "Use when implementing a feature or design: creates a persistent task plan (task_plan.md, findings.md, progress.md) under .respondami/planning/ and enforces the 2-Action Rule, phase gates, and a stop gate via native plan_* tools and hooks. Activate with `activate_skill` before any multi-step implementation."
+description: "Use when implementing a feature or design: creates a persistent task plan (task_plan.md, findings.md, progress.md) under .respondami/planning/ and enforces the Planning Update Rule, phase gates, and a stop gate via native plan_* tools and hooks. Activate with `activate_skill` before any multi-step implementation."
 hooks:
   PreToolUse:
     - hooks:
         - type: native
-          fn: enforce_2action
+          fn: enforce_planning_update
   Stop:
     - hooks:
         - type: native
@@ -22,10 +22,10 @@ Work like Manus: use persistent markdown files as your "working memory on disk."
 
 ## Respondami notes
 
-The lifecycle hooks declared in this skill's frontmatter are native (no shell). They are side-effects and vetoes; the model-bound output is the plan injection, which fires at compaction and — less frequently — on a 2-Action block or Stop veto:
+The lifecycle hooks declared in this skill's frontmatter are native (no shell). They are side-effects and vetoes; the model-bound output is the plan injection, which fires at compaction and — less frequently — on a Planning Update Rule block or Stop veto:
 
-- **2-Action Rule enforcement (PreToolUse):** the native `enforce_2action` hook keeps per-plan read/write/bash counters and blocks the model from burning through 4 reads, 2 writes, or 6 bash calls without persisting findings to `findings.md` first. Writing to a planning file resets all three counters. This is the mechanism that breaks the analyze/compaction loop: analysis is written to disk before it can be compacted away. The counter state lives in `.respondami/planning/<active-plan>/.hook_state` and is fail-open (a corrupt or missing state file never blocks). **Bash calls invoking the `plan_*` management tools are exempt** — `plan_init`, `plan_resolve`, `plan_set_active`, `plan_check`, `plan_attest` are never counted, never blocked, and never reset: plan management must always be possible, and a new plan starts with a fresh counter. **On a block, the message also carries the plan's smart head** (plan dir + goal + status rollup + current phase) so the model has its bearings when it is forced to update the plan.
-- **Plan injection at compaction (PreCompact):** before compaction, the full `task_plan.md` (plus the head of `findings.md`) is emitted between `===BEGIN PLAN DATA===` / `===END PLAN DATA===` markers; Respondami appends it to the compaction summary, so the plan survives compaction verbatim. There is no per-turn or per-tool plan injection — the plan is otherwise read explicitly when the PHASE GATE or an error requires it, and the smart head is injected only on a 2-Action block or Stop veto.
+- **Planning Update Rule enforcement (PreToolUse):** the native `enforce_planning_update` hook keeps per-plan read/write/bash counters and blocks the model from burning through 4 reads, 2 writes, or 6 bash calls without persisting findings to `findings.md` first. Writing to a planning file resets all three counters. This is the mechanism that breaks the analyze/compaction loop: analysis is written to disk before it can be compacted away. The counter state lives in `.respondami/planning/<active-plan>/.hook_state` and is fail-open (a corrupt or missing state file never blocks). **Bash calls invoking the `plan_*` management tools are exempt** — `plan_init`, `plan_resolve`, `plan_set_active`, `plan_check`, `plan_attest` are never counted, never blocked, and never reset: plan management must always be possible, and a new plan starts with a fresh counter. **On a block, the message also carries the plan's smart head** (plan dir + goal + status rollup + current phase) so the model has its bearings when it is forced to update the plan.
+- **Plan injection at compaction (PreCompact):** before compaction, the full `task_plan.md` (plus the head of `findings.md`) is emitted between `===BEGIN PLAN DATA===` / `===END PLAN DATA===` markers; Respondami appends it to the compaction summary, so the plan survives compaction verbatim. There is no per-turn or per-tool plan injection — the plan is otherwise read explicitly when the PHASE GATE or an error requires it, and the smart head is injected only on a Planning Update Rule block or Stop veto.
 - **Completion gate (Stop):** at turn end, if the active plan has incomplete phases, the stop is vetoed with a concrete reason — the model must finish the current phase and update the planning files before it can stop. Phases marked `blocked` (waiting on the user) count as stoppable. No plan → no veto. **On a veto, the message also carries the plan's smart head** (plan dir + goal + status rollup + current phase) so the model knows which phase to finish and what it involves.
 
 ## FIRST: Restore Context
@@ -85,11 +85,11 @@ Filesystem = Disk (persistent, unlimited)
 
 Never start a complex task without `task_plan.md`. Non-negotiable.
 
-### 2. The 2-Action Rule
+### 2. The Planning Update Rule
 
 > "After every 2 view/browser/search operations, IMMEDIATELY save key findings to text files."
 
-This prevents visual/multimodal information from being lost.
+This prevents visual/multimodal information from being lost. The native `enforce_planning_update` hook enforces the same obligation with concrete counters — 4 reads, 2 writes, or 6 bash calls, reset by writing a planning file — and its block message is authoritative when the two disagree.
 
 ### 3. Read Before Decide
 
@@ -114,6 +114,31 @@ Before starting the next phase, all of these must be true:
 3. `findings.md`: any discoveries from the phase recorded.
 
 If you catch yourself starting phase N+1 work before the gate, stop and complete it first.
+
+### Multiple Implementation Phases
+
+At the Phase 2 gate, decide whether implementation decomposes into two or more
+independently testable slices — each completable and verifiable on its own before
+the next starts. If it does, replace Phase 3 with one implementation phase per
+slice, numbered consecutively in dependency order (`Phase 3: Implementation — <slice>`,
+`Phase 4: Implementation — <slice>`, …), and renumber Testing, Acceptance, Review,
+and Delivery sequentially after the last implementation phase. Name each slice by
+its component or design-spec acceptance-criterion subset, and record the
+decomposition rationale in `Decisions Made` / `findings.md`. Each
+implementation phase keeps the Phase 3 checkboxes (including incremental
+testing) plus a slice-specific scope line and its own `- **Status:**` line. A single slice —
+however large — stays one Phase 3; size alone is not a split trigger. The PHASE
+GATE applies between every implementation phase, not just before the first.
+
+The **last implementation phase** is the final implementation phase before Testing,
+regardless of its number; the Acceptance gate triggers only once Testing is
+complete, and the Review gate only once Acceptance is complete — never on a
+fixed phase number. A newly discovered independently testable
+slice may be inserted as a new implementation phase before Testing, with downstream
+phases renumbered and the insertion logged in `progress.md`. Merge slices back only
+before the first implementation phase starts — never remove a phase mid-flight.
+`Fix N` numbering stays sequential across the whole plan, independent of phase
+numbers.
 
 ### 6. Log ALL Errors
 
@@ -141,7 +166,7 @@ Track what you tried. Mutate the approach.
 
 When all phases are done but the user requests additional work:
 
-- Add new phases to `task_plan.md` (e.g., Phase 6, Phase 7)
+- Add new phases to `task_plan.md` using the next sequential numbers after the last existing phase (e.g., Phase 10, Phase 11 in a 9-phase plan)
 - Log a new session entry in `progress.md`
 - Continue the planning workflow as normal
 
@@ -153,7 +178,7 @@ When the next step requires a user decision — a question, an approval, an esca
 
 Applies to the Acceptance phase. No design spec linked: mark Acceptance complete with a note in `progress.md`; the gate is inert.
 
-1. When the last implementation phase is complete, mark Acceptance `in_progress` and read the `Design Spec:` field. `none` → mark complete with a note; stop here.
+1. When Testing & Verification is complete (i.e., after the last implementation phase — the final implementation phase before Testing — is complete), mark Acceptance `in_progress` and read the `Design Spec:` field. `none` → mark complete with a note; stop here.
 2. Read the spec's `## Acceptance Criteria`. No such section → derive candidate ACs (numbered, each with a stated check), present them to the user, mark the phase `blocked`, stop. On approval: append them to the spec, back to `in_progress`. On decline: mark complete with a note; stop here.
 3. For each `AC-n`, run its stated check; append a verdict row to `progress.md` (id, check, result, evidence).
 4. All pass → mark Acceptance `complete`, proceed to Review.
@@ -165,12 +190,13 @@ Applies to the Acceptance phase. No design spec linked: mark Acceptance complete
 
 Applies to the Review phase of code tasks in a git repo. Non-git repo: mark Review complete with a note in `progress.md`; Delivery skips the commit.
 
-1. When the last implementation phase is complete, stage only files tracked in `progress.md` as modified during implementation:
+1. When Acceptance is complete (which implies Testing & Verification and the last implementation phase — the final implementation phase before Testing — are complete), stage only files tracked in `progress.md` as modified during implementation:
    - Read `progress.md` to extract the list of files modified during implementation phases
    - Stage only those files: `git add <file1> <file2> ...`
    - If `progress.md` doesn't have a clear file list, fall back to `git status --short` and stage only files that look related to the task (source code, tests, docs)
    - Run completeness check: verify all tracked files are staged (`git diff --cached --name-only` vs progress.md list); if missing, stage them and log warning
    - Run purity check: verify no unrelated files are staged (screenshots, logs, temp files, build artifacts); if found, unstage them (`git restore --staged <file>`) and log warning
+   - Run unstaged guard: `git diff --quiet` must pass. If it fails, stage only unstaged files that are in the `progress.md` implementation list (enumerated via `git diff --name-only`), re-run the purity check, then re-run `git diff --quiet`; if it still fails, mark the phase `blocked` and escalate — do not proceed to review or Delivery with unstaged tracked changes remaining
    - Log final staged set in `progress.md` under the Review phase entry
    - Mark the Review phase `in_progress`
 2. Call the `agent` tool with `agent: review` and a task of the form "Review the staged changes. Write the report to `<active plan dir>/review-N.md`" (the review skill's staged scope). `<active plan dir>` is the directory `plan_resolve` returned; N is one more than the highest pass recorded in `progress.md` (1 for the first review). The review skill writes a task-named report path verbatim — omit it and the report lands in `docs/reviews/` instead. **Do not include any previous pass's findings in the task** — each pass must be an independent review.
@@ -215,7 +241,7 @@ AFTER 3 FAILURES: Escalate to User
 | Starting new phase    | Read plan/findings      | Re-orient if context stale    |
 | Error occurred        | Read relevant file      | Need current state to fix     |
 | Resuming after gap    | Read all planning files | Recover state                 |
-| Third-party API verification | `research` subagent, then write the answer to `findings.md` | The research churn stays out of this context; the answer is persisted per the 2-Action Rule |
+| Third-party API verification | `research` subagent, then write the answer to `findings.md` | The research churn stays out of this context; the answer is persisted per the Planning Update Rule |
 
 ## The 5-Question Reboot Test
 

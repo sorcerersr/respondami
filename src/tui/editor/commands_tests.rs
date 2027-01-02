@@ -77,7 +77,7 @@ fn fuzzy_empty_haystack() {
 #[test]
 fn palette_commands_has_expected_count() {
     let commands = get_palette_commands();
-    assert_eq!(commands.len(), 14);
+    assert_eq!(commands.len(), 15);
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn palette_fuzzy_match_q_finds_quit() {
 #[test]
 fn palette_fuzzy_match_empty_returns_all() {
     let results = fuzzy_match_palette_commands("", 20);
-    assert_eq!(results.len(), 14);
+    assert_eq!(results.len(), 15);
 }
 
 #[test]

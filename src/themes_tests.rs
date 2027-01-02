@@ -8,7 +8,7 @@ use crate::themes::{
     reject_name_collisions, resolve_theme,
 };
 
-/// A complete, valid 35-field user theme file.
+/// A complete, valid 38-field user theme file (name + 37 colors).
 fn valid_theme_json(name: &str) -> String {
     let mut json = String::new();
     json.push_str("{\n");
@@ -31,6 +31,9 @@ fn valid_theme_json(name: &str) -> String {
         ("tool_write", "#3fb950"),
         ("tool_edit", "#d29922"),
         ("tool_bash", "#79c0ff"),
+        ("tool_grep", "#bc8cff"),
+        ("tool_find", "#d2a8c6"),
+        ("tool_ls", "#db6d28"),
         ("tool_error", "#ff7b72"),
         ("diff_add", "#3fb950"),
         ("diff_remove", "#ff7b72"),
@@ -125,6 +128,9 @@ fn default_builtin_matches_gh_dark() {
     assert_eq!(default.tool_write, gh_dark.tool_write);
     assert_eq!(default.tool_edit, gh_dark.tool_edit);
     assert_eq!(default.tool_bash, gh_dark.tool_bash);
+    assert_eq!(default.tool_grep, gh_dark.tool_grep);
+    assert_eq!(default.tool_find, gh_dark.tool_find);
+    assert_eq!(default.tool_ls, gh_dark.tool_ls);
     assert_eq!(default.tool_error, gh_dark.tool_error);
     assert_eq!(default.diff_add, gh_dark.diff_add);
     assert_eq!(default.diff_remove, gh_dark.diff_remove);
@@ -164,6 +170,9 @@ fn dark_builtin_matches_zed_mapping() {
     assert_eq!(dark.tool_write, Color::Rgb(0x3f, 0xb9, 0x50));
     assert_eq!(dark.tool_edit, Color::Rgb(0xd2, 0x99, 0x22));
     assert_eq!(dark.tool_bash, Color::Rgb(0x79, 0xc0, 0xff));
+    assert_eq!(dark.tool_grep, Color::Rgb(0xd7, 0x8b, 0x77));
+    assert_eq!(dark.tool_find, Color::Rgb(0xd2, 0xa8, 0xc6));
+    assert_eq!(dark.tool_ls, Color::Rgb(0xdb, 0x6d, 0x28));
     assert_eq!(dark.tool_error, Color::Rgb(0xff, 0x7b, 0x72));
     assert_eq!(dark.diff_add, Color::Rgb(0x3f, 0xb9, 0x50));
     assert_eq!(dark.diff_remove, Color::Rgb(0xff, 0x7b, 0x72));
@@ -184,6 +193,15 @@ fn dark_builtin_matches_zed_mapping() {
 }
 
 // ─── user theme loading ───
+
+#[test]
+fn gh_dark_search_tool_colors() {
+    use crate::tui::theme::Theme;
+    let gh_dark = Theme::gh_dark();
+    assert_eq!(gh_dark.tool_grep, Color::Rgb(0xd7, 0x8b, 0x77));
+    assert_eq!(gh_dark.tool_find, Color::Rgb(0xd2, 0xa8, 0xc6));
+    assert_eq!(gh_dark.tool_ls, Color::Rgb(0xdb, 0x6d, 0x28));
+}
 
 #[test]
 fn user_theme_valid_file_loads() {
@@ -230,6 +248,24 @@ fn user_theme_unknown_field_is_error() {
     assert_eq!(entries.len(), 1);
     assert!(!entries[0].is_selectable());
     assert!(entries[0].error.is_some());
+}
+
+#[test]
+fn user_theme_missing_search_tool_key_is_error() {
+    for key in ["tool_grep", "tool_find", "tool_ls"] {
+        let dir = tempfile::tempdir().unwrap();
+        let json = valid_theme_json("Missing")
+            .lines()
+            .filter(|line| !line.contains(key))
+            .collect::<Vec<_>>()
+            .join("\n");
+        write_theme(dir.path(), "missing.json", &json);
+
+        let entries = load_user_themes(dir.path());
+        assert_eq!(entries.len(), 1, "{key}");
+        assert!(!entries[0].is_selectable(), "{key}");
+        assert!(entries[0].error.is_some(), "{key}");
+    }
 }
 
 #[test]

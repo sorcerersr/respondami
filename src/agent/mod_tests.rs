@@ -1857,7 +1857,7 @@ fn apply_self_loop_recovery_truncates_and_returns_removed() {
     assert_eq!(digests.len(), 3);
     // Last message is the recovery prompt (user).
     assert!(
-        matches!(&context[2], AgentMessage::User { content } if content.contains("loop recovery"))
+        matches!(&context[2], AgentMessage::User { content, .. } if content.contains("loop recovery"))
     );
 }
 
@@ -1937,7 +1937,7 @@ fn apply_self_loop_recovery_no_cut_still_resets_and_appends() {
     assert_eq!(removed, 0);
     assert_eq!(context.len(), 4); // original 3 + 1 prompt
     assert!(
-        matches!(&context[3], AgentMessage::User { content } if content.contains("loop recovery"))
+        matches!(&context[3], AgentMessage::User { content, .. } if content.contains("loop recovery"))
     );
     assert!(detector.detect().is_none());
 }
@@ -2288,7 +2288,7 @@ fn apply_self_thinking_loop_recovery_cuts_and_appends_prompt() {
     assert_eq!(context.len(), 4);
     assert_eq!(digests.len(), 4);
     assert!(
-        matches!(&context[3], AgentMessage::User { content } if content.contains("loop recovery"))
+        matches!(&context[3], AgentMessage::User { content, .. } if content.contains("loop recovery"))
     );
 }
 

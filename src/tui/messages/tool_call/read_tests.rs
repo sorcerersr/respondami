@@ -1,13 +1,8 @@
 //! Tests for the `read` card's header range metadata (R-1, R-3) and the
 //! error-path argument handling.
 
-use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
-
 use super::read::{read_observed_range, read_range_from_args, read_range_meta};
-use super::{ReadToolCall, ToolCallMessage, ToolCallVariant};
-use crate::agent::token_estimation::TokenEstimator;
-use crate::tui::theme::Theme;
+use super::{ReadToolCall, ToolCallMessage, ToolCallVariant, header_row};
 
 // ---------------------------------------------------------------------------
 // read_range_meta (R-1)
@@ -121,20 +116,6 @@ fn from_args_success_parses_range() {
 // ---------------------------------------------------------------------------
 // Rendered header (R-2, R-3)
 // ---------------------------------------------------------------------------
-
-/// Read the card's header row (row 0 of the buffer) as a string.
-fn header_row(msg: &ToolCallMessage, width: u16) -> String {
-    let area = Rect::new(0, 0, width, 6);
-    let mut buf = Buffer::empty(area);
-    msg.render_into(
-        area,
-        &mut buf,
-        &Theme::gh_dark(),
-        false,
-        &TokenEstimator::heuristic(),
-    );
-    (0..width).map(|x| buf[(x, 0)].symbol()).collect()
-}
 
 /// AC-2: an over-wide header head-truncates the path and keeps the range.
 #[test]

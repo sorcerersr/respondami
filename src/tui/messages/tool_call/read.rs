@@ -4,6 +4,9 @@
 //! total lines, and content. Implements `ToolCallRender` for chat display.
 
 use super::ToolCallRender;
+use super::highlight::styled_lines;
+use crate::tui::theme::Theme;
+use ratatui::text::Line;
 
 /// The header range suffix for a `read` call, from its parsed offset/limit.
 ///
@@ -87,6 +90,7 @@ impl ReadToolCall {
             return Self {
                 path: tool_args
                     .and_then(|a| a.get("path").and_then(|v| v.as_str()))
+                    .filter(|s| !s.is_empty())
                     .unwrap_or("unknown")
                     .to_string(),
                 offset: tool_args.and_then(|a| a.get("offset").and_then(serde_json::Value::as_u64)),
@@ -101,6 +105,7 @@ impl ReadToolCall {
 
         let path = tool_args
             .and_then(|a| a.get("path").and_then(|v| v.as_str()))
+            .filter(|s| !s.is_empty())
             .unwrap_or("unknown")
             .to_string();
         let offset = tool_args.and_then(|a| a.get("offset").and_then(serde_json::Value::as_u64));
@@ -160,18 +165,32 @@ impl ToolCallRender for ReadToolCall {
                 .map(std::string::ToString::to_string)
                 .collect();
         }
-        self.content
-            .lines()
-            .skip_while(|l| {
-                l.starts_with("Showing lines ")
-                    || l.starts_with("Showing first ")
-                    || l.ends_with(" lines:")
-            })
-            .map(std::string::ToString::to_string)
-            .collect()
+        body_lines(&self.content)
+    }
+
+    fn content_lines_styled(&self, theme: &Theme) -> Option<Vec<Line<'static>>> {
+        if self.has_error {
+            return None;
+        }
+        styled_lines(&self.path, body_lines(&self.content), theme)
     }
 
     fn is_expanded(&self) -> bool {
         self.expanded
     }
+}
+
+/// The body lines of a successful `read` result, with the `Showing lines …`
+/// header stripped. Shared by `content_lines` and `content_lines_styled` so
+/// highlighting never sees the header.
+fn body_lines(content: &str) -> Vec<String> {
+    content
+        .lines()
+        .skip_while(|l| {
+            l.starts_with("Showing lines ")
+                || l.starts_with("Showing first ")
+                || l.ends_with(" lines:")
+        })
+        .map(std::string::ToString::to_string)
+        .collect()
 }

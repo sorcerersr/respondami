@@ -106,3 +106,20 @@ async fn theme_dialog_is_modal() {
         "ThemeDialog must be treated as a modal state"
     );
 }
+
+#[tokio::test]
+async fn export_dialog_is_modal() {
+    // Regression (review M-1): `ExportDialog` was missing from
+    // `App::is_modal`, so F1 replaced it with HelpPopup and discarded the
+    // edited filename and checkbox choices.
+    let mut app = crate::tui::App::new(
+        crate::config::Config::default(),
+        std::path::PathBuf::from("."),
+    )
+    .await;
+    app.modal.state = AppState::ExportDialog;
+    assert!(
+        app.is_modal(),
+        "ExportDialog must be treated as a modal state"
+    );
+}

@@ -2,10 +2,15 @@
 //! decomposition, heights, header colors, and the pending-card tail.
 
 use super::{
-    BashToolCall, BashToolCall as BashTC, EditToolCall, MAX_CONTENT_LINES, ReadToolCall,
-    ToolCallMessage, ToolCallRender, ToolCallVariant, WriteToolCall,
+    BashToolCall, BashToolCall as BashTC, EditToolCall, MAX_CONTENT_LINES, NestedToolCall,
+    ReadToolCall, ToolCallMessage, ToolCallRender, ToolCallVariant, TruncCut, WriteToolCall,
+    build_tool_call_variant, header_row, trunc_cut_for,
 };
+use crate::agent::token_estimation::TokenEstimator;
 use crate::tui::theme::Theme;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Color;
 use ratatui_md::HeightAware;
 
 // ---------------------------------------------------------------------------
@@ -342,10 +347,56 @@ fn extract_pending_target_write() {
 }
 
 #[test]
+fn extract_pending_target_search_tools() {
+    // grep/find show the pattern, ls shows the path.
+    assert_eq!(
+        ToolCallMessage::extract_pending_target("grep", &serde_json::json!({"pattern": "fixme"})),
+        "fixme"
+    );
+    assert_eq!(
+        ToolCallMessage::extract_pending_target("find", &serde_json::json!({"pattern": "**/*.rs"})),
+        "**/*.rs"
+    );
+    assert_eq!(
+        ToolCallMessage::extract_pending_target("ls", &serde_json::json!({"path": "src/tools"})),
+        "src/tools"
+    );
+    // Absent, empty, or non-string arguments yield "" (bare header name),
+    // not "unknown": the search tools have no default target.
+    for (name, args) in [
+        ("grep", serde_json::json!({})),
+        ("grep", serde_json::json!({"pattern": ""})),
+        ("grep", serde_json::json!({"pattern": 42})),
+        ("find", serde_json::json!({})),
+        ("find", serde_json::json!({"pattern": ""})),
+        ("find", serde_json::json!({"pattern": 42})),
+        ("ls", serde_json::json!({})),
+        ("ls", serde_json::json!({"path": ""})),
+        ("ls", serde_json::json!({"path": 42})),
+    ] {
+        assert_eq!(
+            ToolCallMessage::extract_pending_target(name, &args),
+            "",
+            "{name} with {args}"
+        );
+    }
+}
+
+#[test]
+fn trunc_cut_for_search_tools() {
+    // ls targets are paths (keep the tail); grep/find targets are patterns
+    // (keep the head, like commands).
+    assert_eq!(trunc_cut_for("ls"), TruncCut::Head);
+    assert_eq!(trunc_cut_for("grep"), TruncCut::Tail);
+    assert_eq!(trunc_cut_for("find"), TruncCut::Tail);
+}
+
+#[test]
 fn extract_pending_target_unknown_tool() {
     let args = serde_json::json!({"foo": "bar"});
     let target = ToolCallMessage::extract_pending_target("custom_tool", &args);
-    assert_eq!(target, "unknown");
+    // Non-file tools have no target: the header renders the bare name.
+    assert_eq!(target, "");
 }
 
 #[test]
@@ -353,6 +404,198 @@ fn extract_pending_target_missing_field() {
     let args = serde_json::json!({});
     let target = ToolCallMessage::extract_pending_target("bash", &args);
     assert_eq!(target, "unknown");
+}
+
+// --- Bare-name fallback for generic tools (R-2) ---
+
+#[test]
+fn completed_fallback_card_renders_bare_tool_name() {
+    let msg = ToolCallMessage {
+        variant: build_tool_call_variant(
+            "custom_tool",
+            "some output",
+            false,
+            false,
+            Some(serde_json::json!({"foo": "bar"})),
+            None,
+            false,
+        ),
+    };
+    let header = header_row(&msg, 80);
+    assert!(header.contains("custom_tool"), "header: {header:?}");
+    assert!(!header.contains("unknown"), "header: {header:?}");
+    // Bare name: no colon form, which the pre-change `unknown: <name>`
+    // header also satisfies via the name alone.
+    assert!(!header.contains("custom_tool:"), "header: {header:?}");
+}
+
+#[test]
+fn pending_fallback_card_renders_bare_tool_name() {
+    let msg = ToolCallMessage {
+        variant: ToolCallVariant::Pending {
+            tool_name: "custom_tool".to_string(),
+            tool_args: serde_json::json!({}),
+            output: String::new(),
+            animation_start: None,
+            effect_added: false,
+        },
+    };
+    let header = header_row(&msg, 80);
+    assert!(header.contains("custom_tool"), "header: {header:?}");
+    assert!(!header.contains("unknown"), "header: {header:?}");
+    assert!(!header.contains("custom_tool:"), "header: {header:?}");
+}
+
+#[test]
+fn extract_pending_target_empty_string_is_unknown() {
+    assert_eq!(
+        ToolCallMessage::extract_pending_target("bash", &serde_json::json!({"command": ""})),
+        "unknown"
+    );
+    assert_eq!(
+        ToolCallMessage::extract_pending_target("read", &serde_json::json!({"path": ""})),
+        "unknown"
+    );
+    assert_eq!(
+        ToolCallMessage::extract_pending_target("write", &serde_json::json!({"path": ""})),
+        "unknown"
+    );
+    assert_eq!(
+        ToolCallMessage::extract_pending_target("edit", &serde_json::json!({"path": ""})),
+        "unknown"
+    );
+}
+
+#[test]
+fn from_args_empty_path_or_command_is_unknown() {
+    assert_eq!(
+        BashToolCall::from_args(
+            "out",
+            false,
+            false,
+            Some(&serde_json::json!({"command": ""})),
+            None,
+            false
+        )
+        .command,
+        "unknown"
+    );
+    assert_eq!(
+        ReadToolCall::from_args(
+            "out",
+            false,
+            false,
+            Some(&serde_json::json!({"path": ""})),
+            false
+        )
+        .path,
+        "unknown"
+    );
+    assert_eq!(
+        WriteToolCall::from_args(
+            "out",
+            false,
+            false,
+            Some(&serde_json::json!({"path": ""})),
+            false
+        )
+        .path,
+        "unknown"
+    );
+    assert_eq!(
+        EditToolCall::from_args(
+            "out",
+            false,
+            false,
+            Some(&serde_json::json!({"path": ""})),
+            false
+        )
+        .path,
+        "unknown"
+    );
+    // Error branches extract the same way.
+    assert_eq!(
+        ReadToolCall::from_args(
+            "err",
+            true,
+            false,
+            Some(&serde_json::json!({"path": ""})),
+            false
+        )
+        .path,
+        "unknown"
+    );
+    assert_eq!(
+        WriteToolCall::from_args(
+            "err",
+            true,
+            false,
+            Some(&serde_json::json!({"path": ""})),
+            false
+        )
+        .path,
+        "unknown"
+    );
+    assert_eq!(
+        EditToolCall::from_args(
+            "err",
+            true,
+            false,
+            Some(&serde_json::json!({"path": ""})),
+            false
+        )
+        .path,
+        "unknown"
+    );
+    // Nested transcript rows extract the same way.
+    assert_eq!(
+        NestedToolCall::from_args("id", "bash", &serde_json::json!({"command": ""})).target,
+        "unknown"
+    );
+    assert_eq!(
+        NestedToolCall::from_args("id", "read", &serde_json::json!({"path": ""})).target,
+        "unknown"
+    );
+    assert_eq!(
+        NestedToolCall::from_args("id", "activate_skill", &serde_json::json!({"name": ""})).target,
+        "unknown"
+    );
+}
+
+#[test]
+fn nested_from_args_search_tools() {
+    // grep/find show the pattern, ls shows the path.
+    assert_eq!(
+        NestedToolCall::from_args("id", "grep", &serde_json::json!({"pattern": "fixme"})).target,
+        "fixme"
+    );
+    assert_eq!(
+        NestedToolCall::from_args("id", "find", &serde_json::json!({"pattern": "**/*.rs"})).target,
+        "**/*.rs"
+    );
+    assert_eq!(
+        NestedToolCall::from_args("id", "ls", &serde_json::json!({"path": "src/tools"})).target,
+        "src/tools"
+    );
+    // Missing, empty, or non-string pattern → "unknown"; ls → "." (its
+    // default root), never "unknown".
+    for (name, args, want) in [
+        ("grep", serde_json::json!({}), "unknown"),
+        ("grep", serde_json::json!({"pattern": ""}), "unknown"),
+        ("grep", serde_json::json!({"pattern": 42}), "unknown"),
+        ("find", serde_json::json!({}), "unknown"),
+        ("find", serde_json::json!({"pattern": ""}), "unknown"),
+        ("find", serde_json::json!({"pattern": 42}), "unknown"),
+        ("ls", serde_json::json!({}), "."),
+        ("ls", serde_json::json!({"path": ""}), "."),
+        ("ls", serde_json::json!({"path": 42}), "."),
+    ] {
+        assert_eq!(
+            NestedToolCall::from_args("id", name, &args).target,
+            want,
+            "{name} with {args}"
+        );
+    }
 }
 
 // --- Tail rendering tests (now using FilledHeaderBar) ---
@@ -507,6 +750,123 @@ fn cancelled_error_header_color_is_warning() {
     );
 }
 
+/// The search tools get their own semantic colors on success, never the
+/// error fallback; error and cancelled keep their precedence.
+#[test]
+fn search_tool_header_colors() {
+    let theme = dummy_theme();
+    for (name, field) in [
+        ("grep", theme.tool_grep),
+        ("find", theme.tool_find),
+        ("ls", theme.tool_ls),
+    ] {
+        assert_eq!(
+            theme.tool_header_color(name, false, false),
+            field,
+            "{name} success must be its semantic color"
+        );
+        assert_ne!(
+            theme.tool_header_color(name, false, false),
+            theme.tool_error,
+            "{name} success must not be the error color"
+        );
+        assert_eq!(
+            theme.tool_header_color(name, true, false),
+            theme.tool_error,
+            "{name} error must be the error color"
+        );
+        assert_eq!(
+            theme.tool_header_color(name, false, true),
+            theme.warning,
+            "{name} cancelled must be warning"
+        );
+        assert_eq!(
+            theme.tool_header_color(name, true, true),
+            theme.tool_error,
+            "{name} error must outrank cancelled"
+        );
+    }
+}
+
+/// A completed search card renders its header row in the tool's color
+/// (the header row's `bg`, via `FilledHeaderBar`).
+#[test]
+fn completed_search_card_header_uses_tool_color() {
+    let theme = dummy_theme();
+    for (name, field) in [
+        ("grep", theme.tool_grep),
+        ("find", theme.tool_find),
+        ("ls", theme.tool_ls),
+    ] {
+        let msg = ToolCallMessage {
+            variant: build_tool_call_variant(name, "done", false, false, None, None, false),
+        };
+        let area = ratatui::layout::Rect::new(0, 0, 40, 6);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        msg.render_into(
+            area,
+            &mut buf,
+            &theme,
+            false,
+            &crate::agent::token_estimation::TokenEstimator::heuristic(),
+        );
+        assert_eq!(
+            buf[(0, 0)].bg,
+            field,
+            "{name} header background must be its semantic color"
+        );
+    }
+}
+
+/// A pending search card renders its header row in the tool's color and
+/// shows the target as its header.
+#[test]
+fn pending_search_card_header_uses_tool_color() {
+    let theme = dummy_theme();
+    for (name, args, field, want_header) in [
+        (
+            "grep",
+            serde_json::json!({"pattern": "fixme"}),
+            theme.tool_grep,
+            "grep: fixme",
+        ),
+        (
+            "find",
+            serde_json::json!({"pattern": "**/*.rs"}),
+            theme.tool_find,
+            "find: **/*.rs",
+        ),
+        (
+            "ls",
+            serde_json::json!({"path": "src/tools"}),
+            theme.tool_ls,
+            "ls: src/tools",
+        ),
+    ] {
+        let msg = ToolCallMessage {
+            variant: ToolCallVariant::Pending {
+                tool_name: name.to_string(),
+                tool_args: args,
+                output: String::new(),
+                animation_start: None,
+                effect_added: false,
+            },
+        };
+        let header = header_row(&msg, 80);
+        assert!(header.contains(want_header), "{name} header: {header:?}");
+        let area = ratatui::layout::Rect::new(0, 0, 40, 6);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        msg.render_into(
+            area,
+            &mut buf,
+            &theme,
+            false,
+            &crate::agent::token_estimation::TokenEstimator::heuristic(),
+        );
+        assert_eq!(buf[(0, 0)].bg, field, "{name} header background");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Cancelled flag on read/write/edit error paths (M-3 regression)
 // ---------------------------------------------------------------------------
@@ -572,4 +932,263 @@ fn edit_from_args_plain_error() {
     let edit = EditToolCall::from_args("oldText not found", true, false, Some(&args), false);
     assert!(edit.has_error);
     assert!(!edit.cancelled);
+}
+
+// ---------------------------------------------------------------------------
+// Edit diff cards: colours, gutter, truncation, height lockstep
+// ---------------------------------------------------------------------------
+
+fn edit_diff_card(result: &str, expanded: bool) -> ToolCallMessage {
+    let args = serde_json::json!({
+        "path": "src/main.rs",
+        "edits": [{"oldText": "old", "newText": "new"}]
+    });
+    ToolCallMessage {
+        variant: build_tool_call_variant("edit", result, false, false, Some(args), None, expanded),
+    }
+}
+
+fn render_card(msg: &ToolCallMessage, width: u16, height: u16) -> Buffer {
+    let area = Rect::new(0, 0, width, height);
+    let mut buf = Buffer::empty(area);
+    msg.render_into(
+        area,
+        &mut buf,
+        &Theme::gh_dark(),
+        false,
+        &TokenEstimator::heuristic(),
+    );
+    buf
+}
+
+fn buffer_text(buf: &Buffer) -> String {
+    (0..buf.area.height)
+        .map(|y| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Foreground of the first cell of the row containing `needle`.
+fn row_fg(buf: &Buffer, needle: &str) -> Option<Color> {
+    for y in 0..buf.area.height {
+        let row: String = (0..buf.area.width)
+            .map(|x| buf[(x, y)].symbol().to_string())
+            .collect();
+        if let Some(col) = row.find(needle) {
+            return Some(buf[(col as u16, y)].fg);
+        }
+    }
+    None
+}
+
+#[test]
+fn edit_diff_card_colours_and_gutter() {
+    let result = "Successfully replaced 1 block(s) in src/main.rs.\n\n\
+--- a/src/main.rs\n+++ b/src/main.rs\n@@ -41,2 +42,2 @@\n ctx line\n-old\n+new\n";
+    let msg = edit_diff_card(result, true);
+    let theme = Theme::gh_dark();
+    let buf = render_card(&msg, 80, 20);
+    let text = buffer_text(&buf);
+    assert!(text.contains("42  ctx line"), "context gutter: {text}");
+    assert!(text.contains("43 +new"), "add gutter: {text}");
+    assert_eq!(row_fg(&buf, "+new"), Some(theme.diff_add));
+    assert_eq!(row_fg(&buf, "-old"), Some(theme.diff_remove));
+    assert_eq!(row_fg(&buf, "ctx line"), Some(theme.text_muted));
+    assert_eq!(row_fg(&buf, "@@"), Some(theme.text_muted));
+}
+
+#[test]
+fn edit_diff_card_height_matches_render() {
+    // 4 diff lines (hunk, context, -old, +new) + meta = 5 content lines.
+    let result = "Successfully replaced 1 block(s) in src/main.rs.\n\n\
+@@ -41,2 +42,2 @@\n ctx line\n-old\n+new\n";
+    let msg = edit_diff_card(result, true);
+    assert_eq!(msg.height(80, &dummy_theme()), 7);
+    let buf = render_card(&msg, 80, 7);
+    assert!(
+        buffer_text(&buf).contains("(1 edit(s))"),
+        "meta row must fit at computed height"
+    );
+
+    // Fallback card: 2 edit lines + meta = 3 content lines.
+    let fallback = edit_diff_card(
+        "Successfully replaced 1 block(s) in src/main.rs.\n\nEdits applied to src/main.rs",
+        true,
+    );
+    assert_eq!(fallback.height(80, &dummy_theme()), 5);
+}
+
+#[test]
+fn edit_diff_card_truncation_tail_and_collapse() {
+    let mut diff = String::from("@@ -1,15 +1,15 @@\n");
+    for i in 0..15 {
+        diff.push_str(&format!(" ctx {i}\n"));
+    }
+    let result = format!("Successfully replaced 1 block(s) in src/main.rs.\n\n{diff}");
+    // Expanded: summary + last 10 diff lines + meta = 12 content lines.
+    let expanded = edit_diff_card(&result, true);
+    assert_eq!(expanded.height(80, &dummy_theme()), 14);
+    let buf = render_card(&expanded, 80, 14);
+    let text = buffer_text(&buf);
+    assert!(text.contains("... (6 lines above)"), "tail summary: {text}");
+    assert!(text.contains("ctx 14"), "last line visible: {text}");
+    assert!(!text.contains("ctx 0"), "first line cut: {text}");
+
+    // Collapsed: header only.
+    let collapsed = edit_diff_card(&result, false);
+    assert_eq!(collapsed.height(80, &dummy_theme()), 3);
+}
+
+/// Fallback (args-based) cards truncate and collapse like parsed diffs.
+#[test]
+fn edit_fallback_card_truncation_tail_and_collapse() {
+    let old_text = (0..8).fold(String::new(), |mut s, i| {
+        s.push_str(&format!("old {i}\n"));
+        s
+    });
+    let new_text = (0..7).fold(String::new(), |mut s, i| {
+        s.push_str(&format!("new {i}\n"));
+        s
+    });
+    let args = serde_json::json!({
+        "path": "src/main.rs",
+        "edits": [{"oldText": old_text, "newText": new_text}]
+    });
+    let make = |expanded: bool| ToolCallMessage {
+        variant: build_tool_call_variant(
+            "edit",
+            "Successfully replaced 1 block(s) in src/main.rs.\n\nEdits applied to src/main.rs",
+            false,
+            false,
+            Some(args.clone()),
+            None,
+            expanded,
+        ),
+    };
+    // 15 fallback lines: expanded shows summary + last 10 + meta = 12.
+    let expanded = make(true);
+    assert_eq!(expanded.height(80, &dummy_theme()), 14);
+    let buf = render_card(&expanded, 80, 14);
+    let text = buffer_text(&buf);
+    assert!(text.contains("... (5 lines above)"), "tail summary: {text}");
+    assert!(
+        text.contains("+new 6"),
+        "last fallback line visible: {text}"
+    );
+    assert!(!text.contains("-old 0"), "first fallback line cut: {text}");
+
+    let collapsed = make(false);
+    assert_eq!(collapsed.height(80, &dummy_theme()), 3);
+}
+
+#[test]
+fn edit_diff_card_error_uses_plain_path() {
+    let args = serde_json::json!({"path": "src/main.rs"});
+    let msg = ToolCallMessage {
+        variant: build_tool_call_variant(
+            "edit",
+            "oldText not found",
+            true,
+            false,
+            Some(args),
+            None,
+            true,
+        ),
+    };
+    let buf = render_card(&msg, 80, 10);
+    let text = buffer_text(&buf);
+    assert!(text.contains("Failed to edit src/main.rs"), "{text}");
+    assert!(text.contains("⚠ oldText not found"), "{text}");
+}
+
+// ---------------------------------------------------------------------------
+// Indentation preservation in tool cards (trim: false)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rendered_read_card_preserves_indentation() {
+    let msg = ToolCallMessage {
+        variant: build_tool_call_variant(
+            "read",
+            "3 lines:\nfn main() {\n    let x = 1;\n}",
+            false,
+            false,
+            Some(serde_json::json!({"path": "src/main.rs"})),
+            None,
+            false,
+        ),
+    };
+    let buf = render_card(&msg, 40, 10);
+    assert_eq!(buf[(1, 1)].symbol(), "f");
+    assert_eq!(buf[(1, 2)].symbol(), " ");
+    assert_eq!(buf[(5, 2)].symbol(), "l");
+}
+
+#[test]
+fn rendered_write_card_preserves_indentation() {
+    let msg = ToolCallMessage {
+        variant: build_tool_call_variant(
+            "write",
+            "Successfully wrote 21 bytes to src/main.rs",
+            false,
+            false,
+            Some(serde_json::json!({
+                "path": "src/main.rs",
+                "content": "fn main() {\n    let x = 1;\n}"
+            })),
+            None,
+            false,
+        ),
+    };
+    let buf = render_card(&msg, 40, 10);
+    assert_eq!(buf[(1, 1)].symbol(), "f");
+    assert_eq!(buf[(1, 2)].symbol(), " ");
+    assert_eq!(buf[(5, 2)].symbol(), "l");
+}
+
+#[test]
+fn rendered_bash_card_preserves_indentation() {
+    let msg = ToolCallMessage {
+        variant: build_tool_call_variant(
+            "bash",
+            "    indented output",
+            false,
+            false,
+            Some(serde_json::json!({"command": "ls"})),
+            None,
+            false,
+        ),
+    };
+    let buf = render_card(&msg, 40, 10);
+    assert_eq!(buf[(1, 1)].symbol(), " ");
+    assert_eq!(buf[(5, 1)].symbol(), "i");
+}
+
+#[test]
+fn rendered_edit_card_preserves_indentation_and_gutter() {
+    let msg = ToolCallMessage {
+        variant: build_tool_call_variant(
+            "edit",
+            "Successfully replaced 1 block(s) in src/main.rs.",
+            false,
+            false,
+            Some(serde_json::json!({
+                "path": "src/main.rs",
+                "edits": [{"oldText": "fn old()", "newText": "fn main() {\n    let x = 1;\n}"}]
+            })),
+            None,
+            false,
+        ),
+    };
+    let buf = render_card(&msg, 40, 10);
+    let text = buffer_text(&buf);
+    // Fallback diff line: gutter + " +" + the indented newText line, verbatim.
+    assert!(
+        text.contains("  +    let x = 1;"),
+        "edit diff must keep gutter and indentation: {text}"
+    );
 }

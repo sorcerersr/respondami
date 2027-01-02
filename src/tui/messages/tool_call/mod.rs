@@ -19,6 +19,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 mod bash;
 mod edit;
+mod highlight;
 mod read;
 mod subagent;
 mod unknown;
@@ -26,6 +27,10 @@ mod write;
 
 use read::{read_observed_range, read_range_from_args, read_range_meta};
 
+#[cfg(test)]
+mod edit_tests;
+#[cfg(test)]
+mod highlight_tests;
 #[cfg(test)]
 mod mod_tests;
 #[cfg(test)]
@@ -72,7 +77,7 @@ pub(crate) enum TruncCut {
 /// everything else loses its tail (the leading verb does).
 #[must_use]
 pub(crate) fn trunc_cut_for(tool_name: &str) -> TruncCut {
-    if matches!(tool_name, "read" | "write" | "edit") {
+    if matches!(tool_name, "read" | "write" | "edit" | "ls") {
         TruncCut::Head
     } else {
         TruncCut::Tail
@@ -243,11 +248,52 @@ pub enum ToolCallVariant {
     Subagent(SubagentToolCall),
 }
 
-/// Build content lines for a non-pending tool call.
+/// Apply the shared truncation policy to already-styled content lines.
 ///
-/// When content ≤ `MAX_CONTENT_LINES`: all content lines + meta line (if any).
-/// When content > `MAX_CONTENT_LINES` and expanded: summary line + last 10 lines + meta line.
-/// When content > `MAX_CONTENT_LINES` and not expanded: returns None, caller uses `FilledHeaderBar::collapsed(true)`.
+/// When content ≤ `MAX_CONTENT_LINES`: all lines + meta line (if any).
+/// When content > `MAX_CONTENT_LINES` and expanded: summary line + last 10
+/// lines + meta line. When content > `MAX_CONTENT_LINES` and not expanded:
+/// returns None, caller uses `FilledHeaderBar::collapsed(true)`. Errors always
+/// show all lines (no truncation).
+fn truncate_content_lines(
+    content_lines: Vec<Line<'static>>,
+    has_error: bool,
+    expanded: bool,
+    meta: Option<String>,
+    theme: &Theme,
+) -> Option<Vec<Line<'static>>> {
+    if has_error || content_lines.is_empty() || content_lines.len() <= MAX_CONTENT_LINES {
+        let mut lines = content_lines;
+        if lines.is_empty() && !has_error {
+            lines.push(Line::from(Span::styled(
+                "(no output)".to_string(),
+                theme.tool_meta_style(),
+            )));
+        }
+        if let Some(meta) = meta {
+            lines.push(Line::from(Span::styled(meta, theme.tool_meta_style())));
+        }
+        return Some(lines);
+    }
+    expanded.then(|| {
+        // Expanded: show tail view (summary + last N lines) + meta.
+        let above = content_lines.len() - MAX_CONTENT_LINES;
+        let mut lines: Vec<Line<'static>> = vec![Line::from(Span::styled(
+            format!("... ({above} lines above)"),
+            theme.tool_truncated_style(),
+        ))];
+        let start = content_lines.len() - MAX_CONTENT_LINES;
+        lines.extend(content_lines[start..].iter().cloned());
+        if let Some(meta) = meta {
+            lines.push(Line::from(Span::styled(meta, theme.tool_meta_style())));
+        }
+        lines
+    })
+}
+
+/// Build content lines for a non-pending tool call from plain text lines,
+/// styled uniformly (error lines with the error style, others with the
+/// content style).
 fn build_content_lines(
     content_lines: &[String],
     has_error: bool,
@@ -255,61 +301,84 @@ fn build_content_lines(
     meta: Option<String>,
     theme: &Theme,
 ) -> Option<Vec<Line<'static>>> {
-    // Error: always show all lines (no truncation)
-    if has_error {
-        let mut lines: Vec<Line<'static>> = content_lines
-            .iter()
-            .map(|line| Line::from(Span::styled(line.clone(), theme.tool_error_content_style())))
-            .collect();
-        if let Some(meta) = meta {
-            lines.push(Line::from(Span::styled(meta, theme.tool_meta_style())));
-        }
-        return Some(lines);
-    }
-
-    if content_lines.is_empty() {
-        let mut lines = vec![Line::from(Span::styled(
-            "(no output)".to_string(),
-            theme.tool_meta_style(),
-        ))];
-        if let Some(meta) = meta {
-            lines.push(Line::from(Span::styled(meta, theme.tool_meta_style())));
-        }
-        return Some(lines);
-    }
-
-    let total = content_lines.len();
-    if total <= MAX_CONTENT_LINES {
-        // Fits within limit: show all lines + meta
-        let mut lines: Vec<Line<'static>> = content_lines
-            .iter()
-            .map(|line| Line::from(Span::styled(line.clone(), theme.tool_content_style())))
-            .collect();
-        if let Some(meta) = meta {
-            lines.push(Line::from(Span::styled(meta, theme.tool_meta_style())));
-        }
-        Some(lines)
-    } else if expanded {
-        // Expanded: show tail view (summary + last N lines) + meta
-        let above = total - MAX_CONTENT_LINES;
-        let mut lines: Vec<Line<'static>> = vec![Line::from(Span::styled(
-            format!("... ({above} lines above)"),
-            theme.tool_truncated_style(),
-        ))];
-        let start = total - MAX_CONTENT_LINES;
-        for line in &content_lines[start..] {
-            lines.push(Line::from(Span::styled(
-                line.clone(),
-                theme.tool_content_style(),
-            )));
-        }
-        if let Some(meta) = meta {
-            lines.push(Line::from(Span::styled(meta, theme.tool_meta_style())));
-        }
-        Some(lines)
+    let style = if has_error {
+        theme.tool_error_content_style()
     } else {
-        // Collapsed: caller will use FilledHeaderBar::collapsed(true)
-        None
+        theme.tool_content_style()
+    };
+    let lines = content_lines
+        .iter()
+        .map(|line| Line::from(Span::styled(line.clone(), style)))
+        .collect();
+    truncate_content_lines(lines, has_error, expanded, meta, theme)
+}
+
+/// Content for a non-pending, non-subagent variant, built through one path
+/// so `height()` and `render_into()` cannot drift apart.
+struct VariantContent {
+    /// `None` means collapsed (over `MAX_CONTENT_LINES` and not expanded).
+    lines: Option<Vec<Line<'static>>>,
+    has_error: bool,
+    cancelled: bool,
+}
+
+fn build_variant_content(
+    variant: &ToolCallVariant,
+    theme: &Theme,
+    rtk_active: bool,
+) -> VariantContent {
+    let (render, has_error, cancelled, expanded, meta): (
+        &dyn ToolCallRender,
+        bool,
+        bool,
+        bool,
+        Option<String>,
+    ) = match variant {
+        ToolCallVariant::Read(msg) => (msg, msg.has_error, msg.cancelled, msg.is_expanded(), None),
+        ToolCallVariant::Write(msg) => (
+            msg,
+            msg.has_error,
+            msg.cancelled,
+            msg.is_expanded(),
+            Some(format!("({} bytes)", msg.content.len())),
+        ),
+        ToolCallVariant::Edit(msg) => (
+            msg,
+            msg.has_error,
+            msg.cancelled,
+            msg.is_expanded(),
+            Some(format!("({} edit(s))", msg.edits.len())),
+        ),
+        ToolCallVariant::Bash(msg) => (
+            msg,
+            msg.has_error,
+            msg.cancelled,
+            msg.is_expanded(),
+            // Review M-23: assume the rtk meta line is present when an
+            // original command was recorded. `render_into` only shows it
+            // when `rtk_active` is false, but over-reserving one row is
+            // safe (never clips) while under-reserving clips the last row.
+            if rtk_active {
+                None
+            } else {
+                msg.rtk_original
+                    .as_ref()
+                    .map(|_| format!("(→ {})", msg.command))
+            },
+        ),
+        ToolCallVariant::Unknown(msg) => {
+            (msg, msg.has_error, msg.cancelled, msg.is_expanded(), None)
+        }
+        ToolCallVariant::Subagent(_) | ToolCallVariant::Pending { .. } => unreachable!(),
+    };
+    let lines = match render.content_lines_styled(theme) {
+        Some(styled) => truncate_content_lines(styled, has_error, expanded, meta, theme),
+        None => build_content_lines(&render.content_lines(), has_error, expanded, meta, theme),
+    };
+    VariantContent {
+        lines,
+        has_error,
+        cancelled,
     }
 }
 
@@ -396,58 +465,11 @@ impl HeightAware for ToolCallMessage {
         }
 
         // Non-pending variants
-        let (content_lines, has_error, cancelled, expanded, meta) = match &self.variant {
-            ToolCallVariant::Read(msg) => (
-                msg.content_lines(),
-                msg.has_error,
-                msg.cancelled,
-                msg.is_expanded(),
-                None,
-            ),
-            ToolCallVariant::Write(msg) => (
-                msg.content_lines(),
-                msg.has_error,
-                msg.cancelled,
-                msg.is_expanded(),
-                Some(format!("({} bytes)", msg.content.len())),
-            ),
-            ToolCallVariant::Edit(msg) => (
-                msg.content_lines(),
-                msg.has_error,
-                msg.cancelled,
-                msg.is_expanded(),
-                Some(format!("({} edit(s))", msg.edits.len())),
-            ),
-            ToolCallVariant::Bash(msg) => (
-                msg.content_lines(),
-                msg.has_error,
-                msg.cancelled,
-                msg.is_expanded(),
-                // Review M-23: assume the rtk meta line is present when an
-                // original command was recorded. `render_into` only shows it
-                // when `rtk_active` is false, but over-reserving one row is
-                // safe (never clips) while under-reserving clips the last row.
-                msg.rtk_original
-                    .as_ref()
-                    .map(|_| format!("(→ {})", msg.command)),
-            ),
-            ToolCallVariant::Unknown(msg) => (
-                msg.content_lines(),
-                msg.has_error,
-                msg.cancelled,
-                msg.is_expanded(),
-                None,
-            ),
-            ToolCallVariant::Subagent(_) => unreachable!("subagent handled above"),
-            ToolCallVariant::Pending { .. } => unreachable!(),
-        };
+        let content = build_variant_content(&self.variant, &Theme::gh_dark(), false);
+        let collapsed = content.lines.is_none();
+        let content_lines_for_height = content.lines.unwrap_or_default();
 
-        let theme = Theme::gh_dark();
-        let content = build_content_lines(&content_lines, has_error, expanded, meta, &theme);
-        let collapsed = content.is_none();
-        let content_lines_for_height = content.unwrap_or_default();
-
-        let header_text = if cancelled {
+        let header_text = if content.cancelled {
             "⚠ cancelled".to_string()
         } else {
             "tool".to_string()
@@ -499,7 +521,7 @@ impl ToolCallMessage {
             };
 
             let header_text = compose_header(
-                &format!("{tool_name}: "),
+                &tool_header_prefix(tool_name, !target.is_empty(), false),
                 &target,
                 &pending_header_suffix(tool_name, tool_args),
                 area.width as usize,
@@ -519,81 +541,32 @@ impl ToolCallMessage {
         }
 
         // Non-pending variants
-        let (tool_name, target, meta, has_error, cancelled, _expanded) = match &self.variant {
-            ToolCallVariant::Read(msg) => (
-                "read",
-                msg.path.clone(),
-                None,
-                msg.has_error,
-                msg.cancelled,
-                msg.is_expanded(),
-            ),
-            ToolCallVariant::Write(msg) => (
-                "write",
-                msg.path.clone(),
-                Some(format!("({} bytes)", msg.content.len())),
-                msg.has_error,
-                msg.cancelled,
-                msg.is_expanded(),
-            ),
-            ToolCallVariant::Edit(msg) => (
-                "edit",
-                msg.path.clone(),
-                Some(format!("({} edit(s))", msg.edits.len())),
-                msg.has_error,
-                msg.cancelled,
-                msg.is_expanded(),
-            ),
+        let content = build_variant_content(&self.variant, theme, rtk_active);
+        let (tool_name, target) = match &self.variant {
+            ToolCallVariant::Read(msg) => ("read", msg.path.clone()),
+            ToolCallVariant::Write(msg) => ("write", msg.path.clone()),
+            ToolCallVariant::Edit(msg) => ("edit", msg.path.clone()),
             ToolCallVariant::Bash(msg) => {
-                let (target, meta) = if rtk_active {
+                if rtk_active {
                     let display =
                         if msg.command.starts_with("rtk") || msg.command.starts_with("rtk ") {
                             msg.command.clone()
                         } else {
                             format!("rtk {}", msg.command)
                         };
-                    (display, None)
+                    ("bash", display)
                 } else if let Some(ref original) = msg.rtk_original {
-                    (original.clone(), Some(format!("(→ {})", msg.command)))
+                    ("bash", original.clone())
                 } else {
-                    (msg.command.clone(), None)
-                };
-                (
-                    "bash",
-                    target,
-                    meta,
-                    msg.has_error,
-                    msg.cancelled,
-                    msg.is_expanded(),
-                )
+                    ("bash", msg.command.clone())
+                }
             }
-            ToolCallVariant::Unknown(msg) => (
-                "unknown",
-                msg.tool_name.clone(),
-                None,
-                msg.has_error,
-                msg.cancelled,
-                msg.is_expanded(),
-            ),
+            ToolCallVariant::Unknown(msg) => (msg.tool_name.as_str(), String::new()),
             ToolCallVariant::Subagent(_) => unreachable!("subagent handled above"),
             ToolCallVariant::Pending { .. } => unreachable!(),
         };
 
-        let (content_lines, expanded) = match &self.variant {
-            ToolCallVariant::Read(msg) => (msg.content_lines(), msg.is_expanded()),
-            ToolCallVariant::Write(msg) => (msg.content_lines(), msg.is_expanded()),
-            ToolCallVariant::Edit(msg) => (msg.content_lines(), msg.is_expanded()),
-            ToolCallVariant::Bash(msg) => (msg.content_lines(), msg.is_expanded()),
-            ToolCallVariant::Unknown(msg) => (msg.content_lines(), msg.is_expanded()),
-            ToolCallVariant::Subagent(_) => unreachable!("subagent handled above"),
-            ToolCallVariant::Pending { .. } => unreachable!(),
-        };
-
-        let prefix = if cancelled {
-            format!("⚠ cancelled: {tool_name}: ")
-        } else {
-            format!("{tool_name}: ")
-        };
+        let prefix = tool_header_prefix(tool_name, !target.is_empty(), content.cancelled);
         let (suffix, cut) = match &self.variant {
             ToolCallVariant::Read(msg) => (
                 // The result's own header is authoritative: `read` caps at 2000
@@ -608,15 +581,14 @@ impl ToolCallMessage {
             _ => (String::new(), trunc_cut_for(tool_name)),
         };
         let header_text = compose_header(&prefix, &target, &suffix, area.width as usize, cut);
-        let header_color = theme.tool_header_color(tool_name, has_error, cancelled);
+        let header_color = theme.tool_header_color(tool_name, content.has_error, content.cancelled);
 
-        let content = build_content_lines(&content_lines, has_error, expanded, meta, theme);
-        let collapsed = content.is_none();
+        let collapsed = content.lines.is_none();
 
         let widget = FilledHeaderBar::new(&header_text)
             .header_color(header_color)
             .border_color(header_color)
-            .content(content.unwrap_or_default())
+            .content(content.lines.unwrap_or_default())
             .collapsed(collapsed)
             .content_bg(theme.bg)
             .content_fg(theme.text);
@@ -626,21 +598,50 @@ impl ToolCallMessage {
 
     /// Extract a human-readable target from pending tool args.
     ///
-    /// For `bash` → command, for `read`/`write`/`edit` → path.
+    /// For `bash` → command, for `read`/`write`/`edit` → path,
+    /// for `grep`/`find` → pattern, for `ls` → path. The search tools
+    /// fall back to `""` (bare header name) when their argument is absent,
+    /// unlike the file/command tools, which fall back to `"unknown"`.
     fn extract_pending_target(tool_name: &str, tool_args: &serde_json::Value) -> String {
         match tool_name {
             "bash" => tool_args
                 .get("command")
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
                 .unwrap_or("unknown")
                 .to_string(),
             "read" | "write" | "edit" => tool_args
                 .get("path")
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
                 .unwrap_or("unknown")
                 .to_string(),
-            _ => "unknown".to_string(),
+            "grep" | "find" => tool_args
+                .get("pattern")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default()
+                .to_string(),
+            "ls" => tool_args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default()
+                .to_string(),
+            _ => String::new(),
         }
+    }
+}
+
+/// Header prefix for a tool card: `<name>: ` when a target follows, the bare
+/// `<name>` when it does not, with the cancelled marker leading either form.
+#[must_use]
+fn tool_header_prefix(tool_name: &str, has_target: bool, cancelled: bool) -> String {
+    let marker = if cancelled { "⚠ cancelled: " } else { "" };
+    if has_target {
+        format!("{marker}{tool_name}: ")
+    } else {
+        format!("{marker}{tool_name}")
     }
 }
 
@@ -658,7 +659,28 @@ fn pending_header_suffix(tool_name: &str, tool_args: &serde_json::Value) -> Stri
 // Trait for tool call variants to provide content info
 pub trait ToolCallRender {
     fn content_lines(&self) -> Vec<String>;
+    /// Per-line styled content, when a variant needs more than the uniform
+    /// content style (e.g. edit diffs). `None` keeps the plain-text path.
+    fn content_lines_styled(&self, _theme: &Theme) -> Option<Vec<Line<'static>>> {
+        None
+    }
     fn is_expanded(&self) -> bool;
+}
+
+/// Read the card's header row (row 0 of the buffer) as a string.
+/// Shared by the `tool_call` test modules.
+#[cfg(test)]
+fn header_row(msg: &ToolCallMessage, width: u16) -> String {
+    let area = Rect::new(0, 0, width, 6);
+    let mut buf = Buffer::empty(area);
+    msg.render_into(
+        area,
+        &mut buf,
+        &Theme::gh_dark(),
+        false,
+        &TokenEstimator::heuristic(),
+    );
+    (0..width).map(|x| buf[(x, 0)].symbol()).collect()
 }
 
 /// Build a `ToolCallVariant` from tool name, result, and args.

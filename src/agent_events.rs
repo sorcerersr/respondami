@@ -114,7 +114,7 @@ where
                         app.add_system_message(system_msg);
                         app.maybe_auto_scroll();
 
-                        let new_agent = crate::turn::restart_agent(app, user_msg);
+                        let new_agent = crate::turn::restart_agent(app, user_msg, true);
                         sse_guard = new_agent.sse_guard;
 
                         agent_handle = new_agent.handle;
@@ -903,7 +903,7 @@ where
                             "Agent was blocked from stopping. Reason: {stop_blocked_error}\n\nContinue your current work.",
                         );
 
-                        let new_agent = crate::turn::restart_agent(app, wrapped_error);
+                        let new_agent = crate::turn::restart_agent(app, wrapped_error, true);
                         sse_guard = new_agent.sse_guard;
 
                         agent_handle = new_agent.handle;
@@ -1000,7 +1000,7 @@ where
                         let wrapped_error = format!(
                             "Agent was blocked from stopping. Reason: {stop_blocked_error}\n\nContinue your current work.",
                         );
-                        let new_agent = crate::turn::restart_agent(app, wrapped_error);
+                        let new_agent = crate::turn::restart_agent(app, wrapped_error, true);
                         sse_guard = new_agent.sse_guard;
                         agent_handle = new_agent.handle;
                         let _ = cancel_tx.send(true);
@@ -1451,7 +1451,7 @@ fn apply_loop_recovery(
                 app.config.config.loop_detection.max_recoveries,
             ));
             app.maybe_auto_scroll();
-            Some(crate::turn::restart_agent(app, prompt))
+            Some(crate::turn::restart_agent(app, prompt, true))
         }
     }
 }

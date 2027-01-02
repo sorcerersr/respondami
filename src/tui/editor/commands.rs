@@ -112,6 +112,11 @@ pub fn get_palette_commands() -> Vec<PaletteCommand> {
             description: "Reload hooks from disk",
         },
         PaletteCommand {
+            id: "export",
+            name: "export",
+            description: "Export session to Markdown",
+        },
+        PaletteCommand {
             id: "token_stats",
             name: "token stats",
             description: "Show project token statistics",

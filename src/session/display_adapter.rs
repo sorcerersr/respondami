@@ -18,6 +18,19 @@ use crate::tui::messages::{
 /// emitter in `crate::agent` (L-1) so the two can't drift.
 const STEP_LIMIT_MARKER: &str = crate::agent::STEP_LIMIT_MARKER;
 
+/// Tool names intercepted by the agent loop, which persist only
+/// `SaveAssistantMessage`/`SaveToolResult` and never emit `ToolCallStart`/
+/// `ToolCallDone`: live, they show no card (except `activate_skill`, whose
+/// banner comes from a `Display` entry), so resume must not invent one.
+const NO_CARD_TOOL_NAMES: &[&str] = &[
+    "plan_init",
+    "plan_resolve",
+    "plan_check",
+    "plan_attest",
+    "plan_set_active",
+    "activate_skill",
+];
+
 /// Adapter that converts session entries into display-ready chat messages.
 #[derive(Debug)]
 pub struct SessionDisplayAdapter {
@@ -59,7 +72,8 @@ impl SessionDisplayAdapter {
         // Pre-scan: the set of subagent ids that have a transcript block.
         // A parent `agent` Tool entry whose id is in this set is skipped (the
         // subagent card represents it); an `agent` call that never spawned a
-        // child has no tagged entries and still renders as a normal card.
+        // child has no tagged entries and rebuilds as a Subagent card from
+        // the parent entry alone.
         let subagent_ids: Vec<String> = entries
             .iter()
             .filter_map(|e| {
@@ -149,10 +163,18 @@ impl SessionDisplayAdapter {
 
             if let SessionEntry::Message { message, .. } = entry {
                 match message {
-                    AgentMessage::User { content, .. } => {
-                        messages.push(ChatMessage::User(UserMessage {
-                            content: content.clone(),
-                        }));
+                    AgentMessage::User {
+                        content, reprompt, ..
+                    } => {
+                        // Re-prompts (compaction continuation, Stop-hook and
+                        // loop-recovery restarts) are behind-the-scenes: the
+                        // live view never showed a bubble for them, so resume
+                        // hides them too. They stay in history and context.
+                        if !reprompt {
+                            messages.push(ChatMessage::User(UserMessage {
+                                content: content.clone(),
+                            }));
+                        }
                     }
                     AgentMessage::Assistant {
                         content: blocks, ..
@@ -196,10 +218,33 @@ impl SessionDisplayAdapter {
                         rtk_original,
                         ..
                     } => {
-                        // The subagent card represents this call — skip the
-                        // duplicate generic tool card (R-1).
-                        if tool_name == "agent" && subagent_ids.iter().any(|id| id == tool_call_id)
-                        {
+                        // Intercepted calls are persisted for alternation
+                        // only — the live view never showed a card for them.
+                        if NO_CARD_TOOL_NAMES.contains(&tool_name.as_str()) {
+                            i += 1;
+                            continue;
+                        }
+                        // An `agent` call that never spawned a child has no
+                        // tagged entries; build its card from the parent
+                        // entry alone instead of the generic fallback.
+                        if tool_name == "agent" {
+                            if subagent_ids.iter().any(|id| id == tool_call_id) {
+                                // The subagent card represents this call —
+                                // skip the duplicate generic tool card (R-1).
+                                i += 1;
+                                continue;
+                            }
+                            // An `agent` call that never spawned a child
+                            // has no tagged entries; build its card from
+                            // the parent entry alone.
+                            messages.push(build_unspawned_agent_card(
+                                tool_arguments,
+                                result,
+                                *has_error,
+                                *cancelled,
+                                tool_call_id,
+                                session_context_window(entries),
+                            ));
                             i += 1;
                             continue;
                         }
@@ -273,7 +318,7 @@ impl SessionDisplayAdapter {
         for entry in &entries[start..end] {
             if let SessionEntry::Message { message, .. } = entry {
                 match message {
-                    AgentMessage::User { content } if task.is_empty() => {
+                    AgentMessage::User { content, .. } if task.is_empty() => {
                         task = content.clone();
                     }
                     AgentMessage::Assistant {
@@ -303,16 +348,7 @@ impl SessionDisplayAdapter {
         // The context window comes from the session header (the subagent
         // inherits the parent's window). Default to 0 when no header is
         // present (the card shows 0% in that case).
-        let context_window = entries
-            .first()
-            .and_then(|e| {
-                if let SessionEntry::Session { context_window, .. } = e {
-                    Some(*context_window)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
+        let context_window = session_context_window(entries);
 
         // The real name, task, and terminal status come from the parent
         // `agent` Tool entry (its `tool_call_id` equals the subagent id).
@@ -383,4 +419,58 @@ impl SessionDisplayAdapter {
             None
         })
     }
+}
+
+/// The context window from the session header (subagents inherit the
+/// parent's window). Default 0 when no header is present (card shows 0%).
+fn session_context_window(entries: &[SessionEntry]) -> u32 {
+    entries
+        .first()
+        .and_then(|e| {
+            if let SessionEntry::Session { context_window, .. } = e {
+                Some(*context_window)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0)
+}
+
+/// Build an unspawned-`agent` Subagent card from its parent entry.
+/// Name and task mirror the live `ToolCallStart` extraction (fallback
+/// `"unknown"` / empty); status comes from the persisted outcome flags,
+/// result is always `Some` (live `ToolCallDone` sets it unconditionally;
+/// the spawned path normalizes blank to `None`). Never streamed,
+/// so `step_limited` and `prompt_tokens` stay at their defaults.
+fn build_unspawned_agent_card(
+    tool_arguments: &serde_json::Value,
+    result: &str,
+    has_error: bool,
+    cancelled: bool,
+    tool_call_id: &str,
+    context_window: u32,
+) -> ChatMessage {
+    let name = tool_arguments
+        .get("agent")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    let task = tool_arguments
+        .get("task")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    ChatMessage::ToolCall(ToolCallMessage {
+        variant: crate::tui::messages::tool_call::ToolCallVariant::Subagent(SubagentToolCall {
+            id: tool_call_id.to_string(),
+            name,
+            task,
+            status: SubagentStatus::from_outcome(has_error, cancelled),
+            step_limited: false,
+            result: Some(result.to_string()),
+            prompt_tokens: 0,
+            context_window,
+            transcript: Vec::new(),
+        }),
+    })
 }
