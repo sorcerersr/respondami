@@ -4,9 +4,28 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-### Breaking
+## [0.7.0] - 2027-01-02
 
-- Planning hook renamed `enforce_2action` → `enforce_planning_update` (rule: “2-Action Rule” → “Planning Update Rule"); no alias — skills copied from a previous build still using `enforce_2action` warn (`unknown native fn`) and skip the `PreToolUse` hook.
+### Highlights
+
+- **Search tools** — new `grep`, `find`, and `ls` tools with distinct colors, targets, and outcomes
+- **Session export** — export sessions to Markdown
+- **Tool-card rendering** — edit results render as git-style diffs and read/write cards are syntax-highlighted by language
+- **Multi-phase planning** — Phase 3 splits into one gated, independently testable phase per slice when a task has two or more slices
+
+### Features
+
+- Tools: `grep` accepts file or array targets and a `count` mode returning one `path: count` line per matching file
+- TUI: resume dialog rendered as a fixed-column table sorted by last activity
+- Planning: hook renamed `enforce_2action` → `enforce_planning_update` (rule: “2-Action Rule” → “Planning Update Rule")
+- Web: SDD demo video player added, linked from the README
+
+### Bug Fixes
+
+- TUI: preserve indentation in tool cards
+- Session: preserve history across compaction and hide behind-the-scenes re-prompts on resume
+- TUI: suppress intercepted tool cards on resume
+- Markdown: fix overflow table column allocation
 
 ## [0.6.0] - 2026-12-29
 
